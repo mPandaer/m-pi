@@ -469,6 +469,28 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         } catch {
           synced = false;
         }
+      } else if (row.sessionFile !== null) {
+        // spec 4.8：未运行时短暂启动不带 prompt 的 RPC 进程，只写回标题。
+        const temporary = fromRow(row);
+        let proc: PiProcess | undefined;
+        try {
+          await version();
+          proc = startProcess(temporary, [
+            "--mode", "rpc", "--session", row.sessionFile, "-e", helperExtensionPath(),
+          ]);
+          await proc.client.send("set_session_name", { name: title });
+          synced = true;
+        } catch {
+          synced = false;
+        } finally {
+          if (proc !== undefined) {
+            try {
+              await closePi(proc);
+            } catch {
+              synced = false;
+            }
+          }
+        }
       }
       const updated = updateSession(db, sessionId, {
         title, titleSyncPending: !synced, lastActivityAt: timestamp(),

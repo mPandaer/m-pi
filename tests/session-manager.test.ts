@@ -153,6 +153,26 @@ it("rename 写回 pi 并更新元数据", async () => {
   }
 });
 
+it("空闲会话 rename 临时启动 RPC 进程写回 pi，不留下运行进程", async () => {
+  const ctx = context();
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "旧标题");
+    await ctx.manager.closeSession(session.id);
+    const seqBefore = ctx.manager.getSnapshot(session.id)!.seq;
+    const renamed = await ctx.manager.rename(session.id, "新标题");
+    expect(renamed).toMatchObject({ title: "新标题", titleSyncPending: false });
+    expect(ctx.manager.listSummaries()[0]).toMatchObject({ title: "新标题", titleSyncPending: false });
+    // 临时进程只更新元数据，原会话视图仅因 rename 通知递增一次。
+    expect(ctx.manager.getSnapshot(session.id)!.seq).toBe(seqBefore + 1);
+    const reopened = await ctx.manager.open(session.id);
+    expect(reopened.state.title).toBe("新标题");
+    expect(reopened.state.status).toBe("completed-read");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
 it("markInterruptedOnStartup 清 running 并记录中断原因", async () => {
   const ctx = context();
   try {
