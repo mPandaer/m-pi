@@ -60,8 +60,11 @@ export function migrate(db: Db): void {
   for (let version = current; version < MIGRATIONS.length; version++) {
     const sql = MIGRATIONS[version]!;
     try {
-      db.transaction(() => db.exec(sql))();
-      db.pragma(`user_version = ${version + 1}`);
+      db.transaction(() => {
+        db.exec(sql);
+        // user_version 是事务性的：与 DDL 同事务提交，避免中间失败后重复建表。
+        db.pragma(`user_version = ${version + 1}`);
+      })();
     } catch (error) {
       throw new DatabaseMigrationError(db.name, `数据库迁移失败：${db.name}；请保留该文件并从备份恢复`, error);
     }
