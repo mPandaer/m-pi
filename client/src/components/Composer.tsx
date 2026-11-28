@@ -127,11 +127,24 @@ export function Composer({
     focusAtEnd();
   }
 
+  function findCommand(name: string): CommandInfo | undefined {
+    return commands.find(
+      (command) => command.name === name || (command.aliases ?? []).includes(name),
+    );
+  }
+
   function send(): void {
     if (running) return;
     if (text.trim() === "") return;
 
     const token = firstToken(text);
+    const tokenCommand = findCommand(token);
+    if (tokenCommand?.disabledReason !== undefined) {
+      setNotice(`命令 ${tokenCommand.name} 不可用：${tokenCommand.disabledReason}`);
+      setPaletteOpen(false);
+      return;
+    }
+
     if (token === "/model" && onOpenModel !== undefined) {
       onOpenModel();
       finishSend();
@@ -147,6 +160,11 @@ export function Composer({
     routeInput(text, commands, {
       runApp: (name, args) => {
         recordRecentCommand(name);
+        const command = findCommand(name);
+        if (command?.disabledReason !== undefined) {
+          setNotice(`命令 ${command.name} 不可用：${command.disabledReason}`);
+          return;
+        }
         if (onRunCommand === undefined) {
           setNotice(`命令 ${name} 尚未接入`);
           return;

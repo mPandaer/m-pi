@@ -261,6 +261,27 @@ it("/model、/thinking 打开选择器，其它应用命令走 onRunCommand", ()
   expect(textarea.value).toBe("");
 });
 
+it("disabled 命令即使面板已关闭或光标在参数区，Enter 也不执行", () => {
+  const { onSend, onRunCommand, textarea } = renderComposer({
+    commands: [command({ name: "/blocked", action: "new", disabledReason: "当前不可用" })],
+  });
+
+  // 面板只有 disabled 项：Enter 冒泡到 Composer 的发送路径，也不能执行命令。
+  fireEvent.change(textarea, { target: { value: "/blocked" } });
+  expect(screen.getByTestId("command-palette")).toBeInTheDocument();
+  fireEvent.keyDown(textarea, { key: "Enter" });
+  expect(onRunCommand).not.toHaveBeenCalled();
+  expect(onSend).not.toHaveBeenCalled();
+  expect(screen.getByRole("status").textContent).toContain("当前不可用");
+
+  // 空格进入参数区后面板关闭，仍不能绕过 disabledReason。
+  fireEvent.change(textarea, { target: { value: "/blocked foo" } });
+  expect(screen.queryByTestId("command-palette")).not.toBeInTheDocument();
+  fireEvent.keyDown(textarea, { key: "Enter" });
+  expect(onRunCommand).not.toHaveBeenCalled();
+  expect(onSend).not.toHaveBeenCalled();
+});
+
 it("未知 / 文本按普通消息发送，TUI 独有命令不发送", () => {
   const { onSend, textarea } = renderComposer();
 
