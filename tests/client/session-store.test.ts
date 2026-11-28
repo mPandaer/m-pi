@@ -50,6 +50,7 @@ beforeEach(() => {
     activeSessionId: null,
     error: null,
     pendingPromptUnknown: false,
+    commandResult: null,
   });
   useAppStore.setState({
     projects: [],
@@ -233,4 +234,57 @@ it("运行中的快照不发送 prompt，空闲时发送", () => {
   store.getState().handleMessage({ type: "snapshot", ...idle });
   store.getState().sendMessage("空闲");
   expect(sent).toEqual([{ type: "prompt", sessionId: "s1", text: "空闲" }]);
+});
+
+it("commandResult 按 requestId 关联命令，消费后清空待处理项", () => {
+  const sent: ClientMessage[] = [];
+  const fake: SessionSocket = {
+    connect: () => {},
+    close: () => {},
+    send: (message) => {
+      sent.push(message);
+    },
+    subscribe: () => {},
+    unsubscribe: () => {},
+  };
+  const store = createSessionStore({ createSocket: () => fake });
+
+  store.getState().handleMessage({ type: "snapshot", ...makeSnapshot(1) });
+  store.getState().runCommand("/export", "");
+
+  const request = sent.find((message) => message.type === "runCommand");
+  if (request?.type !== "runCommand") throw new Error("未发送 runCommand");
+
+  store.getState().handleMessage({
+    type: "commandResult",
+    sessionId: "s1",
+    requestId: request.requestId,
+    ok: true,
+    data: { url: "/api/sessions/s1/export?format=html" },
+  });
+
+  expect(store.getState().commandResult).toEqual({
+    requestId: request.requestId,
+    name: "/export",
+    ok: true,
+    data: { url: "/api/sessions/s1/export?format=html" },
+    error: null,
+  });
+
+  store.getState().clearCommandResult();
+  expect(store.getState().commandResult).toBeNull();
+
+  // 同一个 requestId 不会跨请求复用：第二次到达时已找不到命令名。
+  store.getState().handleMessage({
+    type: "commandResult",
+    sessionId: "s1",
+    requestId: request.requestId,
+    ok: false,
+    error: "过期结果",
+  });
+  expect(store.getState().commandResult).toMatchObject({
+    name: null,
+    ok: false,
+    error: "过期结果",
+  });
 });

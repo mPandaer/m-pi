@@ -15,6 +15,8 @@ export interface SessionStore {
   activeSessionId: string | null;
   error: string | null;
   pendingPromptUnknown: boolean;
+  /** 最近一次 runCommand 的结果；由 AppShell 消费后调用 clearCommandResult。 */
+  commandResult: CommandResultState | null;
   connect(): void;
   handleMessage(msg: ServerMessage): void;
   subscribe(sessionId: string): void;
@@ -29,6 +31,16 @@ export interface SessionStore {
   reconnect(): void;
   disconnect(): void;
   clearError(): void;
+  clearCommandResult(): void;
+}
+
+export interface CommandResultState {
+  requestId: string;
+  /** 发起该请求时的命令名；找不到对应请求时为 null。 */
+  name: string | null;
+  ok: boolean;
+  data: unknown;
+  error: string | null;
 }
 
 export interface SessionStoreOptions {
@@ -55,6 +67,8 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
   let socket: SessionSocket | null = null;
   let pendingPromptAt: number | null = null;
+  // requestId -> 命令名；commandResult 只带回 requestId，需要在这里还原用途。
+  const pendingCommands = new Map<string, string>();
 
   return create<SessionStore>()((set, get) => {
     function applyConnectionStatus(status: ConnectionStatus): void {
@@ -86,6 +100,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       activeSessionId: null,
       error: null,
       pendingPromptUnknown: false,
+      commandResult: null,
 
       connect() {
         // 被其它页面接管后不再自动重连；需要用户显式调用 reconnect()。
@@ -172,8 +187,20 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             return;
           }
 
-          case "commandResult":
+          case "commandResult": {
+            const name = pendingCommands.get(message.requestId) ?? null;
+            pendingCommands.delete(message.requestId);
+            set({
+              commandResult: {
+                requestId: message.requestId,
+                name,
+                ok: message.ok,
+                data: message.data,
+                error: message.error ?? null,
+              },
+            });
             return;
+          }
         }
       },
 
@@ -231,10 +258,12 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       runCommand(name, args) {
         const sessionId = get().activeSessionId ?? get().snapshot?.sessionId ?? null;
         if (sessionId === null) return;
+        const requestId = nextCommandRequestId();
+        pendingCommands.set(requestId, name);
         getSocket().send({
           type: "runCommand",
           sessionId,
-          requestId: nextCommandRequestId(),
+          requestId,
           name,
           args,
         });
@@ -258,6 +287,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
       disconnect() {
         pendingPromptAt = null;
+        pendingCommands.clear();
         const client = socket;
         socket = null;
         if (client !== null) {
@@ -271,11 +301,16 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           activeSessionId: null,
           error: null,
           pendingPromptUnknown: false,
+          commandResult: null,
         });
       },
 
       clearError() {
         set({ error: null });
+      },
+
+      clearCommandResult() {
+        set({ commandResult: null });
       },
     };
   });
