@@ -10,6 +10,12 @@ export function App() {
     void bootstrapAuth();
   }, []);
 
+  // 退出登录或停留在登录页时不保留会话未读计数。
+  useEffect(() => {
+    if (status === "authenticated") return;
+    document.title = "m-pi";
+  }, [status]);
+
   if (status === "loading") {
     return (
       <main aria-busy="true" className="flex min-h-screen items-center justify-center bg-neutral-950 text-neutral-400">

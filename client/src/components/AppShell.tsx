@@ -1,11 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Project, SessionSummary } from "@shared/types.js";
+import { useNotifications } from "../hooks/useNotifications.js";
+import { useUnread } from "../hooks/useUnread.js";
 import { ApiError } from "../lib/api.js";
 import { useAppStore } from "../store/app.js";
 import { useSessionStore } from "../store/session.js";
+import { ExtensionModals } from "./ExtensionModals.js";
 import { ProjectDialog, type ProjectDialogSubmit } from "./ProjectDialog.js";
 import { Sidebar } from "./Sidebar.js";
 import { sessionStatus, SESSION_STATUS_LABEL } from "./SessionRow.js";
+import { TakeoverBanner } from "./TakeoverBanner.js";
 
 const SIDEBAR_WIDTH = 280;
 
@@ -32,11 +36,25 @@ export function AppShell() {
 
   const connection = useSessionStore((state) => state.connection);
   const sessionError = useSessionStore((state) => state.error);
+  const snapshot = useSessionStore((state) => state.snapshot);
   const pendingPromptUnknown = useSessionStore((state) => state.pendingPromptUnknown);
   const connectSession = useSessionStore((state) => state.connect);
   const subscribeSession = useSessionStore((state) => state.subscribe);
   const disconnectSession = useSessionStore((state) => state.disconnect);
   const clearSessionError = useSessionStore((state) => state.clearError);
+  const sendExtensionResponse = useSessionStore((state) => state.sendExtensionResponse);
+  const needsAction = useAppStore((state) => state.needsAction);
+
+  const needsActionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [id, value] of Object.entries(needsAction)) {
+      if (value) ids.add(id);
+    }
+    return ids;
+  }, [needsAction]);
+
+  useUnread({ sessions, selectedId: selectedSessionId, snapshot });
+  useNotifications({ sessions, selectedId: selectedSessionId, needsActionIds });
 
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [dialog, setDialog] = useState<DialogState>(null);
@@ -58,11 +76,7 @@ export function AppShell() {
   }, [selectedSessionId, subscribeSession]);
 
   const connectionNotice =
-    connection === "taken-over"
-      ? "已在另一处打开"
-      : connection === "reconnecting"
-        ? "连接断开，正在重连…"
-        : null;
+    connection === "reconnecting" ? "连接断开，正在重连…" : null;
   const shownError = error ?? sessionError;
 
   function dismissError(): void {
@@ -145,6 +159,7 @@ export function AppShell() {
             sessions={sessions}
             selectedId={selectedSessionId}
             collapsed={collapsed}
+            needsActionIds={needsActionIds}
             onSelect={selectSession}
             onToggleProject={toggleProject}
             onAddProject={() => setDialog({ mode: "add" })}
@@ -159,6 +174,8 @@ export function AppShell() {
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col">
+        <TakeoverBanner connection={connection} />
+
         {connectionNotice ? (
           <div role="status" className="bg-amber-950/70 px-4 py-2 text-sm text-amber-200">
             {connectionNotice}
@@ -202,6 +219,11 @@ export function AppShell() {
           onCancel={() => setDialog(null)}
         />
       )}
+
+      <ExtensionModals
+        requests={snapshot?.pendingExtensions ?? []}
+        onRespond={sendExtensionResponse}
+      />
     </div>
   );
 }

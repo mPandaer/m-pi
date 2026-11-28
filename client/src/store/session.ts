@@ -20,6 +20,7 @@ export interface SessionStore {
   subscribe(sessionId: string): void;
   sendMessage(text: string): void;
   abort(): void;
+  sendExtensionResponse(requestId: string, response: unknown): void;
   setModel(sessionId: string, provider: string, modelId: string): void;
   setThinkingLevel(sessionId: string, level: string): void;
   reconnect(): void;
@@ -90,6 +91,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             if (active !== null && active !== incoming.sessionId) return;
             clearPendingPrompt();
             set({ snapshot: incoming, activeSessionId: incoming.sessionId });
+            useAppStore.getState().setNeedsAction(incoming.sessionId, incoming.state.needsAction);
             return;
           }
 
@@ -108,6 +110,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             }
             clearPendingPrompt();
             set({ snapshot: incoming, activeSessionId: incoming.sessionId });
+            useAppStore.getState().setNeedsAction(incoming.sessionId, incoming.state.needsAction);
             return;
           }
 
@@ -120,6 +123,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
               lastReadAt: message.lastReadAt,
               lastError: message.error,
             });
+            useAppStore.getState().setNeedsAction(message.sessionId, message.needsAction);
             return;
           }
 
@@ -192,6 +196,18 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         const sessionId = get().activeSessionId ?? get().snapshot?.sessionId ?? null;
         if (sessionId === null) return;
         getSocket().send({ type: "abort", sessionId });
+      },
+
+      sendExtensionResponse(requestId, response) {
+        // 只回答当前渲染中的快照弹窗，避免把过期回答发给别的会话。
+        const snapshot = get().snapshot;
+        if (snapshot === null) return;
+        getSocket().send({
+          type: "extensionResponse",
+          sessionId: snapshot.sessionId,
+          requestId,
+          response,
+        });
       },
 
       setModel(sessionId, provider, modelId) {

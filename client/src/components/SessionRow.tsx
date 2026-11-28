@@ -22,6 +22,8 @@ export function sessionStatus(session: SessionSummary): SessionStatus {
 export interface SessionRowProps {
   session: SessionSummary;
   selected: boolean;
+  /** 有待回答的扩展弹窗；由 WebSocket 状态派生，不新增会话状态。 */
+  needsAction?: boolean;
   onSelect(id: string): void;
   onRename?(session: SessionSummary): void;
   onCloseProcess?(session: SessionSummary): void;
@@ -33,7 +35,7 @@ interface MenuPosition {
   y: number;
 }
 
-export function SessionRow({ session, selected, onSelect, onRename, onCloseProcess, onRemove }: SessionRowProps) {
+export function SessionRow({ session, selected, needsAction = false, onSelect, onRename, onCloseProcess, onRemove }: SessionRowProps) {
   const [menu, setMenu] = useState<MenuPosition | null>(null);
   const status = sessionStatus(session);
   const unread = status === "completed-unread";
@@ -79,6 +81,11 @@ export function SessionRow({ session, selected, onSelect, onRename, onCloseProce
         <span className={`truncate ${unread ? "font-semibold text-neutral-50" : "text-neutral-300"}`}>
           {session.title}
         </span>
+        {needsAction ? (
+          <span className="shrink-0 rounded bg-blue-900 px-1.5 text-[10px] font-medium leading-4 text-blue-200">
+            需要操作
+          </span>
+        ) : null}
         {session.lastError ? <span aria-label="会话错误" title={session.lastError} className="text-red-400">!</span> : null}
       </button>
 

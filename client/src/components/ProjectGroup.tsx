@@ -7,6 +7,7 @@ export interface ProjectGroupProps {
   sessions: SessionSummary[];
   selectedId: string | null;
   collapsed: boolean;
+  needsActionIds?: ReadonlySet<string>;
   onSelect(id: string): void;
   onToggle(): void;
   onNewSession(): void;
@@ -27,6 +28,7 @@ export function ProjectGroup({
   sessions,
   selectedId,
   collapsed,
+  needsActionIds,
   onSelect,
   onToggle,
   onNewSession,
@@ -101,6 +103,7 @@ export function ProjectGroup({
               key={session.id}
               session={session}
               selected={session.id === selectedId}
+              needsAction={needsActionIds?.has(session.id) ?? false}
               onSelect={onSelect}
               onRename={onRenameSession}
               onCloseProcess={onCloseSession}

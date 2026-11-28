@@ -6,6 +6,7 @@ export interface SidebarProps {
   sessions: SessionSummary[];
   selectedId: string | null;
   collapsed: ReadonlySet<string>;
+  needsActionIds?: ReadonlySet<string>;
   onSelect(id: string): void;
   onToggleProject(path: string): void;
   onAddProject(): void;
@@ -22,6 +23,7 @@ export function Sidebar({
   sessions,
   selectedId,
   collapsed,
+  needsActionIds,
   onSelect,
   onToggleProject,
   onAddProject,
@@ -45,6 +47,7 @@ export function Sidebar({
               sessions={sessions.filter((session) => session.projectPath === project.path)}
               selectedId={selectedId}
               collapsed={collapsed.has(project.path)}
+              needsActionIds={needsActionIds}
               onSelect={onSelect}
               onToggle={() => onToggleProject(project.path)}
               onNewSession={() => onNewSession(project.path)}

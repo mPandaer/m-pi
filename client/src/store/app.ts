@@ -20,8 +20,12 @@ export interface AppStore {
   sessions: SessionSummary[];
   selectedSessionId: string | null;
   selectedProjectPath: string | null;
+  /** 会话是否有待回答的扩展弹窗；来自 WebSocket，仅存在内存里，不新增会话状态。 */
+  needsAction: Record<string, boolean>;
   loadLists(): Promise<void>;
   patchSession(id: string, patch: Partial<Omit<SessionSummary, "id">>): void;
+  setNeedsAction(id: string, value: boolean): void;
+  markRead(id: string): Promise<void>;
   selectSession(id: string): void;
   createProject(input: { path: string; trustProject: boolean }): Promise<Project>;
   updateProject(path: string, patch: { name?: string; trustProject?: boolean }): Promise<Project>;
@@ -40,6 +44,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   sessions: [],
   selectedSessionId: readStoredSelection(),
   selectedProjectPath: null,
+  needsAction: {},
 
   async loadLists() {
     const [projectsResponse, sessionsResponse] = await Promise.all([
@@ -75,6 +80,26 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       sessions: state.sessions.map((session) =>
         session.id === id ? { ...session, ...patch } : session,
       ),
+    }));
+  },
+
+  setNeedsAction(id, value) {
+    if ((get().needsAction[id] ?? false) === value) return;
+    set((state) => {
+      const needsAction = { ...state.needsAction };
+      if (value) needsAction[id] = true;
+      else delete needsAction[id];
+      return { needsAction };
+    });
+  },
+
+  async markRead(id) {
+    const { session } = await api<{ session: SessionSummary }>(
+      "POST",
+      `/api/sessions/${encodeURIComponent(id)}/read`,
+    );
+    set((state) => ({
+      sessions: state.sessions.map((item) => (item.id === id ? { ...item, ...session } : item)),
     }));
   },
 
