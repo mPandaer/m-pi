@@ -1,0 +1,152 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { SessionSnapshot } from "@shared/session.js";
+import type { SessionSummary } from "@shared/types.js";
+import { useAppStore } from "../../client/src/store/app.js";
+import { useSessionStore } from "../../client/src/store/session.js";
+
+function makeSnapshot(seq: number, title = "标题"): SessionSnapshot {
+  return {
+    sessionId: "s1",
+    seq,
+    state: {
+      status: "running",
+      title,
+      lastActivityAt: "2026-01-02T00:00:00.000Z",
+      lastCompletedAt: null,
+      lastReadAt: null,
+      error: null,
+      needsAction: false,
+    },
+    entries: [],
+    draft: [],
+    pendingExtensions: [],
+    commands: [],
+  };
+}
+
+function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
+  return {
+    id: "s1",
+    sessionFile: "/s.jsonl",
+    projectPath: "/p/a",
+    title: "旧标题",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    lastActivityAt: "2026-01-01T00:00:00.000Z",
+    lastCompletedAt: null,
+    lastReadAt: null,
+    running: false,
+    lastError: null,
+    titleSyncPending: false,
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  useSessionStore.setState({
+    snapshot: null,
+    connection: "connecting",
+    activeSessionId: null,
+    error: null,
+    pendingPromptUnknown: false,
+  });
+  useAppStore.setState({
+    projects: [],
+    sessions: [makeSummary()],
+    selectedSessionId: null,
+    selectedProjectPath: null,
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it("snapshot 消息替换本地快照", () => {
+  const snapshot = makeSnapshot(3);
+
+  useSessionStore.getState().handleMessage({ type: "snapshot", ...snapshot });
+
+  expect(useSessionStore.getState().snapshot).toEqual(snapshot);
+  expect(useSessionStore.getState().activeSessionId).toBe("s1");
+});
+
+it("event 中 seq 不大于当前快照的重复帧被忽略，更大的 seq 帧替换", () => {
+  useSessionStore.getState().handleMessage({ type: "snapshot", ...makeSnapshot(5) });
+
+  useSessionStore.getState().handleMessage({
+    type: "event",
+    sessionId: "s1",
+    seq: 5,
+    event: { type: "view", snapshot: makeSnapshot(5, "重复") },
+  });
+  expect(useSessionStore.getState().snapshot?.seq).toBe(5);
+  expect(useSessionStore.getState().snapshot?.state.title).toBe("标题");
+
+  useSessionStore.getState().handleMessage({
+    type: "event",
+    sessionId: "s1",
+    seq: 4,
+    event: { type: "view", snapshot: makeSnapshot(4, "更旧") },
+  });
+  expect(useSessionStore.getState().snapshot?.seq).toBe(5);
+
+  useSessionStore.getState().handleMessage({
+    type: "event",
+    sessionId: "s1",
+    seq: 6,
+    event: { type: "view", snapshot: makeSnapshot(6, "更新") },
+  });
+  expect(useSessionStore.getState().snapshot?.seq).toBe(6);
+  expect(useSessionStore.getState().snapshot?.state.title).toBe("更新");
+});
+
+it("sessionUpdate 更新对应 sessions 行的状态、标题与未读时间", () => {
+  useSessionStore.getState().handleMessage({
+    type: "sessionUpdate",
+    sessionId: "s1",
+    status: "completed-unread",
+    needsAction: false,
+    title: "新标题",
+    lastActivityAt: "2026-01-03T00:00:00.000Z",
+    lastCompletedAt: "2026-01-03T00:00:00.000Z",
+    lastReadAt: null,
+    error: null,
+  });
+
+  const row = useAppStore.getState().sessions.find((session) => session.id === "s1");
+  expect(row).toMatchObject({
+    title: "新标题",
+    running: false,
+    lastActivityAt: "2026-01-03T00:00:00.000Z",
+    lastCompletedAt: "2026-01-03T00:00:00.000Z",
+    lastReadAt: null,
+  });
+});
+
+it("sessionUpdate 将 running 状态映射为 running=true", () => {
+  useSessionStore.getState().handleMessage({
+    type: "sessionUpdate",
+    sessionId: "s1",
+    status: "running",
+    needsAction: false,
+    title: "运行中",
+    lastActivityAt: "2026-01-03T00:00:00.000Z",
+    lastCompletedAt: null,
+    lastReadAt: null,
+    error: "出错了",
+  });
+
+  const row = useAppStore.getState().sessions.find((session) => session.id === "s1");
+  expect(row?.running).toBe(true);
+  expect(row?.lastError).toBe("出错了");
+});
+
+it("sessionsChanged 触发 loadLists", () => {
+  const loadLists = vi
+    .spyOn(useAppStore.getState(), "loadLists")
+    .mockResolvedValue(undefined);
+
+  useSessionStore.getState().handleMessage({ type: "sessionsChanged" });
+
+  expect(loadLists).toHaveBeenCalledTimes(1);
+});
