@@ -53,6 +53,8 @@ it("过滤内部命令和非法条目，转义描述中的换行与标记", asyn
   const { client } = respondingClient(() => ({
     commands: [
       { name: "m-pi:reload", description: "reload", source: "extension", sourceInfo: {} },
+      { name: "/compact", source: "builtin", sourceInfo: {} },
+      { name: "no-source", description: "缺少来源", sourceInfo: {} },
       "非法条目",
       { description: "无名命令", source: "skill", sourceInfo: {} },
       {

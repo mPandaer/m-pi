@@ -25,9 +25,10 @@ function toCommand(value: unknown): CommandInfo | null {
   const item = record(value);
   if (item === null || typeof item.name !== "string" || item.name === "") return null;
   const source = item.source;
+  if (source !== "extension" && source !== "prompt" && source !== "skill") return null;
   const command: CommandInfo = {
     name: item.name,
-    source: source === "prompt" || source === "skill" ? source : "extension",
+    source,
   };
   if (typeof item.description === "string") command.description = escapeDescription(item.description);
   if (typeof item.argumentHint === "string") command.argumentHint = item.argumentHint;
