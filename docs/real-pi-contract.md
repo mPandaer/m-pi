@@ -1,6 +1,6 @@
 # 真实 pi 契约探测记录
 
-本文记录 `scripts/pi-contract.ts` 在真实服务器 pi 上的探测结果、与当前适配层的差异，以及需要后续决策的事项。探测只创建临时项目与临时数据库，不覆盖 `HOME`，不修改 `~/.pi/agent` 配置；pi 自己创建的会话文件保留在服务账户的 `~/.pi/agent/sessions` 下，可按需手动清理。
+本文记录 `scripts/pi-contract.ts` 在真实服务器 pi 上的探测结果、与适配层的差异以及修正结论。协议信封修正（`e656d2f`）、事件负载修正（`e449cbf`）与 provider 错误生命周期修正（`f07ffd7`）之后，服务器探测为 `ok: true`、`missing: []`。探测只创建临时项目与临时数据库，不覆盖 `HOME`，不修改 `~/.pi/agent` 配置；pi 自己创建的会话文件保留在服务账户的 `~/.pi/agent/sessions` 下，可按需手动清理。
 
 - 探测时间：2026-11-28
 - 服务器：`lwh@server.local.com`，工作副本 `/opt/m-pi`
@@ -20,9 +20,9 @@
 
 因此 `createSessionManager().create()` 在 `readState` 阶段即失败，`getModelState`、`get_commands`、`get_entries`、`export_html` 均无法验证。这不是字段级差异，而是协议信封差异。
 
-### 修正后（2026-11-28，commit e656d2f）
+### 修正后（2026-11-28，commits `e656d2f`、`e449cbf`、`f07ffd7`）
 
-`src/server/rpc/client.ts` 已改为真实 pi 的信封：发送 `{id, type, ...fields}`，解析 `{type:"response", command, success, data|error}`；`extension_ui_response` 通过不期待响应的写入发送。在真实 pi 1.7.0 上重跑 `scripts/pi-contract.ts`，结果 `ok: true`、`missing: []`，`get_state` / `get_commands` / `get_available_models` / `get_entries` / `export_html` 均返回预期形状。事件层的 `message_update` 嵌套 `assistantMessageEvent` 也已按真实协议处理（见下文“事件”）。
+`src/server/rpc/client.ts` 已改为真实 pi 的信封：发送 `{id, type, ...fields}`，解析 `{type:"response", command, success, data|error}`；`extension_ui_response` 通过不期待响应的写入发送。事件层按真实 pi 1.7 的嵌套 `assistantMessageEvent` 消费增量与 `message_end` 的完整 content 块；provider 错误在 `agent_settled` 后仍保留并持久化 `lastError`。在真实 pi 1.7.0 上重跑 `scripts/pi-contract.ts`，结果 `ok: true`、`missing: []`，`get_state` / `get_commands` / `get_available_models` / `get_entries` / `export_html` 均返回预期形状；`--prompt` 流式调用返回 `deltaSeen: true`、`assistantText: "pong"`、`completed: true`。
 
 ## 实测协议形状
 
@@ -37,13 +37,9 @@
 {"id":2,"type":"get_commands"}
 ```
 
-应用当前发送：
+修正后（`e656d2f`）应用发送相同形状：`{id, type, ...fields}`，字段平铺，不再包 `params`。
 
-```json
-{"id":1,"method":"get_state","params":{...}}
-```
-
-后者被拒绝为 `Unknown command: undefined`。已核对 pi `1.6.0` 的发布包，其 `rpc-mode` 同样使用 `command.type`（`command.method` 出现 0 次），因此这不是 1.7 的回归，应用当前的 `method` 协议在任何目标版本上都不成立。
+历史记录：修正前应用发送 `{"id":1,"method":"get_state","params":{...}}`，被 pi 拒绝为 `Unknown command: undefined`。已核对 1.4.0、1.6.0、1.7.0 的发布包，`rpc-mode` 均使用 `command.type`（`command.method` 出现 0 次），因此旧的 `method` 协议在任何目标版本上都不成立。
 
 ### 响应信封
 
@@ -54,7 +50,9 @@
 {"id":2,"type":"response","success":false,"error":"..."}
 ```
 
-应用当前期待 `{"id":N,"result":...}` 或 `{"id":N,"error":"..."}`。
+修正后应用按 `success` 解包：成功时 resolve `data`，失败时 reject `error`；无 id 的解析失败响应也会被识别。
+
+历史记录：修正前应用期待 `{"id":N,"result":...}` 或 `{"id":N,"error":"..."}`，与实际响应不匹配。
 
 ### `get_state`
 
@@ -142,7 +140,7 @@
 {"id":1,"type":"export_html","outputPath":"/tmp/x.html"}
 ```
 
-响应为 `data.path`（`{"path":"..."}`）。应用当前发送 `params.path`，协议修正后应改为 `outputPath`；返回值的 `{path}` 解析本身兼容。
+响应为 `data.path`（`{"path":"..."}`）。修正后应用发送 `{type:"export_html", outputPath}` 并由客户端解包 `data.path`；`manager.exportHtml` 仍保留 `{path}`、`{content}` 与直接 HTML 字符串三种返回兼容。
 
 ### 事件
 
@@ -156,17 +154,17 @@
 
 ## 适配层差异表
 
-| 项目 | 当前适配层 | 真实 pi 1.6/1.7 | 影响 |
+| 项目 | 修正前适配层（历史） | 真实 pi 1.6/1.7 | 修正后 |
 | --- | --- | --- | --- |
-| 命令分派 | `method` + `params` | `type` + 平铺字段 | 所有命令被拒绝，阻塞 |
-| 响应解析 | `result` / `error` | `data` / `error`，带 `success`、`command` | 无法取到结果 |
-| `get_state.model` | `provider` + `modelId` | `provider` + `id` | 已在本任务归一化 |
-| `get_available_models` | `id` 或 `modelId` | `id` | 已兼容 |
+| 命令分派 | `method` + `params` | `type` + 平铺字段 | 已改为 `type`（`e656d2f`） |
+| 响应解析 | `result` / `error` | `{type:"response", command, success, data\|error}` | 已解包 `data` / 按 `error` 拒绝 |
+| `get_state.model` | `provider` + `modelId` | `provider` + `id`（可选 `name`） | `normalizeModelState` 同时接受 `id`/`modelId`，`name` → `label` |
+| `get_available_models` | `id` 或 `modelId` | `id` + `provider`/`name` | 一致 |
 | `get_available_thinking_levels` | `{levels}` | `{levels}` | 一致 |
-| `get_commands` | `sourceInfo.tag`、`argumentHint` | 无 `tag`；`argumentHint` 在模板文件 | `sourceTag` 缺失；`argumentHint` 仍可读 |
-| `get_entries` | `{entries, leafId}` | `{entries, leafId}` | 一致 |
-| `export_html` 参数 | `params.path` | `outputPath` | 修正协议后需改 |
-| `export_html` 返回 | `{path}` | `{path}` | 一致 |
+| `get_commands` | `sourceInfo.tag`、`argumentHint` | 无 `tag`；`argumentHint` 在模板文件 | `sourceTag` 缺失（无影响）；`argumentHint` 仍从 `sourceInfo.path` 读取 |
+| `get_entries` | `{entries, leafId}` | `{entries, leafId}` | 一致；`leafId` 缺失时保留 `fallbackLeafId` 与平面顺序回退 |
+| `export_html` 参数 | `params.path` | `outputPath` | 已改为 `outputPath` |
+| `export_html` 返回 | `{path}` | `{path}` | `{path}`/`{content}`/直接字符串均兼容 |
 
 ## 本任务已做的适配
 
@@ -177,17 +175,17 @@
 2. `manager.exportHtml` 的返回值兼容 `{path}`、`{content}` 与直接 HTML 字符串；协议修正后发送参数只带真实 pi 的 `outputPath`。
 3. 新增 `tests/pi-contract-shape.test.ts` 作为上述行为的回归基线。
 
-上述为探测当时的字段级适配；当时未改变协议信封。随后在 commit e656d2f 中完成了协议信封修正与事件层修正（嵌套 `assistantMessageEvent`），原阻塞已解除。
+上述为探测当时的字段级适配；当时未改变协议信封。随后完成了协议信封修正（`e656d2f`）、真实事件负载消费（`e449cbf`，嵌套 `assistantMessageEvent`、`message_end` 完整 content 块、thinking 恢复）与 provider 错误生命周期修正（`f07ffd7`，`agent_settled` 不再清空错误并持久化 `lastError`），原阻塞已解除。
 
 ## 已验证项（修正后）
 
-在真实 pi 1.7.0 上重跑 `scripts/pi-contract.ts`（服务器 `/opt/m-pi`），结果 `ok: true`、`missing: []`：
+2026-11-28 在真实 pi 1.7.0 上重跑 `scripts/pi-contract.ts`（服务器 `/opt/m-pi`，先 rsync 当前 worktree 并 `npm run build`）：退出码 0，`ok: true`、`piVersion: "1.7.0"`、`missing: []`。实际观察：
 
-- `getModelState` 的真实取值（models/current/thinkingLevels）；
-- `refreshCommands` 的真实命令表与 `argumentHint`；
-- 快照 `state` 与历史 `entries`/`leafId`；
-- `exportHtml` 真实路径（`data.path`，文件存在）；
-- `--prompt` 模式的真实流式调用：`deltaSeen: true`、`assistantText: "pong"`、`completed: true`（2026-11-28 实测）。若模型不可用，报告会带 `streaming.error` 且 `missing: ["streaming"]`，不会声称通过。
+- `getModelState.current = { provider: "cliproxyapi", modelId: "deepseek-flash", label: "deepseek-flash" }`；`thinkingLevels = ["low","medium","high","xhigh","max"]`，`currentThinkingLevel = "medium"`；
+- `refreshCommands` 返回 6 个 extension 命令（`pause`、`continue`、`fast`、`cliproxyapi-refresh`、`llama`、`mcp`），`argumentHint` 均为 `null`（无 prompt 模板可读）；
+- 快照 `state.error = null`，`status = "completed-read"`；新会话 `entries = 0` 属预期（`entriesToChat` 过滤 `model_change` 等元数据），`get_entries` 的 `{entries, leafId}` 形状已在原始探测中确认；
+- `exportHtml` 返回 `/tmp/m-pi-export-...html`，文件存在；
+- `--prompt` 模式的真实流式调用：`deltaSeen: true`、`assistantText: "pong"`、`completed: true`（2026-11-28 实测）。若模型不可用，报告会带 `streaming.error` 且 `missing` 含 `streaming.*`，不会声称通过。
 
 ## 后续选项（历史记录，已执行）
 
