@@ -38,14 +38,17 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
 
   mkdirSync(config.logDir, { recursive: true });
   const db = openDatabase(config.dbPath);
+  const manager = createSessionManager({ config, db, now: () => Date.now() });
   let app: FastifyInstance | undefined;
   try {
+    // 服务重启不恢复会话：先落库中断标记，再接受请求。
+    manager.markInterruptedOnStartup();
     app = buildApp({
       config,
       db,
       now: () => Date.now(),
       staticRoot: fileURLToPath(new URL("../../public", import.meta.url)),
-      manager: createSessionManager({ config, db, now: () => Date.now() }),
+      manager,
     });
     await app.listen({ host: options.host ?? config.host, port: options.port ?? config.port });
 
@@ -60,15 +63,25 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
       close(): Promise<void> {
         closing ??= (async () => {
           try {
-            await startedApp.close();
+            // 先结束 pi 进程组，再关闭 HTTP 与数据库；即使结束失败也继续清理。
+            await manager.shutdown();
           } finally {
-            db.close();
+            try {
+              await startedApp.close();
+            } finally {
+              db.close();
+            }
           }
         })();
         return closing;
       },
     };
   } catch (error) {
+    try {
+      await manager.shutdown();
+    } catch {
+      // 保留原始启动错误。
+    }
     try {
       await app?.close();
     } catch {
