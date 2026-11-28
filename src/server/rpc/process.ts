@@ -22,6 +22,8 @@ export interface SpawnPiOptions {
   cwd: string;
   sessionArgs: string[];
   logPath: string;
+  // 子进程环境；默认继承当前进程。隔离冒烟用它注入临时 HOME。
+  env?: NodeJS.ProcessEnv;
   onLine: (line: string) => void;
   onRequest?: (id: number, type: string) => void;
   onExit: (code: number | null, signal: NodeJS.Signals | null) => void;
@@ -50,7 +52,12 @@ export function spawnPi(options: SpawnPiOptions): PiProcess {
   const child = spawn(
     options.launcher.path,
     [...options.launcher.args, ...options.sessionArgs],
-    { cwd: options.cwd, stdio: ["pipe", "pipe", "pipe"], detached: true },
+    {
+      cwd: options.cwd,
+      env: options.env ?? process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: true,
+    },
   );
 
   const logStream = createWriteStream(options.logPath, { flags: "a" });

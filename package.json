@@ -18,6 +18,8 @@
     "build": "npm run build:server && npm run build:client",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "smoke:pi": "tsx scripts/smoke-pi.ts",
+    "smoke:pi:model": "tsx scripts/smoke-pi.ts --model",
     "e2e:server": "npm run build:client && tsx e2e/server.ts",
     "start": "node dist/server/index.js",
     "set-password": "tsx src/server/cli/index.ts set-password"

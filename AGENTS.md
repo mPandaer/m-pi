@@ -30,6 +30,8 @@ npm run build:client   # 只构建前端
 npm start              # 运行编译产物
 npm test               # Vitest 全量测试
 npm run test:e2e       # Playwright 端到端测试（自动构建前端并启动假 pi 服务）
+npm run smoke:pi       # 隔离真实 pi 冒烟：扩展 confirm、/reload、export_html、abort（<1.6 自动 SKIP）
+npm run smoke:pi:model # 真实 provider 冒烟：模型调用、bash 工具与 abort 后 settled
 ```
 
 新增命令时同步更新本节。
