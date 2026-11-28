@@ -27,6 +27,11 @@ function documentVisible(): boolean {
  */
 export function useUnread({ sessions, selectedId, snapshot }: UseUnreadOptions): UnreadState {
   const unreadCount = useMemo(() => sessions.filter(isUnread).length, [sessions]);
+  const selectedUnread = useMemo(() => {
+    if (selectedId === null) return false;
+    const session = sessions.find((item) => item.id === selectedId);
+    return session !== undefined && isUnread(session);
+  }, [sessions, selectedId]);
   const [visible, setVisible] = useState(documentVisible);
   const snapshotSessionId = snapshot?.sessionId ?? null;
 
@@ -45,10 +50,8 @@ export function useUnread({ sessions, selectedId, snapshot }: UseUnreadOptions):
   }, [unreadCount]);
 
   useEffect(() => {
-    if (!visible || selectedId === null) return;
+    if (!visible || selectedId === null || !selectedUnread) return;
     if (snapshotSessionId !== selectedId) return;
-    const session = sessions.find((item) => item.id === selectedId);
-    if (session === undefined || !isUnread(session)) return;
 
     const timer = setTimeout(() => {
       // 计时期间页面可能再次隐藏，到时再检查一次。
@@ -59,7 +62,9 @@ export function useUnread({ sessions, selectedId, snapshot }: UseUnreadOptions):
     }, MARK_READ_DELAY_MS);
 
     return () => clearTimeout(timer);
-  }, [visible, selectedId, snapshotSessionId, sessions]);
+    // 依赖派生的 selectedUnread 布尔值而不是 sessions 数组：Hub 会为所有会话推送
+    // sessionUpdate，其它会话的流式活动不能让选中会话的 1 秒计时不断重置。
+  }, [visible, selectedId, selectedUnread, snapshotSessionId]);
 
   return { unreadCount };
 }

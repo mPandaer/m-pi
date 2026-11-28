@@ -195,6 +195,74 @@ it("页面可见且选中该会话，1 秒后 markRead 并清除未读", async (
   expect(document.title).toBe("m-pi");
 });
 
+it("其它会话的 sessionUpdate 不会重置选中会话的 1 秒已读计时", async () => {
+  const unread = makeSession({
+    id: "s1",
+    lastCompletedAt: "2026-01-02T00:00:00.000Z",
+  });
+  useAppStore.setState({
+    sessions: [unread, makeSession({ id: "s2", title: "乙", running: true })],
+  });
+  setVisibility("visible");
+
+  const readAt = "2026-01-03T00:00:00.000Z";
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+    ok: true,
+    status: 200,
+    json: async () => ({ session: { ...unread, lastReadAt: readAt } }),
+  } as Response);
+
+  render(<UnreadProbe selectedId="s1" snapshot={makeSnapshot()} />);
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(400);
+  });
+  act(() => {
+    useSessionStore.getState().handleMessage(sessionUpdate("s2", {
+      status: "running",
+      needsAction: false,
+      title: "乙 1",
+      lastActivityAt: "2026-01-02T01:00:00.000Z",
+      lastCompletedAt: null,
+      lastReadAt: null,
+      error: null,
+    }));
+  });
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  act(() => {
+    useSessionStore.getState().handleMessage(sessionUpdate("s2", {
+      status: "running",
+      needsAction: false,
+      title: "乙 2",
+      lastActivityAt: "2026-01-02T01:00:01.000Z",
+      lastCompletedAt: null,
+      lastReadAt: null,
+      error: null,
+    }));
+  });
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(299);
+  });
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const selected = useAppStore.getState().sessions.find((session) => session.id === "s1")!;
+  expect(isUnread(selected)).toBe(false);
+});
+
 it("5 秒内两个会话完成只发一条合并通知", async () => {
   setSecureContext(true);
   vi.stubGlobal("Notification", FakeNotification);
