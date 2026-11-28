@@ -48,6 +48,18 @@ it("fuzzyScore 做子序列匹配，无匹配返回 -1", () => {
   expect(fuzzyScore("", "/name")).toBe(0);
 });
 
+it("filterCommands 过滤不以 / 开头的内部命令（如 m-pi:reload）", () => {
+  const list = filterCommands(
+    [
+      command({ name: "m-pi:reload", source: "extension" }),
+      command({ name: "deploy", source: "extension" }),
+      command({ name: "/deploy", source: "extension" }),
+    ],
+    "",
+  );
+  expect(list.map((item) => item.name)).toEqual(["/deploy"]);
+});
+
 it("filterCommands 按名称/描述模糊匹配，名称命中优先，应用命令优先", () => {
   const list = filterCommands(
     [
@@ -166,6 +178,22 @@ it("routeInput 优先拦截 TUI 独有命令，应用命令走 runApp，未知 /
   expect(handlers.sendPrompt).toHaveBeenLastCalledWith("hello");
 });
 
+it("扩展/模板/技能命令按 prompt 发送，不进入 runApp", () => {
+  const handlers = { runApp: vi.fn(), sendPrompt: vi.fn(), unsupported: vi.fn() };
+
+  routeInput("/deploy prod", [command({ name: "/deploy", source: "extension" })], handlers);
+  expect(handlers.sendPrompt).toHaveBeenCalledWith("/deploy prod");
+  expect(handlers.runApp).not.toHaveBeenCalled();
+
+  routeInput("/review", [command({ name: "/review", source: "prompt" })], handlers);
+  expect(handlers.sendPrompt).toHaveBeenLastCalledWith("/review");
+  expect(handlers.runApp).not.toHaveBeenCalled();
+
+  routeInput("/explain", [command({ name: "/explain", source: "skill" })], handlers);
+  expect(handlers.sendPrompt).toHaveBeenLastCalledWith("/explain");
+  expect(handlers.runApp).not.toHaveBeenCalled();
+});
+
 function renderComposer(extra: Partial<Parameters<typeof Composer>[0]> = {}) {
   const onSend = vi.fn();
   const onStop = vi.fn();
@@ -182,6 +210,12 @@ function renderComposer(extra: Partial<Parameters<typeof Composer>[0]> = {}) {
       onRunCommand={onRunCommand}
       onOpenModel={onOpenModel}
       onOpenThinking={onOpenThinking}
+      loadModelState={async () => ({
+        models: [],
+        current: null,
+        thinkingLevels: [],
+        currentThinkingLevel: null,
+      })}
       {...extra}
     />,
   );
@@ -280,6 +314,22 @@ it("disabled 命令即使面板已关闭或光标在参数区，Enter 也不执�
   fireEvent.keyDown(textarea, { key: "Enter" });
   expect(onRunCommand).not.toHaveBeenCalled();
   expect(onSend).not.toHaveBeenCalled();
+});
+
+it("从面板选择扩展命令时插入命令而不是执行 runCommand，Enter 后按 prompt 发送", () => {
+  const { onSend, onRunCommand, textarea } = renderComposer({
+    commands: [command({ name: "/deploy", source: "extension", description: "部署到测试环境" })],
+  });
+
+  fireEvent.change(textarea, { target: { value: "/dep" } });
+  fireEvent.click(screen.getByText("/deploy"));
+
+  expect(onRunCommand).not.toHaveBeenCalled();
+  expect(textarea.value).toBe("/deploy ");
+
+  fireEvent.keyDown(textarea, { key: "Enter" });
+  expect(onSend).toHaveBeenCalledWith("/deploy ");
+  expect(onRunCommand).not.toHaveBeenCalled();
 });
 
 it("未知 / 文本按普通消息发送，TUI 独有命令不发送", () => {

@@ -18,8 +18,8 @@ export interface ChatViewProps {
   onOpenPath?: (path: string) => void;
   /** 会话状态；未传入时按空闲处理。 */
   status?: SessionStatus;
-  /** 传入时在底部渲染输入区。 */
-  onSend?: (text: string) => void;
+  /** 传入时在底部渲染输入区；返回 false 表示消息未真正发出。 */
+  onSend?: (text: string) => boolean | void;
   onStop?: () => void;
   /** 快照里合并后的命令，传给底部输入区的命令面板。 */
   commands?: CommandInfo[];
@@ -79,10 +79,10 @@ export function ChatView({
     onOpenPath?.(path);
   }
 
-  function handleSend(text: string): void {
+  function handleSend(text: string): boolean | void {
     // 发送新消息后恢复贴底（即使此前用户上滚）。
     scrollToBottom();
-    onSend?.(text);
+    return onSend?.(text);
   }
 
   const empty = all.length === 0;

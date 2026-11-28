@@ -83,6 +83,9 @@ export function filterCommands(commands: CommandInfo[], query: string): CommandI
   const scored: Array<{ command: CommandInfo; score: number }> = [];
 
   for (const command of commands) {
+    // 命令面板只展示 pi 的斜杠命令；内部 helper 命令（如 m-pi:reload）
+    // 和不以 / 开头的条目不进入候选。
+    if (!command.name.startsWith("/")) continue;
     if (isTuiOnly(command.name)) continue;
 
     if (needle === "") {
@@ -173,7 +176,8 @@ export interface RouteHandlers {
 
 /**
  * 按第一个 token 精确匹配命令：
- * TUI 独有 → unsupported；已知命令 → runApp（含剩余参数）；未知 `/` 文本与普通文本 → sendPrompt。
+ * TUI 独有 → unsupported；应用命令 → runApp（含剩余参数）；
+ * pi 命令（extension / prompt / skill）与未知 `/` 文本、普通文本 → sendPrompt。
  */
 export function routeInput(text: string, commands: CommandInfo[], handlers: RouteHandlers): void {
   const trimmed = text.replace(/^\s+/, "");
@@ -200,5 +204,11 @@ export function routeInput(text: string, commands: CommandInfo[], handlers: Rout
     return;
   }
 
-  handlers.runApp(command.name, args);
+  if (command.source === "app") {
+    handlers.runApp(command.name, args);
+    return;
+  }
+
+  // pi 命令由内核执行，原样交给 prompt。
+  handlers.sendPrompt(text);
 }

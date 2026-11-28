@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import type { CommandInfo, SessionStatus } from "@shared/session.js";
+import type { CommandInfo, ModelState, SessionStatus } from "@shared/session.js";
 import { APP_COMMANDS } from "@shared/commands.js";
+import { fetchModelState } from "../lib/api.js";
 import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
 import { CommandPalette } from "./CommandPalette.js";
 
@@ -27,16 +28,19 @@ function writeDraft(sessionId: string, value: string): void {
 export interface ComposerProps {
   sessionId: string;
   status: SessionStatus;
-  onSend(text: string): void;
+  /** 返回 false 表示消息没有真正发出（如连接未打开），输入与草稿必须保留。 */
+  onSend(text: string): boolean | void;
   onStop(): void;
   /** 快照里合并后的命令；缺省只提供应用命令。 */
   commands?: CommandInfo[];
-  /** 执行应用/扩展命令；未提供时只给出提示，不把命令当普通消息发送。 */
+  /** 执行应用命令；未提供时只给出提示，不把命令当普通消息发送。 */
   onRunCommand?(name: string, args: string): void;
   /** Task 8 接入：打开模型选择器。 */
   onOpenModel?(): void;
   /** Task 8 接入：打开思考级别选择器。 */
   onOpenThinking?(): void;
+  /** 测试注入：读取模型状态；缺省请求 `GET /api/sessions/:id/model-state`。 */
+  loadModelState?(sessionId: string): Promise<ModelState>;
 }
 
 function firstToken(value: string): string {
@@ -55,8 +59,10 @@ export function Composer({
   onRunCommand,
   onOpenModel,
   onOpenThinking,
+  loadModelState,
 }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(sessionId));
+  const [modelState, setModelState] = useState<ModelState | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -68,6 +74,15 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const running = status === "running";
 
+  const modelParts: string[] = [];
+  if (modelState?.current != null) {
+    modelParts.push(`${modelState.current.provider}/${modelState.current.modelId}`);
+  }
+  if (modelState?.currentThinkingLevel != null) {
+    modelParts.push(`思考 ${modelState.currentThinkingLevel}`);
+  }
+  const modelText = modelParts.join(" · ");
+
   // 切换会话时恢复该会话的草稿，并丢弃上一个会话的组合/面板状态。
   useEffect(() => {
     composingRef.current = false;
@@ -76,6 +91,27 @@ export function Composer({
     setPaletteOpen(false);
     setNotice(null);
   }, [sessionId]);
+
+  // 模型状态是会话级只读信息，进入会话时读取一次用于底部展示。
+  useEffect(() => {
+    let cancelled = false;
+    setModelState(null);
+    const load = loadModelState ?? fetchModelState;
+    void Promise.resolve()
+      .then(() => load(sessionId))
+      .then(
+        (state) => {
+          if (!cancelled) setModelState(state);
+        },
+        () => {
+          // 模型状态读取失败只影响底部展示，不打断输入。
+          if (!cancelled) setModelState(null);
+        },
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, loadModelState]);
 
   // auto-grow：先归零再按内容高度撑开，超过上限后由 overflow-y 滚动。
   useLayoutEffect(() => {
@@ -190,7 +226,10 @@ export function Composer({
         sent = true;
       },
       sendPrompt: (promptText) => {
-        onSend(promptText);
+        if (onSend(promptText) === false) {
+          setNotice("未连接，消息未发送");
+          return;
+        }
         sent = true;
       },
       unsupported: (name) => {
@@ -214,6 +253,12 @@ export function Composer({
       updateText("");
       setPaletteOpen(false);
       open();
+      return;
+    }
+
+    // 扩展 / 模板 / 技能命令由 pi 内核执行：只把命令插入输入框，发送时走 prompt。
+    if (command.source !== "app") {
+      insertCommand(command.name);
       return;
     }
 
@@ -293,8 +338,18 @@ export function Composer({
         <div className="flex items-center justify-between gap-2 px-2 pb-2">
           <span className="truncate text-xs text-neutral-600">Enter 发送 · Shift+Enter 换行</span>
           <div className="flex shrink-0 items-center gap-2">
-            {/* 模型与思考级别由 Task 8 接入。 */}
-            <span data-testid="composer-model" className="text-xs text-neutral-500" />
+            {modelText === "" ? null : (
+              <button
+                type="button"
+                data-testid="composer-model"
+                onClick={onOpenModel}
+                disabled={onOpenModel === undefined}
+                title="模型与思考级别"
+                className="max-w-52 truncate rounded px-1 text-xs text-neutral-500 transition hover:text-neutral-200 disabled:cursor-default disabled:hover:text-neutral-500"
+              >
+                {modelText}
+              </button>
+            )}
             {running ? (
               <button
                 type="button"

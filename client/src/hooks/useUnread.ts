@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { SessionSnapshot } from "@shared/session.js";
 import { isUnread, type SessionSummary } from "@shared/types.js";
 import { useAppStore } from "../store/app.js";
+import { useSessionStore } from "../store/session.js";
 
 const MARK_READ_DELAY_MS = 1000;
 
@@ -56,9 +57,28 @@ export function useUnread({ sessions, selectedId, snapshot }: UseUnreadOptions):
     const timer = setTimeout(() => {
       // 计时期间页面可能再次隐藏，到时再检查一次。
       if (!documentVisible()) return;
-      void useAppStore.getState().markRead(selectedId).catch(() => {
-        // 标记已读失败时保留未读标识，等下一次可见/切换时再试。
-      });
+      void useAppStore
+        .getState()
+        .markRead(selectedId)
+        .then((session) => {
+          // 头部状态优先读快照；标记已读后同步推进快照，避免仍显示“已完成未读”。
+          const sessionStore = useSessionStore.getState();
+          const current = sessionStore.snapshot;
+          if (current === null || current.sessionId !== selectedId) return;
+          useSessionStore.setState({
+            snapshot: {
+              ...current,
+              state: {
+                ...current.state,
+                status: current.state.status === "running" ? "running" : "completed-read",
+                lastReadAt: session.lastReadAt ?? current.state.lastReadAt,
+              },
+            },
+          });
+        })
+        .catch(() => {
+          // 标记已读失败时保留未读标识，等下一次可见/切换时再试。
+        });
     }, MARK_READ_DELAY_MS);
 
     return () => clearTimeout(timer);

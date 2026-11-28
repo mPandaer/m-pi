@@ -55,6 +55,7 @@ const scenario = {
     },
     {
       match: "get_available_models",
+      repeat: true,
       response: {
         models: [
           { provider: "anthropic", id: "claude-sonnet-4", name: "Claude Sonnet 4" },
@@ -64,6 +65,7 @@ const scenario = {
     },
     {
       match: "get_available_thinking_levels",
+      repeat: true,
       response: { levels: ["low", "medium", "high"] },
     },
     {
@@ -97,6 +99,16 @@ const scenario = {
           title: "需要确认",
           message: "请确认扩展操作",
         },
+      ],
+    },
+    {
+      match: "prompt",
+      matchMessage: "/deploy",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_end", message: { id: "deploy-1", role: "assistant", content: "部署命令已收到" } },
+        { type: "agent_settled" },
       ],
     },
     {

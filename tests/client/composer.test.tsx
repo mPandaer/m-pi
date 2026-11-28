@@ -9,7 +9,19 @@ function setup(props: Partial<Parameters<typeof Composer>[0]> = {}) {
   const onSend = vi.fn();
   const onStop = vi.fn();
   const view = render(
-    <Composer sessionId="s1" status="completed-read" onSend={onSend} onStop={onStop} {...props} />,
+    <Composer
+      sessionId="s1"
+      status="completed-read"
+      onSend={onSend}
+      onStop={onStop}
+      loadModelState={async () => ({
+        models: [],
+        current: null,
+        thinkingLevels: [],
+        currentThinkingLevel: null,
+      })}
+      {...props}
+    />,
   );
   const textarea = screen.getByPlaceholderText(/输入消息/) as HTMLTextAreaElement;
   return { onSend, onStop, textarea, ...view };
@@ -93,4 +105,34 @@ it("运行中按钮显示停止、点击调 onStop，输入框保留内容但不
 
   fireEvent.click(screen.getByRole("button", { name: "停止" }));
   expect(onStop).toHaveBeenCalledTimes(1);
+});
+
+it("显示当前模型与思考级别，点击打开模型选择器", async () => {
+  const onOpenModel = vi.fn();
+  const loadModelState = vi.fn().mockResolvedValue({
+    models: [{ provider: "anthropic", modelId: "claude-sonnet-4" }],
+    current: { provider: "anthropic", modelId: "claude-sonnet-4" },
+    thinkingLevels: ["low"],
+    currentThinkingLevel: "low",
+  });
+  setup({ onOpenModel, loadModelState });
+
+  const label = await screen.findByTestId("composer-model");
+  expect(label).toHaveTextContent("anthropic/claude-sonnet-4 · 思考 low");
+
+  fireEvent.click(label);
+  expect(onOpenModel).toHaveBeenCalledTimes(1);
+});
+
+it("连接未打开时不发送，提示未发送并保留草稿", () => {
+  const onSend = vi.fn(() => false);
+  const { textarea } = setup({ onSend });
+
+  fireEvent.change(textarea, { target: { value: "还没连上" } });
+  fireEvent.keyDown(textarea, { key: "Enter" });
+
+  expect(onSend).toHaveBeenCalledWith("还没连上");
+  expect(textarea.value).toBe("还没连上");
+  expect(localStorage.getItem(DRAFT_KEY)).toBe("还没连上");
+  expect(screen.getByRole("status").textContent).toContain("未连接，消息未发送");
 });

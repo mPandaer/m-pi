@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ExtensionRequest } from "@shared/session.js";
+import type { ConnectionStatus } from "../lib/socket.js";
 
 const DEFAULT_TITLE: Record<ExtensionRequest["kind"], string> = {
   confirm: "需要确认",
@@ -10,35 +11,59 @@ const DEFAULT_TITLE: Record<ExtensionRequest["kind"], string> = {
 
 export interface ExtensionModalsProps {
   requests: ExtensionRequest[];
-  onRespond(requestId: string, response: unknown): void;
+  /** 返回 false 表示回答没有发出（连接未打开），弹窗保持可重试。 */
+  onRespond(requestId: string, response: unknown): boolean | void;
+  /** 当前连接状态；重连后若请求仍在，恢复回答按钮。 */
+  connection?: ConnectionStatus;
 }
 
 /**
  * 扩展弹窗队列：只渲染最早到达的一个，回答后等服务器推送新的队列再显示下一个。
  * 取消统一回 `null`（对应 pi 的 cancelled）。
  */
-export function ExtensionModals({ requests, onRespond }: ExtensionModalsProps) {
+export function ExtensionModals({ requests, onRespond, connection }: ExtensionModalsProps) {
   const current = requests[0];
   if (current === undefined) return null;
   // key 保证换到下一个请求时清空输入内容与“已回答”禁用状态。
-  return <ExtensionDialog key={current.requestId} request={current} onRespond={onRespond} />;
+  return (
+    <ExtensionDialog
+      key={current.requestId}
+      request={current}
+      onRespond={onRespond}
+      connection={connection}
+    />
+  );
 }
 
 function ExtensionDialog({
   request,
   onRespond,
+  connection,
 }: {
   request: ExtensionRequest;
-  onRespond(requestId: string, response: unknown): void;
+  onRespond(requestId: string, response: unknown): boolean | void;
+  connection?: ConnectionStatus;
 }) {
   const [answered, setAnswered] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState("");
   const title = request.title ?? DEFAULT_TITLE[request.kind];
 
+  // 连接恢复后同一请求仍然存在，说明回答没有送达：解除禁用允许重试。
+  useEffect(() => {
+    if (connection !== "open") return;
+    setAnswered(false);
+    setError(null);
+  }, [connection]);
+
   function respond(response: unknown): void {
     if (answered) return;
+    if (onRespond(request.requestId, response) === false) {
+      setError("未连接，回答未发送，请重试");
+      return;
+    }
+    setError(null);
     setAnswered(true);
-    onRespond(request.requestId, response);
   }
 
   const cancelButton = (
@@ -66,6 +91,12 @@ function ExtensionDialog({
             <p className="whitespace-pre-wrap break-words text-sm text-neutral-400">{request.message}</p>
           ) : null}
         </div>
+
+        {error === null ? null : (
+          <p role="alert" className="text-sm text-amber-400">
+            {error}
+          </p>
+        )}
 
         {request.kind === "confirm" ? (
           <div className="flex justify-end gap-2">

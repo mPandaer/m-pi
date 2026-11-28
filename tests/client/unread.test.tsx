@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionSnapshot } from "../../src/shared/session.js";
 import { isUnread, type SessionSummary } from "../../src/shared/types.js";
 import type { ServerMessage } from "../../src/shared/ws.js";
+import { AppShell } from "../../client/src/components/AppShell.js";
 import { Sidebar } from "../../client/src/components/Sidebar.js";
 import { useNotifications } from "../../client/src/hooks/useNotifications.js";
 import { useUnread } from "../../client/src/hooks/useUnread.js";
@@ -96,8 +97,32 @@ function sessionUpdate(
   return { type: "sessionUpdate", sessionId, ...overrides };
 }
 
-class FakeNotification {
-  static permission: NotificationPermission = "granted";
+class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
+
+  readonly url: string;
+  binaryType = "";
+  readyState = 0;
+  closed = false;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+
+  constructor(url: string) {
+    this.url = url;
+    FakeWebSocket.instances.push(this);
+  }
+
+  send(): void {}
+
+  close(): void {
+    this.closed = true;
+    this.readyState = 3;
+  }
+}
+
+class FakeNotification {  static permission: NotificationPermission = "granted";
   static requestPermission = vi.fn(async (): Promise<NotificationPermission> => "granted");
   static instances: FakeNotification[] = [];
 
@@ -195,8 +220,53 @@ it("页面可见且选中该会话，1 秒后 markRead 并清除未读", async (
   expect(document.title).toBe("m-pi");
 });
 
-it("其它会话的 sessionUpdate 不会重置选中会话的 1 秒已读计时", async () => {
+it("标记已读后头部状态从已完成未读变为已完成已读", async () => {
   const unread = makeSession({
+    id: "s1",
+    lastCompletedAt: "2026-01-02T00:00:00.000Z",
+  });
+  useAppStore.setState({
+    projects: [PROJECT],
+    sessions: [unread],
+    selectedSessionId: "s1",
+    selectedProjectPath: "/p/a",
+  });
+  useSessionStore.setState({
+    snapshot: makeSnapshot(),
+    connection: "open",
+    activeSessionId: "s1",
+    error: null,
+    pendingPromptUnknown: false,
+    commandResult: null,
+  });
+  vi.spyOn(useAppStore.getState(), "loadLists").mockResolvedValue(undefined);
+  vi.stubGlobal("WebSocket", FakeWebSocket);
+  setVisibility("visible");
+
+  const readAt = "2026-01-03T00:00:00.000Z";
+  vi.spyOn(globalThis, "fetch").mockResolvedValue({
+    ok: true,
+    status: 200,
+    json: async () => ({ session: { ...unread, lastReadAt: readAt } }),
+  } as Response);
+
+  render(<AppShell />);
+  expect(screen.getByText("已完成未读")).toBeInTheDocument();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(screen.getByText("已完成已读")).toBeInTheDocument();
+  expect(useSessionStore.getState().snapshot?.state.status).toBe("completed-read");
+});
+
+it("其它会话的 sessionUpdate 不会重置选中会话的 1 秒已读计时", async () => {  const unread = makeSession({
     id: "s1",
     lastCompletedAt: "2026-01-02T00:00:00.000Z",
   });

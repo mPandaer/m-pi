@@ -20,9 +20,11 @@ export interface SessionStore {
   connect(): void;
   handleMessage(msg: ServerMessage): void;
   subscribe(sessionId: string): void;
-  sendMessage(text: string): void;
+  /** 返回 false 表示连接未打开或会话运行中，消息没有发出。 */
+  sendMessage(text: string): boolean;
   abort(): void;
-  sendExtensionResponse(requestId: string, response: unknown): void;
+  /** 返回 false 表示连接未打开，回答没有发出。 */
+  sendExtensionResponse(requestId: string, response: unknown): boolean;
   setModel(sessionId: string, provider: string, modelId: string): void;
   setThinkingLevel(sessionId: string, level: string): void;
   runCommand(name: string, args: string): void;
@@ -221,12 +223,15 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
       sendMessage(text) {
         // 运行中不排队、不 steer：输入区已禁用，这里再兜底一次。
-        if (get().snapshot?.state.status === "running") return;
+        if (get().snapshot?.state.status === "running") return false;
         const sessionId = get().activeSessionId ?? get().snapshot?.sessionId ?? null;
-        if (sessionId === null) return;
+        if (sessionId === null) return false;
+        // 连接未打开时不能静默丢弃：由调用方保留草稿并提示未发送。
+        if (get().connection !== "open") return false;
         pendingPromptAt = Date.now();
-        set({ pendingPromptUnknown: get().connection !== "open" });
+        set({ pendingPromptUnknown: false });
         getSocket().send({ type: "prompt", sessionId, text });
+        return true;
       },
 
       abort() {
@@ -238,13 +243,15 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       sendExtensionResponse(requestId, response) {
         // 只回答当前渲染中的快照弹窗，避免把过期回答发给别的会话。
         const snapshot = get().snapshot;
-        if (snapshot === null) return;
+        if (snapshot === null) return false;
+        if (get().connection !== "open") return false;
         getSocket().send({
           type: "extensionResponse",
           sessionId: snapshot.sessionId,
           requestId,
           response,
         });
+        return true;
       },
 
       setModel(sessionId, provider, modelId) {

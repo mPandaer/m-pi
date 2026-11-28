@@ -224,16 +224,39 @@ it("运行中的快照不发送 prompt，空闲时发送", () => {
     unsubscribe: () => {},
   };
   const store = createSessionStore({ createSocket: () => fake });
+  store.setState({ connection: "open" });
 
   store.getState().handleMessage({ type: "snapshot", ...makeSnapshot(1) });
-  store.getState().sendMessage("运行中");
+  expect(store.getState().sendMessage("运行中")).toBe(false);
   expect(sent).toEqual([]);
 
   const idle = makeSnapshot(2);
   idle.state = { ...idle.state, status: "completed-read" };
   store.getState().handleMessage({ type: "snapshot", ...idle });
-  store.getState().sendMessage("空闲");
+  expect(store.getState().sendMessage("空闲")).toBe(true);
   expect(sent).toEqual([{ type: "prompt", sessionId: "s1", text: "空闲" }]);
+});
+
+it("连接未打开时 sendMessage 返回 false 且不发送", () => {
+  const sent: ClientMessage[] = [];
+  const fake: SessionSocket = {
+    connect: () => {},
+    close: () => {},
+    send: (message) => {
+      sent.push(message);
+    },
+    subscribe: () => {},
+    unsubscribe: () => {},
+  };
+  const store = createSessionStore({ createSocket: () => fake });
+
+  const idle = makeSnapshot(1);
+  idle.state = { ...idle.state, status: "completed-read" };
+  store.getState().handleMessage({ type: "snapshot", ...idle });
+
+  // createSocket 的假实现不会回调 onStatus，connection 保持 connecting。
+  expect(store.getState().sendMessage("还没连上")).toBe(false);
+  expect(sent).toEqual([]);
 });
 
 it("commandResult 按 requestId 关联命令，消费后清空待处理项", () => {

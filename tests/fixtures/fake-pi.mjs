@@ -73,7 +73,7 @@ function matchesStep(step, command) {
 function handleCommand(command) {
   recordCall(command);
   const step = steps.find((candidate) => matchesStep(candidate, command));
-  if (step !== undefined) step.consumed = true;
+  if (step !== undefined && step.repeat !== true) step.consumed = true;
   for (const raw of step?.rawLines ?? []) process.stdout.write(`${raw}\n`);
   for (const event of step?.events ?? []) writeLine(event);
   const result = step?.response !== undefined ? step.response : defaultResult(command.method);

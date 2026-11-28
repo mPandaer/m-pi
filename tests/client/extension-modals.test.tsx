@@ -110,3 +110,33 @@ it("队列为空时不渲染", () => {
   const { container } = render(<ExtensionModals requests={[]} onRespond={() => {}} />);
   expect(container).toBeEmptyDOMElement();
 });
+
+it("回答未被接受时保持可重试并提示未发送", () => {
+  const onRespond = vi.fn(() => false);
+  render(<ExtensionModals requests={[CONFIRM]} onRespond={onRespond} />);
+
+  const confirm = screen.getByRole("button", { name: "确认" });
+  fireEvent.click(confirm);
+
+  expect(onRespond).toHaveBeenCalledWith("r1", { confirmed: true });
+  expect(confirm).not.toBeDisabled();
+  expect(screen.getByText(/未连接，回答未发送/)).toBeInTheDocument();
+
+  fireEvent.click(confirm);
+  expect(onRespond).toHaveBeenCalledTimes(2);
+});
+
+it("重连后同一请求仍在时恢复可回答", () => {
+  const onRespond = vi.fn(() => true);
+  const { rerender } = render(
+    <ExtensionModals requests={[CONFIRM]} onRespond={onRespond} connection="open" />,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "确认" }));
+  expect(screen.getByRole("button", { name: "确认" })).toBeDisabled();
+
+  rerender(<ExtensionModals requests={[CONFIRM]} onRespond={onRespond} connection="reconnecting" />);
+  rerender(<ExtensionModals requests={[CONFIRM]} onRespond={onRespond} connection="open" />);
+
+  expect(screen.getByRole("button", { name: "确认" })).not.toBeDisabled();
+});

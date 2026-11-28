@@ -649,6 +649,7 @@ export function AppShell() {
       <ExtensionModals
         requests={snapshot?.pendingExtensions ?? []}
         onRespond={sendExtensionResponse}
+        connection={connection}
       />
     </div>
   );

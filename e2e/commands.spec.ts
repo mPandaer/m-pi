@@ -58,6 +58,14 @@ test("命令面板、模型选择器、终端命令提示与扩展确认", async
   await modelDialog.getByRole("button", { name: "关闭模型选择器" }).click();
   await expect(modelDialog).toBeHidden();
 
+  // 扩展命令从面板选中后插入 /deploy，Enter 作为 prompt 交给 pi 执行。
+  await composer.fill("/dep");
+  await expect(palette.getByRole("option", { name: /\/deploy/ })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(composer).toHaveValue("/deploy ");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("部署命令已收到")).toBeVisible();
+
   // `/settings` 是 TUI 独有命令，Web 端明确提示不支持。
   await composer.fill("/settings");
   await page.keyboard.press("Escape");

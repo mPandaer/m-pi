@@ -27,7 +27,7 @@ export interface AppStore {
   addSession(session: SessionSummary): void;
   patchSession(id: string, patch: Partial<Omit<SessionSummary, "id">>): void;
   setNeedsAction(id: string, value: boolean): void;
-  markRead(id: string): Promise<void>;
+  markRead(id: string): Promise<SessionSummary>;
   selectSession(id: string): void;
   createProject(input: { path: string; trustProject: boolean }): Promise<Project>;
   updateProject(path: string, patch: { name?: string; trustProject?: boolean }): Promise<Project>;
@@ -109,6 +109,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     set((state) => ({
       sessions: state.sessions.map((item) => (item.id === id ? { ...item, ...session } : item)),
     }));
+    return session;
   },
 
   selectSession(id) {
