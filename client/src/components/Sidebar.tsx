@@ -1,0 +1,72 @@
+import type { Project, SessionSummary } from "@shared/types.js";
+import { ProjectGroup } from "./ProjectGroup.js";
+
+export interface SidebarProps {
+  projects: Project[];
+  sessions: SessionSummary[];
+  selectedId: string | null;
+  collapsed: ReadonlySet<string>;
+  onSelect(id: string): void;
+  onToggleProject(path: string): void;
+  onAddProject(): void;
+  onNewSession(projectPath: string): void;
+  onProjectSettings?(project: Project): void;
+  onRemoveProject?(project: Project): void;
+  onRenameSession?(session: SessionSummary): void;
+  onCloseSession?(session: SessionSummary): void;
+  onRemoveSession?(session: SessionSummary): void;
+}
+
+export function Sidebar({
+  projects,
+  sessions,
+  selectedId,
+  collapsed,
+  onSelect,
+  onToggleProject,
+  onAddProject,
+  onNewSession,
+  onProjectSettings,
+  onRemoveProject,
+  onRenameSession,
+  onCloseSession,
+  onRemoveSession,
+}: SidebarProps) {
+  return (
+    <nav aria-label="项目与会话" className="flex h-full flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+        {projects.length === 0 ? (
+          <p className="px-2 py-4 text-sm text-neutral-500">还没有项目。</p>
+        ) : (
+          projects.map((project) => (
+            <ProjectGroup
+              key={project.path}
+              project={project}
+              sessions={sessions.filter((session) => session.projectPath === project.path)}
+              selectedId={selectedId}
+              collapsed={collapsed.has(project.path)}
+              onSelect={onSelect}
+              onToggle={() => onToggleProject(project.path)}
+              onNewSession={() => onNewSession(project.path)}
+              onSettings={onProjectSettings}
+              onRemove={onRemoveProject}
+              onRenameSession={onRenameSession}
+              onCloseSession={onCloseSession}
+              onRemoveSession={onRemoveSession}
+            />
+          ))
+        )}
+      </div>
+
+      <div className="border-t border-neutral-800 p-2">
+        <button
+          type="button"
+          onClick={onAddProject}
+          className="w-full rounded-md px-2 py-2 text-left text-sm text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
+        >
+          ＋ 添加项目…
+        </button>
+      </div>
+    </nav>
+  );
+}

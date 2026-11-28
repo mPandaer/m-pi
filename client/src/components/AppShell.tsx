@@ -1,0 +1,162 @@
+import { useEffect, useState } from "react";
+import type { Project, SessionSummary } from "@shared/types.js";
+import { ApiError } from "../lib/api.js";
+import { useAppStore } from "../store/app.js";
+import { ProjectDialog, type ProjectDialogSubmit } from "./ProjectDialog.js";
+import { Sidebar } from "./Sidebar.js";
+import { sessionStatus, SESSION_STATUS_LABEL } from "./SessionRow.js";
+
+const SIDEBAR_WIDTH = 280;
+
+type DialogState = { mode: "add" } | { mode: "edit"; project: Project } | null;
+
+function messageOf(error: unknown): string {
+  if (error instanceof ApiError) return error.message;
+  if (error instanceof Error && error.message) return error.message;
+  return "操作失败，请重试";
+}
+
+export function AppShell() {
+  const projects = useAppStore((state) => state.projects);
+  const sessions = useAppStore((state) => state.sessions);
+  const selectedSessionId = useAppStore((state) => state.selectedSessionId);
+  const selectSession = useAppStore((state) => state.selectSession);
+  const loadLists = useAppStore((state) => state.loadLists);
+  const createProject = useAppStore((state) => state.createProject);
+  const updateProject = useAppStore((state) => state.updateProject);
+  const removeProject = useAppStore((state) => state.removeProject);
+  const createSession = useAppStore((state) => state.createSession);
+  const renameSession = useAppStore((state) => state.renameSession);
+  const removeSession = useAppStore((state) => state.removeSession);
+
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [dialog, setDialog] = useState<DialogState>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void loadLists().catch((err: unknown) => setError(messageOf(err)));
+  }, [loadLists]);
+
+  const selectedSession = selectedSessionId === null
+    ? undefined
+    : sessions.find((session) => session.id === selectedSessionId);
+
+  function toggleProject(path: string): void {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }
+
+  async function handleNewSession(projectPath: string): Promise<void> {
+    try {
+      await createSession(projectPath);
+      setError(null);
+    } catch (err) {
+      setError(messageOf(err));
+    }
+  }
+
+  function handleRenameSession(session: SessionSummary): void {
+    const title = window.prompt("新的会话名称", session.title);
+    if (title === null) return;
+    void renameSession(session.id, title).catch((err: unknown) => setError(messageOf(err)));
+  }
+
+  function handleRemoveSession(session: SessionSummary): void {
+    const confirmed = window.confirm(
+      `确定从列表移除会话“${session.title}”？pi 会话文件会保留在磁盘上。`,
+    );
+    if (!confirmed) return;
+    void removeSession(session.id).catch((err: unknown) => setError(messageOf(err)));
+  }
+
+  function handleCloseSession(_session: SessionSummary): void {
+    // 关闭进程需要活动会话的 WebSocket 控制通道，Task 8/9 接入。
+  }
+
+  function handleRemoveProject(project: Project): void {
+    const confirmed = window.confirm(
+      `确定移除项目“${project.name}”？该项目下正在运行的会话会先被结束，pi 会话文件保留在磁盘上。`,
+    );
+    if (!confirmed) return;
+    void removeProject(project.path).catch((err: unknown) => setError(messageOf(err)));
+  }
+
+  async function handleDialogSubmit(input: ProjectDialogSubmit): Promise<void> {
+    if (dialog?.mode === "edit") {
+      const patch: { name?: string; trustProject?: boolean } = { trustProject: input.trustProject };
+      if (input.name !== undefined && input.name !== dialog.project.name) patch.name = input.name;
+      await updateProject(dialog.project.path, patch);
+    } else {
+      await createProject({ path: input.path, trustProject: input.trustProject });
+    }
+    setError(null);
+    setDialog(null);
+  }
+
+  return (
+    <div className="flex h-screen overflow-hidden bg-neutral-950 text-neutral-100">
+      <aside
+        style={{ width: SIDEBAR_WIDTH, minWidth: SIDEBAR_WIDTH }}
+        className="flex h-full flex-col border-r border-neutral-800 bg-neutral-900/60"
+      >
+        <div className="flex items-center justify-between px-3 py-3">
+          <span className="text-sm font-semibold tracking-tight text-neutral-200">m-pi</span>
+        </div>
+        <div className="min-h-0 flex-1">
+          <Sidebar
+            projects={projects}
+            sessions={sessions}
+            selectedId={selectedSessionId}
+            collapsed={collapsed}
+            onSelect={selectSession}
+            onToggleProject={toggleProject}
+            onAddProject={() => setDialog({ mode: "add" })}
+            onNewSession={(projectPath) => void handleNewSession(projectPath)}
+            onProjectSettings={(project) => setDialog({ mode: "edit", project })}
+            onRemoveProject={handleRemoveProject}
+            onRenameSession={handleRenameSession}
+            onCloseSession={handleCloseSession}
+            onRemoveSession={handleRemoveSession}
+          />
+        </div>
+      </aside>
+
+      <main className="flex min-w-0 flex-1 flex-col">
+        {error ? (
+          <div role="alert" className="flex items-center justify-between gap-3 bg-red-950/70 px-4 py-2 text-sm text-red-200">
+            <span>{error}</span>
+            <button type="button" onClick={() => setError(null)} className="rounded px-2 py-0.5 hover:bg-red-900">
+              关闭
+            </button>
+          </div>
+        ) : null}
+
+        {selectedSession ? (
+          <div className="border-b border-neutral-800 px-4 py-3">
+            <h1 className="truncate text-sm font-medium text-neutral-100">{selectedSession.title}</h1>
+            <p className="truncate text-xs text-neutral-500">{selectedSession.projectPath}</p>
+            <p className="text-xs text-neutral-500">{SESSION_STATUS_LABEL[sessionStatus(selectedSession)]}</p>
+          </div>
+        ) : null}
+
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-neutral-500">
+          {selectedSession ? "对话界面待实现。" : "从左侧选择一个会话，或新建一个会话。"}
+        </div>
+      </main>
+
+      {dialog === null ? null : (
+        <ProjectDialog
+          {...(dialog.mode === "edit"
+            ? { initial: { path: dialog.project.path, name: dialog.project.name, trustProject: dialog.project.trustProject } }
+            : {})}
+          onSubmit={handleDialogSubmit}
+          onCancel={() => setDialog(null)}
+        />
+      )}
+    </div>
+  );
+}

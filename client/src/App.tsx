@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { AppShell } from "./components/AppShell.js";
 import { LoginPage } from "./components/LoginPage.js";
 import { bootstrapAuth, signIn, useAuthStore } from "./store/auth.js";
 
@@ -21,9 +22,5 @@ export function App() {
     return <LoginPage onSubmit={signIn} onSuccess={() => undefined} />;
   }
 
-  return (
-    <main className="flex min-h-screen items-center justify-center bg-neutral-950 text-neutral-100">
-      登录成功，主界面待实现。
-    </main>
-  );
+  return <AppShell />;
 }
