@@ -71,6 +71,7 @@ interface RpcSession {
   view: ViewState;
   proc?: PiProcess;
   opening?: Promise<unknown>;
+  closingProcess?: Promise<void>;
   closing: boolean;
 }
 
@@ -144,6 +145,19 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const sessions = new Map<string, RpcSession>();
   let versionCheck: Promise<string> | undefined;
 
+  const promptTail = new Map<string, Promise<void>>();
+  const withPromptLock = async <T>(id: string, work: () => Promise<T>): Promise<T> => {
+    const previous = promptTail.get(id) ?? Promise.resolve();
+    const current = previous.then(work, work);
+    const settled = current.then(() => {}, () => {});
+    promptTail.set(id, settled);
+    try {
+      return await current;
+    } finally {
+      if (promptTail.get(id) === settled) promptTail.delete(id);
+    }
+  };
+
   const timestamp = (): string => new Date(now()).toISOString();
   const notify = (session: RpcSession): void => {
     session.seq += 1;
@@ -202,6 +216,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (decoded.kind === "event") {
       if (decoded.name === "agent_start") {
         session.view.sawAgentStart = true;
+        session.view.sawAgentSettled = false;
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: true, lastActivityAt: timestamp() });
         }
@@ -236,16 +251,6 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       notify(session);
       return;
     }
-    if (decoded.kind === "response") {
-      const result = record(decoded.result);
-      if (result?.disposition !== "handled") return;
-      session.view.entries = mergeEntries(session.view.entries, [{
-        id: `system-${randomUUID()}`,
-        type: "system",
-        text: "命令已处理",
-      }]);
-      notify(session);
-    }
   };
 
   const handleExit = (session: RpcSession, code: number | null, signal: NodeJS.Signals | null): void => {
@@ -271,7 +276,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       onLine: (line) => handleLine(session, line),
       onExit: (code, signal) => {
         handleExit(session, code, signal);
-        if (session.proc === proc) session.proc = undefined;
+        if (!session.closing && session.proc === proc) session.proc = undefined;
         void closePi(proc).catch(() => {});
       },
     });
@@ -289,7 +294,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
   const open = async (id: string): Promise<SessionSnapshot> => {
     const session = requireSession(id);
-    if (session.proc !== undefined && !session.proc.exited) return snapshot(session);
+    // 关闭尚未完成时不能另起进程，否则同一会话文件会有两个写入者。
+    if (session.closingProcess !== undefined) await session.closingProcess.catch(() => {});
+    if (!session.closing && session.proc !== undefined && !session.proc.exited) return snapshot(session);
     if (session.opening !== undefined) {
       await session.opening;
       return snapshot(session);
@@ -301,11 +308,12 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       if (sessionFile === null || sessionFile === undefined) {
         throw new Error(`会话缺少 pi 会话文件：${id}`);
       }
-      await version();
-      const proc = startProcess(session, [
-        "--mode", "rpc", "--session", sessionFile, "-e", helperExtensionPath(),
-      ]);
+      let proc: PiProcess | undefined;
       try {
+        await version();
+        proc = startProcess(session, [
+          "--mode", "rpc", "--session", sessionFile, "-e", helperExtensionPath(),
+        ]);
         const state = await readState(proc.client);
         session.sessionFile = state.sessionFile ?? sessionFile;
         const history = await readHistory(proc.client);
@@ -317,9 +325,29 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.view.sawAgentSettled = false;
         session.view.error = row?.lastError ?? null;
         await refreshCommands(id);
+
+        // spec 4.8：上次未写回 pi 的标题，在下次打开时补写。
+        const current = getSession(db, id);
+        if (current?.titleSyncPending === true && current.sessionFile !== null) {
+          try {
+            await proc.client.send("set_session_name", { name: current.title });
+            updateSession(db, id, { titleSyncPending: false });
+            session.title = current.title;
+          } catch {
+            // 写回仍失败时保留 pending，下次打开再试。
+          }
+        }
         notify(session);
       } catch (error) {
         session.view.error = errorMessage(error);
+        if (proc !== undefined) {
+          try {
+            await closePi(proc);
+          } catch {
+            // 恢复失败优先报告原始错误。
+          }
+          if (session.proc === proc) session.proc = undefined;
+        }
         notify(session);
         throw error;
       }
@@ -335,7 +363,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
   const ensureRunning = async (id: string): Promise<RpcSession> => {
     const session = requireSession(id);
-    if (session.proc !== undefined && !session.proc.exited) return session;
+    if (!session.closing && session.proc !== undefined && !session.proc.exited) return session;
     await open(id);
     return requireSession(id);
   };
@@ -359,25 +387,34 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
   };
 
-  const closeProcess = async (session: RpcSession, abortFirst: boolean): Promise<void> => {
-    if (session.closing && session.proc === undefined) return;
-    const proc = session.proc;
-    session.proc = undefined;
+  const closeProcess = (session: RpcSession, abortFirst: boolean): Promise<void> => {
+    if (session.closingProcess !== undefined) return session.closingProcess;
+    // 同步置位：并发的 open 必须等待这次关闭完成，不能看到「无进程」。
     session.closing = true;
-    try {
-      if (proc !== undefined) {
-        await closePi(proc, abortFirst
-          ? async () => { await proc.client.send("abort"); }
-          : undefined);
+    const proc = session.proc;
+    const closing = (async () => {
+      try {
+        if (proc !== undefined) {
+          await closePi(proc, abortFirst
+            ? async () => { await proc.client.send("abort"); }
+            : undefined);
+        }
+      } finally {
+        session.proc = undefined;
+        session.closing = false;
+        session.view.draft = [];
+        if (getSession(db, session.id) !== null) {
+          updateSession(db, session.id, { running: false });
+        }
+        notify(session);
       }
-    } finally {
-      session.closing = false;
-      session.view.draft = [];
-      if (getSession(db, session.id) !== null) {
-        updateSession(db, session.id, { running: false });
-      }
-      notify(session);
-    }
+    })();
+    session.closingProcess = closing;
+    const clear = (): void => {
+      if (session.closingProcess === closing) session.closingProcess = undefined;
+    };
+    closing.then(clear, clear);
+    return closing;
   };
 
   return {
@@ -422,33 +459,57 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     },
 
     async prompt(sessionId, text) {
-      const session = await ensureRunning(sessionId);
-      const proc = session.proc;
-      if (proc === undefined || proc.exited) throw new Error(`会话无法发送消息：${sessionId}`);
-      try {
-        await proc.client.send("prompt", { message: text });
-      } catch (error) {
-        session.view.error = errorMessage(error);
+      // 同一会话串行发送并落库，避免两个并发 prompt 同时插入元数据。
+      return withPromptLock(sessionId, async () => {
+        const session = await ensureRunning(sessionId);
+        const proc = session.proc;
+        if (proc === undefined || proc.exited || session.closing) {
+          throw new Error(`会话无法发送消息：${sessionId}`);
+        }
+        let response: unknown;
+        try {
+          response = await proc.client.send("prompt", { message: text });
+        } catch (error) {
+          session.view.error = errorMessage(error);
+          notify(session);
+          throw error;
+        }
+
+        // 只有 prompt 自己的响应能产生 handled 系统行，其余命令响应交给后续归约器处理。
+        const result = record(response);
+        const title = truncateTitle(session.title === DEFAULT_SESSION_TITLE ? text : session.title);
+        const incoming: ChatEntry[] = [
+          { id: `user-${randomUUID()}`, type: "user", text },
+        ];
+        if (result?.disposition === "handled") {
+          incoming.push({ id: `system-${randomUUID()}`, type: "system", text: "命令已处理" });
+        }
+        session.view.entries = mergeEntries(session.view.entries, incoming);
         notify(session);
-        throw error;
-      }
 
-      session.view.entries = mergeEntries(session.view.entries, [
-        { id: `user-${randomUUID()}`, type: "user", text },
-      ]);
-      notify(session);
-
-      const row = getSession(db, sessionId);
-      const at = timestamp();
-      if (row === null) {
-        insertSession(db, {
-          id: sessionId, sessionFile: session.sessionFile, projectPath: session.projectPath,
-          title: truncateTitle(session.title === DEFAULT_SESSION_TITLE ? text : session.title),
-          createdAt: session.createdAt, lastActivityAt: at,
-        });
-      } else {
-        updateSession(db, sessionId, { lastActivityAt: at });
-      }
+        const at = timestamp();
+        if (getSession(db, sessionId) === null) {
+          // create 时 get_state 可能还没有 sessionFile；接受首条消息后再取一次。
+          let sessionFile = session.sessionFile;
+          if (sessionFile === null) {
+            sessionFile = (await readState(proc.client)).sessionFile;
+            session.sessionFile = sessionFile;
+          }
+          if (sessionFile === null) throw new Error(`会话缺少 pi 会话文件：${sessionId}`);
+          insertSession(db, {
+            id: sessionId, sessionFile, projectPath: session.projectPath,
+            title, createdAt: session.createdAt, lastActivityAt: at,
+          });
+          try {
+            await proc.client.send("set_session_name", { name: title });
+            updateSession(db, sessionId, { titleSyncPending: false });
+          } catch {
+            updateSession(db, sessionId, { titleSyncPending: true });
+          }
+        } else {
+          updateSession(db, sessionId, { lastActivityAt: at });
+        }
+      });
     },
 
     async abort(sessionId) {

@@ -36,6 +36,26 @@ function context(options: { trustProject?: boolean; scenario?: unknown } = {}) {
   return { dir, projectPath, db, manager };
 }
 
+// 场景文件会被每个 pi 子进程重新读取；用磁盘标记实现跨进程「只失败一次」。
+function statefulFakeScript(options: {
+  flagPath: string; method: string; message: string; commandLog?: string;
+}): string {
+  return `
+    import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+    const flagPath = ${JSON.stringify(options.flagPath)};
+    process.stdin.on("data", (chunk) => {
+      ${options.commandLog === undefined ? "" : `appendFileSync(${JSON.stringify(options.commandLog)}, String(chunk));`}
+      let command;
+      try { command = JSON.parse(String(chunk).trim()); } catch { return; }
+      if (command.method === ${JSON.stringify(options.method)} && !existsSync(flagPath)) {
+        writeFileSync(flagPath, "1");
+        process.stdout.write(JSON.stringify({ id: command.id, error: ${JSON.stringify(options.message)} }) + "\\n");
+      }
+    });
+    await import(${JSON.stringify(pathToFileURL(fakePi).href)});
+  `;
+}
+
 it("空会话不落库，首次 prompt 被接受后才写元数据", async () => {
   const ctx = context();
   try {
@@ -239,6 +259,204 @@ it("exportHtml 返回可读取的临时 HTML 文件", async () => {
     const html = readFileSync(path, "utf8");
     expect(html).toContain("<!doctype html>");
     expect(html).toContain("导出内容");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("关闭尚未完成时 open 等待进程退出，不出现双写入者", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-race-"));
+  const projectPath = join(dir, "project");
+  mkdirSync(projectPath);
+  const logPath = join(dir, "starts.log");
+  const scenarioPath = join(dir, "scenario.json");
+  writeFileSync(scenarioPath, JSON.stringify({
+    version: "1.6.0", state: { sessionFile: join(dir, "s.jsonl"), leafId: null }, entries: [], steps: [],
+  }));
+  const scriptPath = join(dir, "slow-close.mjs");
+  writeFileSync(scriptPath, `
+    import { appendFileSync } from "node:fs";
+    appendFileSync(${JSON.stringify(logPath)}, "start " + process.argv.slice(2).join(" ") + "\\n");
+    process.stdin.on("end", () => {
+      appendFileSync(${JSON.stringify(logPath)}, "closing\\n");
+      setTimeout(() => process.exit(0), 250);
+    });
+    await import(${JSON.stringify(pathToFileURL(fakePi).href)});
+  `);
+  const db = openDatabase(join(dir, "m.db"));
+  insertProject(db, { path: projectPath, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const manager = createSessionManager({
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    launcher: { path: process.execPath, args: [scriptPath, scenarioPath] },
+  });
+  try {
+    const session = await manager.create({ projectPath });
+    await manager.prompt(session.id, "hello");
+    const closing = manager.closeSession(session.id);
+    const reopening = manager.open(session.id);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(readFileSync(logPath, "utf8")).not.toMatch(/--mode rpc --session /);
+    await Promise.all([closing, reopening]);
+    const log = readFileSync(logPath, "utf8");
+    expect(log).toContain("closing");
+    expect(log.match(/--mode rpc --session /g)).toHaveLength(1);
+    expect(log.indexOf("closing")).toBeLessThan(log.indexOf("--mode rpc --session "));
+  } finally {
+    await manager.shutdown();
+  }
+}, 15_000);
+
+it("新一轮 agent_start 清除上轮的 settled，状态重新变为运行中", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [
+      { match: "prompt", events: [{ type: "agent_start" }, { type: "agent_settled" }] },
+      { match: "prompt", events: [{ type: "agent_start" }] },
+    ],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "第一轮");
+    expect(ctx.manager.getSnapshot(session.id)!.state.status).toBe("completed-read");
+    await ctx.manager.prompt(session.id, "第二轮");
+    expect(ctx.manager.getSnapshot(session.id)!.state.status).toBe("running");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("并发首次 prompt 只写一条元数据", async () => {
+  const ctx = context();
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await expect(Promise.all([
+      ctx.manager.prompt(session.id, "第一条"),
+      ctx.manager.prompt(session.id, "第二条"),
+    ])).resolves.toEqual([undefined, undefined]);
+    expect(list(ctx)).toHaveLength(1);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("open 读取历史失败后关闭进程，下次 open 可恢复", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-openfail-"));
+  const projectPath = join(dir, "project");
+  mkdirSync(projectPath);
+  const scenarioPath = join(dir, "scenario.json");
+  writeFileSync(scenarioPath, JSON.stringify({
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null },
+    entries: [{ id: "a", type: "message", role: "user", message: { content: "历史" } }], steps: [],
+  }));
+  const scriptPath = join(dir, "fail-once.mjs");
+  writeFileSync(scriptPath, statefulFakeScript({
+    flagPath: join(dir, "flag"), method: "get_entries", message: "读取失败",
+  }));
+  const db = openDatabase(join(dir, "m.db"));
+  insertProject(db, { path: projectPath, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  insertSession(db, {
+    id: "restore", sessionFile: "/tmp/fake.jsonl", projectPath,
+    title: "t", createdAt: "2026-01-01T00:00:00.000Z", lastActivityAt: "2026-01-01T00:00:00.000Z",
+  });
+  const manager = createSessionManager({
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    launcher: { path: process.execPath, args: [scriptPath, scenarioPath] },
+  });
+  try {
+    await expect(manager.open("restore")).rejects.toThrow("读取失败");
+    const snapshot = await manager.open("restore");
+    expect(snapshot.state.error).toBeNull();
+    expect(snapshot.entries.map((entry) => entry.text)).toContain("历史");
+  } finally {
+    await manager.shutdown();
+  }
+}, 15_000);
+
+it("首条消息标题写回 pi，失败标记 pending，下次 open 补写", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-title-"));
+  const projectPath = join(dir, "project");
+  mkdirSync(projectPath);
+  const logPath = join(dir, "commands.log");
+  const scenarioPath = join(dir, "scenario.json");
+  writeFileSync(scenarioPath, JSON.stringify({
+    version: "1.6.0", state: { sessionFile: join(dir, "s.jsonl"), leafId: null }, entries: [], steps: [],
+  }));
+  const scriptPath = join(dir, "recorder.mjs");
+  writeFileSync(scriptPath, statefulFakeScript({
+    flagPath: join(dir, "flag"), method: "set_session_name", message: "写回失败", commandLog: logPath,
+  }));
+  const db = openDatabase(join(dir, "m.db"));
+  insertProject(db, { path: projectPath, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const manager = createSessionManager({
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    launcher: { path: process.execPath, args: [scriptPath, scenarioPath] },
+  });
+  try {
+    const session = await manager.create({ projectPath });
+    await manager.prompt(session.id, "帮我改登录模块");
+    expect(manager.listSummaries()[0]).toMatchObject({ title: "帮我改登录模块", titleSyncPending: true });
+    const sent = readFileSync(logPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(sent.filter((call) => call.method === "set_session_name")).toHaveLength(1);
+    expect(sent.find((call) => call.method === "set_session_name").params).toEqual({ name: "帮我改登录模块" });
+
+    await manager.closeSession(session.id);
+    const reopened = await manager.open(session.id);
+    expect(reopened.state.title).toBe("帮我改登录模块");
+    expect(manager.listSummaries()[0]).toMatchObject({ titleSyncPending: false });
+    expect(readFileSync(logPath, "utf8").trim().split("\n").map((line) => JSON.parse(line))
+      .filter((call) => call.method === "set_session_name")).toHaveLength(2);
+  } finally {
+    await manager.shutdown();
+  }
+}, 15_000);
+
+it("create 时 sessionFile 为空，首条 prompt 后重新读取并持久化真实路径", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-file-"));
+  const file = join(dir, "s.jsonl");
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: null, leafId: null }, entries: [],
+    steps: [
+      { match: "get_state", response: { sessionFile: null, leafId: null } },
+      { match: "get_state", response: { sessionFile: file, leafId: null } },
+    ],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    expect(session.sessionFile).toBeNull();
+    await ctx.manager.prompt(session.id, "写测试");
+    expect(ctx.manager.listSummaries()[0]).toMatchObject({ sessionFile: file, title: "写测试" });
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("sessionFile 始终为空时 prompt 明确报错且不落库", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: null, leafId: null }, entries: [], steps: [],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await expect(ctx.manager.prompt(session.id, "写测试")).rejects.toThrow(/会话文件/);
+    expect(list(ctx)).toEqual([]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("非 prompt 命令返回的 handled 不生成系统行", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [{ match: "get_commands", response: { commands: [], disposition: "handled" } }],
+  } });
+  try {
+    insertSession(ctx.db, {
+      id: "s1", sessionFile: "/tmp/fake.jsonl", projectPath: ctx.projectPath,
+      title: "t", createdAt: "2026-01-01T00:00:00.000Z", lastActivityAt: "2026-01-01T00:00:00.000Z",
+    });
+    await ctx.manager.open("s1");
+    expect(ctx.manager.getSnapshot("s1")!.entries.filter((entry) => entry.type === "system")).toHaveLength(0);
+    await ctx.manager.prompt("s1", "hi");
+    expect(ctx.manager.getSnapshot("s1")!.entries.filter((entry) => entry.type === "system")).toHaveLength(1);
   } finally {
     await ctx.manager.shutdown();
   }
