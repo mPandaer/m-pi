@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionSnapshot } from "@shared/session.js";
 import type { SessionSummary } from "@shared/types.js";
+import type { ClientMessage } from "@shared/ws.js";
 import { useAppStore } from "../../client/src/store/app.js";
 import { createSessionStore, useSessionStore } from "../../client/src/store/session.js";
 import type { SessionSocket } from "../../client/src/lib/socket.js";
@@ -208,4 +209,28 @@ it("切换到不同会话时立即清空旧快照，避免旧内容显示在新�
 
   expect(store.getState().activeSessionId).toBe("s2");
   expect(store.getState().snapshot).toBeNull();
+});
+
+it("运行中的快照不发送 prompt，空闲时发送", () => {
+  const sent: ClientMessage[] = [];
+  const fake: SessionSocket = {
+    connect: () => {},
+    close: () => {},
+    send: (message) => {
+      sent.push(message);
+    },
+    subscribe: () => {},
+    unsubscribe: () => {},
+  };
+  const store = createSessionStore({ createSocket: () => fake });
+
+  store.getState().handleMessage({ type: "snapshot", ...makeSnapshot(1) });
+  store.getState().sendMessage("运行中");
+  expect(sent).toEqual([]);
+
+  const idle = makeSnapshot(2);
+  idle.state = { ...idle.state, status: "completed-read" };
+  store.getState().handleMessage({ type: "snapshot", ...idle });
+  store.getState().sendMessage("空闲");
+  expect(sent).toEqual([{ type: "prompt", sessionId: "s1", text: "空闲" }]);
 });

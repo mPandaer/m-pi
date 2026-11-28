@@ -1,7 +1,10 @@
-import { useState } from "react";
-import type { ChatEntry } from "@shared/session.js";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ChatEntry, SessionStatus } from "@shared/session.js";
+import { useAutoScroll } from "../hooks/useAutoScroll.js";
 import { ChatEntryView } from "./ChatEntryView.js";
+import { Composer } from "./Composer.js";
 import { PathFloat } from "./PathFloat.js";
+import { VirtualEntries, VIRTUAL_THRESHOLD } from "./VirtualEntries.js";
 
 export interface ChatViewProps {
   /** 当前 entries/draft 所属的会话 id。 */
@@ -13,6 +16,11 @@ export interface ChatViewProps {
   error?: string | null;
   onReconnect?: () => void;
   onOpenPath?: (path: string) => void;
+  /** 会话状态；未传入时按空闲处理。 */
+  status?: SessionStatus;
+  /** 传入时在底部渲染输入区。 */
+  onSend?: (text: string) => void;
+  onStop?: () => void;
 }
 
 export function ChatView({
@@ -23,51 +31,115 @@ export function ChatView({
   error = null,
   onReconnect,
   onOpenPath,
+  status = "completed-read",
+  onSend,
+  onStop,
 }: ChatViewProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const all = [...entries, ...draft];
+  const last = all[all.length - 1];
+  const { atBottom, scrollToBottom } = useAutoScroll(scrollRef, [
+    sessionId,
+    all.length,
+    last?.id,
+    last?.text,
+    last?.thinking,
+  ]);
+
+  // 切换会话时无论之前是否上滚，都回到新会话的底部。
+  const previousSession = useRef(sessionId);
+  useEffect(() => {
+    if (previousSession.current === sessionId) return;
+    previousSession.current = sessionId;
+    scrollToBottom();
+  }, [sessionId, scrollToBottom]);
+
+  // 虚拟列表实测行高后总高度会变化；贴底时重新钉住底部。
+  const handleContentResize = useCallback(() => {
+    if (atBottom) scrollToBottom();
+  }, [atBottom, scrollToBottom]);
 
   // 切换会话的提交与快照更新之间可能有一帧错配：宁可先不渲染，
   // 也不要把旧快照挂到新会话头下面。hooks 必须始终调用，故在声明后返回。
   if (expectedSessionId !== null && sessionId !== expectedSessionId) return null;
-
-  const all = [...entries, ...draft];
 
   function handleOpenPath(path: string): void {
     setOpenPath(path);
     onOpenPath?.(path);
   }
 
+  function handleSend(text: string): void {
+    // 发送新消息后恢复贴底（即使此前用户上滚）。
+    scrollToBottom();
+    onSend?.(text);
+  }
+
+  const empty = all.length === 0;
+
   return (
     <div className="relative flex h-full min-h-0 flex-col">
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4">
-        {all.length === 0 ? (
-          <p className="py-10 text-center text-sm text-neutral-500">开始新的对话</p>
-        ) : (
-          all.map((entry, index) => (
-            <div key={`${entry.id}-${index}`} data-draft={draft.includes(entry) ? "true" : undefined}>
-              <ChatEntryView entry={entry} onOpenPath={handleOpenPath} />
+      <div className="relative min-h-0 flex-1">
+        <div ref={scrollRef} data-testid="chat-scroll" className="h-full overflow-y-auto px-4 py-4">
+          {empty ? (
+            <p className="py-10 text-center text-sm text-neutral-500">开始新的对话</p>
+          ) : all.length > VIRTUAL_THRESHOLD ? (
+            <VirtualEntries
+              entries={all}
+              scrollRef={scrollRef}
+              onOpenPath={handleOpenPath}
+              onContentResize={handleContentResize}
+            />
+          ) : (
+            <div data-testid="chat-entries" className="space-y-3">
+              {all.map((entry, index) => (
+                <div key={`${entry.id}-${index}`} data-draft={index >= entries.length ? "true" : undefined}>
+                  <ChatEntryView entry={entry} onOpenPath={handleOpenPath} />
+                </div>
+              ))}
             </div>
-          ))
-        )}
+          )}
 
-        {error !== null && error !== "" ? (
-          <div
-            role="alert"
-            className="flex items-start justify-between gap-3 rounded-md border border-red-900/70 bg-red-950/50 px-3 py-2 text-sm text-red-200"
+          {error !== null && error !== "" ? (
+            <div
+              role="alert"
+              className="mt-3 flex items-start justify-between gap-3 rounded-md border border-red-900/70 bg-red-950/50 px-3 py-2 text-sm text-red-200"
+            >
+              <span className="min-w-0 whitespace-pre-wrap break-words">{error}</span>
+              {onReconnect !== undefined ? (
+                <button
+                  type="button"
+                  onClick={onReconnect}
+                  className="shrink-0 rounded border border-red-800 px-2 py-0.5 text-xs text-red-100 transition hover:bg-red-900"
+                >
+                  重新连接
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        {atBottom ? null : (
+          <button
+            type="button"
+            onClick={scrollToBottom}
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-neutral-700 bg-neutral-800/95 px-3 py-1 text-xs text-neutral-200 shadow-lg transition hover:bg-neutral-700"
           >
-            <span className="min-w-0 whitespace-pre-wrap break-words">{error}</span>
-            {onReconnect !== undefined ? (
-              <button
-                type="button"
-                onClick={onReconnect}
-                className="shrink-0 rounded border border-red-800 px-2 py-0.5 text-xs text-red-100 transition hover:bg-red-900"
-              >
-                重新连接
-              </button>
-            ) : null}
-          </div>
-        ) : null}
+            回到底部
+          </button>
+        )}
       </div>
+
+      {onSend === undefined ? null : (
+        <Composer
+          key={sessionId}
+          sessionId={sessionId}
+          status={status}
+          onSend={handleSend}
+          onStop={onStop ?? (() => undefined)}
+        />
+      )}
 
       {openPath !== null ? <PathFloat path={openPath} onClose={() => setOpenPath(null)} /> : null}
     </div>

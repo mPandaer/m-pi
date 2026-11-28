@@ -177,6 +177,8 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       },
 
       sendMessage(text) {
+        // 运行中不排队、不 steer：输入区已禁用，这里再兜底一次。
+        if (get().snapshot?.state.status === "running") return;
         const sessionId = get().activeSessionId ?? get().snapshot?.sessionId ?? null;
         if (sessionId === null) return;
         pendingPromptAt = Date.now();
