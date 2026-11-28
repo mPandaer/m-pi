@@ -66,7 +66,7 @@ it("extensionResponse 回传后弹窗从队列移除并推送 extensionUpdate", 
         match: "prompt",
         response: { disposition: "handled" },
         events: [
-          { type: "extension_ui_request", id: "req-ext", kind: "confirm", title: "确认操作" },
+          { type: "extension_ui_request", id: "req-ext", method: "confirm", title: "确认操作" },
         ],
       },
     ],
@@ -96,7 +96,7 @@ it("extensionResponse 回传后弹窗从队列移除并推送 extensionUpdate", 
   expect(readCalls(ctx)).toEqual(expect.arrayContaining([
     {
       method: "extension_ui_response",
-      params: { id: "req-ext", response: { confirmed: true } },
+      params: { id: "req-ext", confirmed: true },
     },
   ]));
   await server.close();

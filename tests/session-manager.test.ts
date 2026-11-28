@@ -49,9 +49,9 @@ function statefulFakeScript(options: {
       ${options.commandLog === undefined ? "" : `appendFileSync(${JSON.stringify(options.commandLog)}, String(chunk));`}
       let command;
       try { command = JSON.parse(String(chunk).trim()); } catch { return; }
-      if (command.method === ${JSON.stringify(options.method)} && !existsSync(flagPath)) {
+      if (command.type === ${JSON.stringify(options.method)} && !existsSync(flagPath)) {
         writeFileSync(flagPath, "1");
-        process.stdout.write(JSON.stringify({ id: command.id, error: ${JSON.stringify(options.message)} }) + "\\n");
+        process.stdout.write(JSON.stringify({ id: command.id, type: "response", command: command.type, success: false, error: ${JSON.stringify(options.message)} }) + "\\n");
       }
     });
     await import(${JSON.stringify(pathToFileURL(fakePi).href)});
@@ -235,7 +235,7 @@ it("extension_ui_request 进入队列，respondToExtension 回答后移除", asy
     entries: [],
     steps: [{
       match: "prompt",
-      events: [{ type: "extension_ui_request", id: "r1", kind: "confirm", message: "继续？" }],
+      events: [{ type: "extension_ui_request", id: "r1", method: "confirm", message: "继续？" }],
     }],
   };
   const ctx = context({ scenario });
@@ -398,15 +398,15 @@ it("首条消息标题写回 pi，失败标记 pending，下次 open 补写", as
     await manager.prompt(session.id, "帮我改登录模块");
     expect(manager.listSummaries()[0]).toMatchObject({ title: "帮我改登录模块", titleSyncPending: true });
     const sent = readFileSync(logPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    expect(sent.filter((call) => call.method === "set_session_name")).toHaveLength(1);
-    expect(sent.find((call) => call.method === "set_session_name").params).toEqual({ name: "帮我改登录模块" });
+    expect(sent.filter((call) => call.type === "set_session_name")).toHaveLength(1);
+    expect(sent.find((call) => call.type === "set_session_name")).toMatchObject({ name: "帮我改登录模块" });
 
     await manager.closeSession(session.id);
     const reopened = await manager.open(session.id);
     expect(reopened.state.title).toBe("帮我改登录模块");
     expect(manager.listSummaries()[0]).toMatchObject({ titleSyncPending: false });
     expect(readFileSync(logPath, "utf8").trim().split("\n").map((line) => JSON.parse(line))
-      .filter((call) => call.method === "set_session_name")).toHaveLength(2);
+      .filter((call) => call.type === "set_session_name")).toHaveLength(2);
   } finally {
     await manager.shutdown();
   }
@@ -567,8 +567,8 @@ it("多个扩展弹窗按到达顺序排队并可逐个回答", async () => {
     steps: [{
       match: "prompt", response: { disposition: "accepted" },
       events: [
-        { type: "extension_ui_request", id: "r1", kind: "confirm", message: "A?" },
-        { type: "extension_ui_request", id: "r2", kind: "input", message: "B?" },
+        { type: "extension_ui_request", id: "r1", method: "confirm", message: "A?" },
+        { type: "extension_ui_request", id: "r2", method: "input", placeholder: "B?" },
       ],
     }],
   } });
@@ -604,17 +604,17 @@ it("prompt 的 handled 响应按 RPC id 关联，忽略其他响应", async () =
         pending = pending.subarray(lf + 1);
         let command;
         try { command = JSON.parse(line); } catch { continue; }
-        if (command.method === "prompt") {
-          write({ id: command.id + 100, result: { commands: [] } });
-          setTimeout(() => write({ id: command.id, result: { disposition: "handled" } }), 40);
-        } else if (command.method === "get_state") {
-          write({ id: command.id, result: scenario.state });
-        } else if (command.method === "get_entries") {
-          write({ id: command.id, result: { entries: scenario.entries, leafId: null } });
-        } else if (command.method === "get_commands") {
-          write({ id: command.id, result: { commands: [] } });
+        if (command.type === "prompt") {
+          write({ id: command.id + 100, type: "response", command: "get_commands", success: true, data: { commands: [] } });
+          setTimeout(() => write({ id: command.id, type: "response", command: "prompt", success: true, data: { disposition: "handled" } }), 40);
+        } else if (command.type === "get_state") {
+          write({ id: command.id, type: "response", command: "get_state", success: true, data: scenario.state });
+        } else if (command.type === "get_entries") {
+          write({ id: command.id, type: "response", command: "get_entries", success: true, data: { entries: scenario.entries, leafId: null } });
+        } else if (command.type === "get_commands") {
+          write({ id: command.id, type: "response", command: "get_commands", success: true, data: { commands: [] } });
         } else {
-          write({ id: command.id, result: {} });
+          write({ id: command.id, type: "response", command: command.type, success: true, data: {} });
         }
       }
     });
@@ -677,15 +677,15 @@ it("prompt 尚未返回时 abort 不把客户端关闭写成对话错误", async
         const line = pending.subarray(0, lf).toString("utf8");
         pending = pending.subarray(lf + 1);
         const command = JSON.parse(line);
-        if (command.method === "prompt") {
+        if (command.type === "prompt") {
           write({ type: "agent_start" });
-          timer = setTimeout(() => write({ id: command.id, result: { disposition: "accepted" } }), 300);
-        } else if (command.method === "get_state") {
-          write({ id: command.id, result: scenario.state });
-        } else if (command.method === "get_entries") {
-          write({ id: command.id, result: { entries: [], leafId: null } });
+          timer = setTimeout(() => write({ id: command.id, type: "response", command: "prompt", success: true, data: { disposition: "accepted" } }), 300);
+        } else if (command.type === "get_state") {
+          write({ id: command.id, type: "response", command: "get_state", success: true, data: scenario.state });
+        } else if (command.type === "get_entries") {
+          write({ id: command.id, type: "response", command: "get_entries", success: true, data: { entries: [], leafId: null } });
         } else {
-          write({ id: command.id, result: {} });
+          write({ id: command.id, type: "response", command: command.type, success: true, data: {} });
         }
       }
     });

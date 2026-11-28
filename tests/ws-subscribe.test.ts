@@ -158,7 +158,7 @@ it("订阅 A 时，B 的扩展请求仍推送 sessionUpdate，但不推送 event
           response: { disposition: "handled" },
           events: [
             { type: "agent_start" },
-            { type: "extension_ui_request", id: "req-bg", kind: "confirm", title: "确认操作" },
+            { type: "extension_ui_request", id: "req-bg", method: "confirm", title: "确认操作" },
           ],
         },
       ],
@@ -270,7 +270,7 @@ it("弹窗队列变化时推送 extensionUpdate", async () => {
           match: "prompt",
           response: { disposition: "handled" },
           events: [
-            { type: "extension_ui_request", id: "req-1", kind: "confirm", title: "确认操作" },
+            { type: "extension_ui_request", id: "req-1", method: "confirm", title: "确认操作" },
           ],
         },
       ],

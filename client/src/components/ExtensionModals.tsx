@@ -46,7 +46,7 @@ function ExtensionDialog({
 }) {
   const [answered, setAnswered] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [text, setText] = useState("");
+  const [text, setText] = useState(request.prefill ?? "");
   const title = request.title ?? DEFAULT_TITLE[request.kind];
 
   // 连接恢复后同一请求仍然存在，说明回答没有送达：解除禁用允许重试。
@@ -142,6 +142,7 @@ function ExtensionDialog({
             <input
               aria-label="输入内容"
               value={text}
+              placeholder={request.placeholder}
               onChange={(event) => setText(event.target.value)}
               disabled={answered}
               className="w-full rounded-md border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm text-neutral-100 outline-none focus:border-neutral-500 disabled:opacity-50"

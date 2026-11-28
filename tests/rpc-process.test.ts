@@ -89,7 +89,10 @@ it("stdout 每行交给 onLine，RPC 响应仍按 id 关联", async () => {
   expect(await proc.client.send("get_state")).toMatchObject({ sessionFile: "/tmp/fake.jsonl" });
   expect(lines.map((line) => JSON.parse(line))).toEqual([
     { type: "test_event", value: 1 },
-    { id: 1, result: { sessionFile: "/tmp/fake.jsonl", leafId: null } },
+    {
+      id: 1, type: "response", command: "get_state", success: true,
+      data: { sessionFile: "/tmp/fake.jsonl", leafId: null },
+    },
   ]);
   await closePi(proc);
 }, 15_000);
@@ -160,7 +163,7 @@ it("stdin 写入失败时记录错误并拒绝待处理命令", async () => {
   proc.child.stdin.on("error", () => {}); // RED 阶段避免未捕获 error 击穿 worker
   try {
     await new Promise((resolve) => setTimeout(resolve, 200));
-    proc.child.stdin.write(`${JSON.stringify({ id: 1, method: "get_state" })}\n`);
+    proc.child.stdin.write(`${JSON.stringify({ id: 1, type: "get_state" })}\n`);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(proc.error).toBeInstanceOf(Error);
     await expect(proc.client.send("get_state")).rejects.toThrow(/已关闭/);

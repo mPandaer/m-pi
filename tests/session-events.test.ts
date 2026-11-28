@@ -3,7 +3,7 @@ import { createViewState, flushDraft, reducePiLine } from "../src/server/session
 
 it("handled 系统行不进入运行态，随后 agent_start 进入运行态", () => {
   const state = createViewState();
-  reducePiLine(state, { kind: "response", id: 1, result: { disposition: "handled" } });
+  reducePiLine(state, { kind: "response", id: 1, command: "prompt", success: true, data: { disposition: "handled" } });
   expect(state.sawAgentStart).toBe(false);
   expect(state.entries.some((e) => e.type === "system")).toBe(true);
   reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
@@ -32,11 +32,42 @@ it("工具调用与结果按 toolCallId 配对", () => {
 
 it("多个扩展弹窗按到达顺序排队，回答后移除对应项", () => {
   const state = createViewState();
-  reducePiLine(state, { kind: "extension", request: { id: "r1", kind: "confirm", message: "A?" } });
-  reducePiLine(state, { kind: "extension", request: { id: "r2", kind: "input", message: "B?" } });
-  expect(state.pendingExtensions.map((r) => r.requestId)).toEqual(["r1", "r2"]);
+  reducePiLine(state, { kind: "extension", request: { id: "r1", method: "confirm", message: "A?" } });
+  reducePiLine(state, { kind: "extension", request: { id: "r2", method: "input", placeholder: "B?" } });
+  expect(state.pendingExtensions).toEqual([
+    { requestId: "r1", kind: "confirm", message: "A?" },
+    { requestId: "r2", kind: "input", placeholder: "B?" },
+  ]);
   state.pendingExtensions = state.pendingExtensions.filter((r) => r.requestId !== "r1");
   expect(state.pendingExtensions.map((r) => r.requestId)).toEqual(["r2"]);
+});
+
+it("select/editor 请求保留选项与预填内容", () => {
+  const state = createViewState();
+  reducePiLine(state, { kind: "extension", request: {
+    id: "s1", method: "select", title: "选择", options: ["A", 1, "B"],
+  } });
+  reducePiLine(state, { kind: "extension", request: {
+    id: "e1", method: "editor", title: "编辑", prefill: "第一行",
+  } });
+  expect(state.pendingExtensions).toEqual([
+    { requestId: "s1", kind: "select", title: "选择", options: ["A", "B"] },
+    { requestId: "e1", kind: "editor", title: "编辑", prefill: "第一行" },
+  ]);
+});
+
+it("extension_ui_request notify 生成临时系统行，其余火并忘方法被忽略", () => {
+  const state = createViewState();
+  reducePiLine(state, { kind: "extension", request: {
+    id: "n1", method: "notify", message: "注意", notifyType: "warning",
+  } });
+  reducePiLine(state, { kind: "extension", request: { id: "st", method: "setStatus", statusText: "运行中" } });
+  reducePiLine(state, { kind: "extension", request: { id: "wd", method: "setWidget", widgetLines: ["x"] } });
+  reducePiLine(state, { kind: "extension", request: { id: "tt", method: "setTitle", title: "t" } });
+  reducePiLine(state, { kind: "extension", request: { id: "ed", method: "set_editor_text", text: "x" } });
+  expect(state.entries).toHaveLength(1);
+  expect(state.entries[0]).toMatchObject({ type: "system", text: "注意", temporary: true });
+  expect(state.pendingExtensions).toEqual([]);
 });
 
 it("事件与增量重叠时按 id 去重", () => {

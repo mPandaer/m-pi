@@ -281,16 +281,42 @@ export function reducePiLine(state: SessionViewState, line: PiLine): void {
   if (line.kind === "extension") {
     const request = record(line.request);
     if (request === null || typeof request.id !== "string") return;
-    const extension: ExtensionRequest = {
-      requestId: request.id,
-      kind: request.kind === "select" || request.kind === "input" || request.kind === "editor"
-        ? request.kind
-        : "confirm",
-    };
+    const method = typeof request.method === "string" ? request.method : "";
+
+    // 火并忘的 notify → 临时系统行；其余 setStatus/setWidget/setTitle/set_editor_text
+    // 在 V1 不展示、不排队、也不回答（真实 pi 不期待响应）。
+    if (method === "notify") {
+      const message = typeof request.message === "string" ? request.message : "";
+      if (message === "") return;
+      const notifyType = request.notifyType === "warning" || request.notifyType === "error"
+        ? request.notifyType
+        : "info";
+      state.entries = mergeEntries(state.entries, [{
+        id: `temporary-${randomUUID()}`,
+        type: "system",
+        text: message,
+        temporary: true,
+        details: { notifyType },
+      }]);
+      return;
+    }
+    if (method !== "select" && method !== "confirm" && method !== "input" && method !== "editor") {
+      return;
+    }
+
+    const extension: ExtensionRequest = { requestId: request.id, kind: method };
     if (typeof request.title === "string") extension.title = request.title;
-    if (typeof request.message === "string") extension.message = request.message;
-    if (Array.isArray(request.options)) {
+    if (method === "confirm" && typeof request.message === "string") {
+      extension.message = request.message;
+    }
+    if (method === "select" && Array.isArray(request.options)) {
       extension.options = request.options.filter((item): item is string => typeof item === "string");
+    }
+    if (method === "input" && typeof request.placeholder === "string") {
+      extension.placeholder = request.placeholder;
+    }
+    if (method === "editor" && typeof request.prefill === "string") {
+      extension.prefill = request.prefill;
     }
     if (!state.pendingExtensions.some((item) => item.requestId === extension.requestId)) {
       state.pendingExtensions.push(extension);
@@ -298,8 +324,8 @@ export function reducePiLine(state: SessionViewState, line: PiLine): void {
     return;
   }
   if (line.kind === "response") {
-    const result = record(line.result);
-    if (result?.disposition !== "handled") return;
+    const data = record(line.data);
+    if (data?.disposition !== "handled") return;
     state.entries = mergeEntries(state.entries, [{
       id: `system-${randomUUID()}`,
       type: "system",

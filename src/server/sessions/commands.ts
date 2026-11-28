@@ -1,5 +1,5 @@
 import { closeSync, openSync, readSync } from "node:fs";
-import type { CommandInfo } from "../../shared/session.js";
+import type { CommandInfo, ModelOption } from "../../shared/session.js";
 import type { RpcClient } from "../rpc/client.js";
 
 type UnknownRecord = Record<string, unknown>;
@@ -129,18 +129,23 @@ export async function fetchCommands(client: RpcClient): Promise<CommandInfo[]> {
   return (await fetchCommandTable(client)).commands;
 }
 
-export async function fetchModels(
-  client: RpcClient,
-): Promise<Array<{ provider: string; modelId: string }>> {
+export async function fetchModels(client: RpcClient): Promise<ModelOption[]> {
   try {
     const result = record(await client.send<unknown>("get_available_models"));
     const list = result !== null && Array.isArray(result.models) ? result.models : [];
-    const models: Array<{ provider: string; modelId: string }> = [];
+    const models: ModelOption[] = [];
     for (const item of list) {
       const model = record(item);
-      if (model === null || typeof model.provider !== "string") continue;
-      const modelId = typeof model.id === "string" ? model.id : model.modelId;
-      if (typeof modelId === "string") models.push({ provider: model.provider, modelId });
+      if (model === null || typeof model.provider !== "string" || model.provider === "") continue;
+      // 真实 pi 的 Model 用 `id`；兼容旧假 pi / 适配层的 `modelId`。
+      const modelId = typeof model.id === "string" && model.id !== ""
+        ? model.id
+        : typeof model.modelId === "string" && model.modelId !== "" ? model.modelId : null;
+      if (modelId === null) continue;
+      const option: ModelOption = { provider: model.provider, modelId };
+      if (typeof model.name === "string" && model.name !== "") option.label = model.name;
+      else if (typeof model.label === "string" && model.label !== "") option.label = model.label;
+      models.push(option);
     }
     return models;
   } catch {
@@ -166,8 +171,11 @@ export async function setThinkingLevel(client: RpcClient, level: string): Promis
   await client.send("set_thinking_level", { level });
 }
 
-export async function compact(client: RpcClient): Promise<void> {
-  await client.send("compact");
+export async function compact(client: RpcClient, customInstructions?: string): Promise<void> {
+  await client.send(
+    "compact",
+    customInstructions === undefined ? undefined : { customInstructions },
+  );
 }
 
 export async function getSessionStats(client: RpcClient): Promise<Record<string, unknown>> {

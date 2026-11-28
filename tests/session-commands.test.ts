@@ -18,8 +18,8 @@ import {
 
 interface Request {
   id: number;
-  method: string;
-  params?: Record<string, unknown>;
+  type: string;
+  [key: string]: unknown;
 }
 
 function respondingClient(responder: (request: Request) => unknown = () => ({})) {
@@ -31,7 +31,9 @@ function respondingClient(responder: (request: Request) => unknown = () => ({}))
       if (line === "") continue;
       const request = JSON.parse(line) as Request;
       requests.push(request);
-      stdout.write(encodeJsonl({ id: request.id, result: responder(request) }));
+      stdout.write(encodeJsonl({
+        id: request.id, type: "response", command: request.type, success: true, data: responder(request),
+      }));
     }
   });
   const client = new RpcClient({ stdin, stdout }, { commandTimeoutMs: 50 });
@@ -43,9 +45,11 @@ it("去掉 sourceInfo.path 等绝对路径，只保留来源类型", async () =>
   const client = new RpcClient({ stdin, stdout });
   stdin.on("data", (chunk) => {
     const req = JSON.parse(String(chunk));
-    stdout.write(encodeJsonl({ id: req.id, result: { commands: [
-      { name: "deploy", description: "发布", source: "prompt", sourceInfo: { path: "/home/me/.pi/prompts/deploy.md" } },
-    ] } }));
+    stdout.write(encodeJsonl({
+      id: req.id, type: "response", command: req.type, success: true, data: { commands: [
+        { name: "deploy", description: "发布", source: "prompt", sourceInfo: { path: "/home/me/.pi/prompts/deploy.md" } },
+      ] },
+    }));
   });
   const commands = await fetchCommands(client);
   expect(commands[0]).toMatchObject({ name: "deploy", source: "prompt", description: "发布" });
@@ -89,7 +93,9 @@ it("get_commands 失败或超时时返回空表且不抛", async () => {
   const failedClient = new RpcClient({ stdin: failed, stdout: failedOut }, { commandTimeoutMs: 50 });
   failed.on("data", (chunk) => {
     const request = JSON.parse(String(chunk));
-    failedOut.write(encodeJsonl({ id: request.id, error: "get_commands 失败" }));
+    failedOut.write(encodeJsonl({
+      id: request.id, type: "response", command: request.type, success: false, error: "get_commands 失败",
+    }));
   });
   expect(await fetchCommands(failedClient)).toEqual([]);
 
@@ -102,7 +108,7 @@ it("get_commands 失败或超时时返回空表且不抛", async () => {
 
 it("查询模型与思考级别时映射 pi 的结果", async () => {
   const { client, requests } = respondingClient((request) => {
-    if (request.method === "get_available_models") {
+    if (request.type === "get_available_models") {
       return { models: [
         { id: "gpt-5", provider: "openai", name: "GPT-5" },
         { id: "claude", provider: "anthropic" },
@@ -111,26 +117,26 @@ it("查询模型与思考级别时映射 pi 的结果", async () => {
     return { levels: ["low", "high"] };
   });
   expect(await fetchModels(client)).toEqual([
-    { provider: "openai", modelId: "gpt-5" },
+    { provider: "openai", modelId: "gpt-5", label: "GPT-5" },
     { provider: "anthropic", modelId: "claude" },
   ]);
   expect(await fetchThinkingLevels(client)).toEqual(["low", "high"]);
-  expect(requests.map((request) => request.method)).toEqual(["get_available_models", "get_available_thinking_levels"]);
+  expect(requests.map((request) => request.type)).toEqual(["get_available_models", "get_available_thinking_levels"]);
 });
 
 it("设置模型、思考级别、压缩与统计只传递参数和映射结果", async () => {
   const { client, requests } = respondingClient((request) =>
-    request.method === "get_session_stats" ? { tokens: { total: 42 }, sessionId: "s1" } : {},
+    request.type === "get_session_stats" ? { tokens: { total: 42 }, sessionId: "s1" } : {},
   );
   await setModel(client, "openai", "gpt-5");
   await setThinkingLevel(client, "high");
   await compact(client);
   expect(await getSessionStats(client)).toEqual({ tokens: { total: 42 }, sessionId: "s1" });
   expect(requests).toEqual([
-    { id: 1, method: "set_model", params: { provider: "openai", modelId: "gpt-5" } },
-    { id: 2, method: "set_thinking_level", params: { level: "high" } },
-    { id: 3, method: "compact" },
-    { id: 4, method: "get_session_stats" },
+    { id: 1, type: "set_model", provider: "openai", modelId: "gpt-5" },
+    { id: 2, type: "set_thinking_level", level: "high" },
+    { id: 3, type: "compact" },
+    { id: 4, type: "get_session_stats" },
   ]);
 });
 
@@ -162,9 +168,11 @@ it("prompt 模板的 argument-hint 从 frontmatter 读取且不泄露路径", as
   const client = new RpcClient({ stdin, stdout });
   stdin.on("data", (chunk) => {
     const request = JSON.parse(String(chunk)) as Request;
-    stdout.write(encodeJsonl({ id: request.id, result: { commands: [
-      { name: "/deploy", source: "prompt", sourceInfo: { path } },
-    ] } }));
+    stdout.write(encodeJsonl({
+      id: request.id, type: "response", command: request.type, success: true, data: { commands: [
+        { name: "/deploy", source: "prompt", sourceInfo: { path } },
+      ] },
+    }));
   });
 
   const commands = await fetchCommands(client);

@@ -1,4 +1,6 @@
-// 仅用于测试的假 pi RPC 进程：按场景输出事件和响应，不参与运行时代码。
+// 仅用于测试的假 pi RPC 进程：按真实 pi 1.7.0 协议输出事件和响应，不参与运行时代码。
+// 输入：{ id, type, ...fields }
+// 输出：{ id, type: "response", command, success: true, data } 或 success: false + error
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 
@@ -14,7 +16,7 @@ if (scenarioPath !== undefined && !scenarioPath.startsWith("--")) {
   }
 }
 
-// 场景提供 callsFile 时，把每条收到的命令追加成一行 {"method":..., "params":...}。
+// 场景提供 callsFile 时，把每条收到的命令追加成一行 {"method": type, "params": fields}。
 // 相对路径按场景文件所在目录解析，便于测试把记录文件放在临时目录里。
 const callsFile = typeof scenario.callsFile === "string" && scenario.callsFile !== ""
   ? (isAbsolute(scenario.callsFile)
@@ -29,10 +31,12 @@ const callsFile = typeof scenario.callsFile === "string" && scenario.callsFile !
 
 function recordCall(command) {
   if (callsFile === null) return;
-  appendFileSync(callsFile, `${JSON.stringify({
-    method: command.method,
-    params: command.params ?? null,
-  })}\n`);
+  const { type, id, ...fields } = command;
+  const params = { ...fields };
+  // 普通命令的 id 是客户端生成的数字请求号，不属于语义参数；扩展回答的 id 是
+  // 对应扩展请求的字符串 id，保留下来供断言。
+  if (type === "extension_ui_response" && typeof id === "string") params.id = id;
+  appendFileSync(callsFile, `${JSON.stringify({ method: type, params })}\n`);
 }
 
 const version = typeof scenario.version === "string" ? scenario.version : "1.6.0";
@@ -55,18 +59,24 @@ function writeLine(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-function defaultResult(method) {
-  if (method === "prompt") return { disposition: "handled" };
-  if (method === "get_state") return state;
-  if (method === "get_entries") return { entries, leafId: state.leafId ?? null };
-  if (method === "get_commands") return { commands: [] };
-  return {};
+function defaultData(type) {
+  switch (type) {
+    case "prompt": return { disposition: "handled" };
+    case "get_state": return state;
+    case "get_entries": return { entries, leafId: state.leafId ?? null };
+    case "get_commands": return { commands: [] };
+    case "get_available_models": return { models: [] };
+    case "get_available_thinking_levels": return { levels: [] };
+    case "get_session_stats": return {};
+    case "export_html": return {};
+    default: return {};
+  }
 }
 
 function matchesStep(step, command) {
-  if (step.consumed || step.match !== command.method) return false;
+  if (step.consumed || step.match !== command.type) return false;
   if (step.matchMessage === undefined) return true;
-  const message = command.params?.message;
+  const message = command.message;
   return typeof message === "string" && message.includes(step.matchMessage);
 }
 
@@ -76,10 +86,21 @@ function handleCommand(command) {
   if (step !== undefined && step.repeat !== true) step.consumed = true;
   for (const raw of step?.rawLines ?? []) process.stdout.write(`${raw}\n`);
   for (const event of step?.events ?? []) writeLine(event);
-  const result = step?.response !== undefined ? step.response : defaultResult(command.method);
-  const error = step?.error;
-  if (typeof error === "string") writeLine({ id: command.id, error });
-  else writeLine({ id: command.id, result });
+
+  // 扩展 UI 回答不产生命令响应：真实 pi 只解析挂起的请求。
+  if (command.type !== "extension_ui_response") {
+    const error = step?.error;
+    if (typeof error === "string") {
+      writeLine({
+        id: command.id, type: "response", command: command.type, success: false, error,
+      });
+    } else {
+      const data = step?.response !== undefined ? step.response : defaultData(command.type);
+      writeLine({
+        id: command.id, type: "response", command: command.type, success: true, data,
+      });
+    }
+  }
 
   // 只在带事件的步骤（如 prompt 崩溃场景）后退出；普通的 get_state 等仍正常响应。
   const events = step?.events ?? [];

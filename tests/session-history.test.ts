@@ -10,7 +10,13 @@ function clientResponding(handler: (method: string, params: any) => unknown) {
   const client = new RpcClient({ stdin, stdout });
   stdin.on("data", (chunk) => {
     const req = JSON.parse(String(chunk));
-    stdout.write(encodeJsonl({ id: req.id, result: handler(req.method, req.params) }));
+    stdout.write(encodeJsonl({
+      id: req.id,
+      type: "response",
+      command: req.type,
+      success: true,
+      data: handler(req.type, req),
+    }));
   });
   return client;
 }
@@ -71,9 +77,40 @@ it("compaction 与 display custom 映射为系统行，未知 role 降级为纯�
   expect(chat[2]!.text).toBe("raw");
 });
 
-it("readState 保留 sessionFile 与 leafId 的 null", async () => {
+it("readState 保留 sessionFile 与 leafId 的 null，并归一化状态字段", async () => {
   const client = clientResponding(() => ({ sessionFile: null, leafId: null }));
-  await expect(readState(client)).resolves.toEqual({ sessionFile: null, leafId: null });
+  await expect(readState(client)).resolves.toEqual({
+    sessionFile: null,
+    sessionId: null,
+    sessionName: null,
+    model: null,
+    thinkingLevel: null,
+    isStreaming: false,
+    isCompacting: false,
+    leafId: null,
+  });
+});
+
+it("readState 暴露真实 pi 的 model 与 thinkingLevel", async () => {
+  const client = clientResponding(() => ({
+    sessionFile: "/tmp/s.jsonl",
+    sessionId: "s1",
+    sessionName: "命名",
+    model: { id: "claude-sonnet-4", provider: "anthropic", name: "Claude Sonnet 4" },
+    thinkingLevel: "high",
+    isStreaming: true,
+    isCompacting: false,
+  }));
+  await expect(readState(client)).resolves.toEqual({
+    sessionFile: "/tmp/s.jsonl",
+    sessionId: "s1",
+    sessionName: "命名",
+    model: { id: "claude-sonnet-4", provider: "anthropic", name: "Claude Sonnet 4" },
+    thinkingLevel: "high",
+    isStreaming: true,
+    isCompacting: false,
+    leafId: null,
+  });
 });
 
 it("get_entries 返回平面当前分支时按 id 顺序使用", async () => {

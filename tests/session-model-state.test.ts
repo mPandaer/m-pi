@@ -34,10 +34,10 @@ function scenario(state: Record<string, unknown>, includeLists = true): unknown 
 
 const EXPECTED_WITH_SELECTION = {
   models: [
-    { provider: "openai", modelId: "gpt-5" },
+    { provider: "openai", modelId: "gpt-5", label: "GPT-5" },
     { provider: "anthropic", modelId: "claude" },
   ],
-  current: { provider: "openai", modelId: "gpt-5" },
+  current: { provider: "openai", modelId: "gpt-5", label: "GPT-5" },
   thinkingLevels: ["low", "high"],
   currentThinkingLevel: "high",
 };
@@ -45,7 +45,7 @@ const EXPECTED_WITH_SELECTION = {
 it("getModelState 合并可用模型、思考级别与当前选择", async () => {
   const ctx = makeTestContext({
     scenario: scenario({
-      model: { provider: "openai", modelId: "gpt-5" },
+      model: { id: "gpt-5", provider: "openai", name: "GPT-5" },
       thinkingLevel: "high",
     }),
   });
@@ -89,7 +89,7 @@ it("getModelState 对缺失的模型/思考级别字段返回 null 与空列表"
 it("GET /api/sessions/:id/model-state 对尚未落库的新会话也返回模型状态", async () => {
   const ctx = makeTestContext({
     scenario: scenario({
-      model: { provider: "openai", modelId: "gpt-5" },
+      model: { id: "gpt-5", provider: "openai", name: "GPT-5" },
       thinkingLevel: "high",
     }),
   });
@@ -117,7 +117,7 @@ it("GET /api/sessions/:id/model-state 对尚未落库的新会话也返回模型
 it("GET /api/sessions/:id/model-state 返回当前模型状态", async () => {
   const ctx = makeTestContext({
     scenario: scenario({
-      model: { provider: "openai", modelId: "gpt-5" },
+      model: { id: "gpt-5", provider: "openai", name: "GPT-5" },
       thinkingLevel: "high",
     }),
   });

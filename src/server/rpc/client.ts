@@ -2,7 +2,14 @@ import { once } from "node:events";
 import { createJsonlDecoder, encodeJsonl } from "./jsonl.js";
 
 export type PiLine =
-  | { kind: "response"; id: number; result?: unknown; error?: string }
+  | {
+      kind: "response";
+      id?: string | number;
+      command: string;
+      success: boolean;
+      data?: unknown;
+      error?: string;
+    }
   | { kind: "event"; name: string; data: Record<string, unknown> }
   | { kind: "extension"; request: Record<string, unknown> }
   | { kind: "parse-error"; raw: string };
@@ -17,12 +24,25 @@ function rawLine(value: unknown): string {
   }
 }
 
+/**
+ * 按真实 pi 协议（1.7.0）分类一行输出：
+ * - `{type:"response", id?, command, success, data?, error?}` → response
+ * - `{type:"extension_ui_request", ...}` → extension
+ * - 其他带字符串 `type` 的记录 → event
+ * - 非法或字段不完整的 response → parse-error
+ */
 export function classifyRpcLine(value: unknown): PiLine {
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     const record = value as Record<string, unknown>;
-    if (typeof record.id === "number" && (record.type === undefined || record.type === "response")) {
-      const line: PiLine = { kind: "response", id: record.id };
-      if (record.result !== undefined) line.result = record.result;
+    if (record.type === "response") {
+      if (typeof record.success !== "boolean") return { kind: "parse-error", raw: rawLine(value) };
+      const line: PiLine = {
+        kind: "response",
+        command: typeof record.command === "string" ? record.command : "",
+        success: record.success,
+      };
+      if (typeof record.id === "string" || typeof record.id === "number") line.id = record.id;
+      if (record.data !== undefined) line.data = record.data;
       if (typeof record.error === "string") line.error = record.error;
       return line;
     }
@@ -42,7 +62,7 @@ export interface RpcTransport {
 export interface RpcClientOptions {
   commandTimeoutMs?: number;
   onEvent?: (line: PiLine) => void;
-  onRequest?: (id: number, method: string) => void;
+  onRequest?: (id: number, type: string) => void;
 }
 
 interface PendingCommand {
@@ -56,7 +76,7 @@ export class RpcClient {
   private readonly stdout: NodeJS.ReadableStream;
   private readonly commandTimeoutMs: number;
   private readonly onEvent?: (line: PiLine) => void;
-  private readonly onRequest?: (id: number, method: string) => void;
+  private readonly onRequest?: (id: number, type: string) => void;
   private readonly onData: (chunk: Buffer | string) => void;
   private readonly pending = new Map<number, PendingCommand>();
   private nextId = 1;
@@ -73,18 +93,23 @@ export class RpcClient {
     this.stdout.on("data", this.onData);
   }
 
-  async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+  /**
+   * 发送命令 `{ id, type, ...params }`。
+   * 成功（`success:true`）时 resolve `data`，失败时以 `error` reject。
+   * `prompt` 接受后事件仍会继续流式到达，因此不设命令超时。
+   */
+  async send<T>(type: string, params?: Record<string, unknown>): Promise<T> {
     if (this.closed) throw new Error("RPC 客户端已关闭");
     const id = this.nextId++;
-    this.onRequest?.(id, method);
-    const payload = encodeJsonl({ id, method, ...(params === undefined ? {} : { params }) });
+    this.onRequest?.(id, type);
+    const payload = encodeJsonl({ id, type, ...(params ?? {}) });
 
     return new Promise<T>((resolve, reject) => {
       const entry: PendingCommand = { resolve: resolve as (value: unknown) => void, reject };
-      if (method !== "prompt") {
+      if (type !== "prompt") {
         entry.timer = setTimeout(() => {
           this.pending.delete(id);
-          reject(new Error(`命令 ${method} 超时（${this.commandTimeoutMs}ms）`));
+          reject(new Error(`命令 ${type} 超时（${this.commandTimeoutMs}ms）`));
         }, this.commandTimeoutMs);
       }
       this.pending.set(id, entry);
@@ -95,6 +120,16 @@ export class RpcClient {
         });
       }
     });
+  }
+
+  /**
+   * 写入一条不期待命令响应的记录，例如 `extension_ui_response`。
+   * 真实 pi 对扩展 UI 回答只更新挂起的请求，不产生 `response`。
+   */
+  async sendNoReply(payload: Record<string, unknown>): Promise<void> {
+    if (this.closed) throw new Error("RPC 客户端已关闭");
+    if (this.stdin.write(encodeJsonl(payload))) return;
+    await once(this.stdin, "drain");
   }
 
   async close(): Promise<void> {
@@ -119,12 +154,22 @@ export class RpcClient {
       return;
     }
 
+    // 没有 id 的 response 是 pi 对非法输入的解析错误（command: "parse"），
+    // 不属于任何挂起命令，交给 onEvent 观察。
+    if (typeof decoded.id !== "number") {
+      this.onEvent?.(decoded);
+      return;
+    }
+
     const entry = this.pending.get(decoded.id);
     if (entry === undefined) return;
     this.pending.delete(decoded.id);
     if (entry.timer !== undefined) clearTimeout(entry.timer);
-    if (decoded.error !== undefined) entry.reject(new Error(decoded.error));
-    else entry.resolve(decoded.result);
+    if (!decoded.success) {
+      entry.reject(new Error(decoded.error ?? `命令 ${decoded.command || "unknown"} 失败`));
+    } else {
+      entry.resolve(decoded.data);
+    }
   }
 
   private failPending(id: number, error: Error): void {

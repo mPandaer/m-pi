@@ -38,8 +38,11 @@ const scenario = {
   state: {
     sessionFile: join(tmpdir(), "m-pi-e2e-session.jsonl"),
     leafId: null,
-    model: { provider: "anthropic", modelId: "claude-sonnet-4" },
+    sessionId: "e2e-session",
+    model: { id: "claude-sonnet-4", provider: "anthropic", name: "Claude Sonnet 4" },
     thinkingLevel: "low",
+    isStreaming: false,
+    isCompacting: false,
   },
   entries: [],
   steps: [
@@ -95,7 +98,7 @@ const scenario = {
         {
           type: "extension_ui_request",
           id: "ext-1",
-          kind: "confirm",
+          method: "confirm",
           title: "需要确认",
           message: "请确认扩展操作",
         },

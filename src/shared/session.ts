@@ -20,6 +20,10 @@ export interface ExtensionRequest {
   title?: string;
   message?: string;
   options?: string[];
+  /** input 的占位提示。 */
+  placeholder?: string;
+  /** editor 的预填内容。 */
+  prefill?: string;
 }
 
 export type AppCommandAction =

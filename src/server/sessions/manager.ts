@@ -6,6 +6,7 @@ import {
   mergeEntries,
   statusFromEvents,
   type CommandInfo,
+  type ExtensionRequest,
   type ModelOption,
   type ModelState,
   type SessionSnapshot,
@@ -107,18 +108,44 @@ function errorMessage(error: unknown): string {
 }
 
 /**
- * 把 pi 的模型条目归一化为 ModelOption。
- * 真实 pi 的 get_state.model / get_available_models 使用 `id`，假 pi 与
- * set_model 使用 `modelId`，两者都接受；字段缺失时返回 null 由调用方降级。
+ * 把前端回答（`{confirmed}` / `{value}` / `null`）转换为真实 pi 的
+ * `extension_ui_response`：confirm 用 `confirmed`，其余用 `value`，取消用 `cancelled:true`。
  */
-function toModelOption(model: UnknownRecord | null, withLabel: boolean): ModelOption | null {
+function buildExtensionResponse(
+  requestId: string,
+  kind: ExtensionRequest["kind"] | undefined,
+  response: unknown,
+): Record<string, unknown> {
+  if (response === null || response === undefined) {
+    return { type: "extension_ui_response", id: requestId, cancelled: true };
+  }
+  const body = record(response);
+  const confirmedShape = kind === "confirm"
+    || (kind === undefined && (typeof response === "boolean" || body?.confirmed !== undefined));
+  if (confirmedShape) {
+    const confirmed = typeof response === "boolean" ? response : body?.confirmed === true;
+    return { type: "extension_ui_response", id: requestId, confirmed };
+  }
+  const value = typeof response === "string"
+    ? response
+    : body !== null && typeof body.value === "string" ? body.value : "";
+  return { type: "extension_ui_response", id: requestId, value };
+}
+
+/**
+ * 把 pi 的模型条目归一化为 ModelOption。
+ * 真实 pi 的 Model 使用 `id` 与 `name`；旧假 pi / 适配层使用 `modelId` 与 `label`，
+ * 两者都接受；字段缺失时返回 null 由调用方降级。
+ */
+function toModelOption(model: UnknownRecord | null): ModelOption | null {
   if (model === null || typeof model.provider !== "string" || model.provider === "") return null;
   const modelId = typeof model.modelId === "string" && model.modelId !== ""
     ? model.modelId
     : typeof model.id === "string" && model.id !== "" ? model.id : null;
   if (modelId === null) return null;
   const option: ModelOption = { provider: model.provider, modelId };
-  if (withLabel && typeof model.label === "string") option.label = model.label;
+  if (typeof model.label === "string" && model.label !== "") option.label = model.label;
+  else if (typeof model.name === "string" && model.name !== "") option.label = model.name;
   return option;
 }
 
@@ -131,7 +158,7 @@ export function normalizeModelState(raw: unknown): ModelState {
   const models: ModelOption[] = [];
   if (Array.isArray(source.models)) {
     for (const item of source.models) {
-      const option = toModelOption(record(item), true);
+      const option = toModelOption(record(item));
       if (option !== null) models.push(option);
     }
   }
@@ -140,7 +167,7 @@ export function normalizeModelState(raw: unknown): ModelState {
     : [];
   return {
     models,
-    current: toModelOption(record(source.current), false),
+    current: toModelOption(record(source.current)),
     thinkingLevels,
     currentThinkingLevel: typeof source.currentThinkingLevel === "string"
       ? source.currentThinkingLevel
@@ -717,7 +744,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const session = requireSession(sessionId);
       const proc = session.proc;
       if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
-      await proc.client.send("extension_ui_response", { id: requestId, response });
+      const pending = session.view.pendingExtensions.find((item) => item.requestId === requestId);
+      await proc.client.sendNoReply(buildExtensionResponse(requestId, pending?.kind, response));
       session.view.pendingExtensions = session.view.pendingExtensions.filter(
         (item) => item.requestId !== requestId,
       );
@@ -818,14 +846,12 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const tempPath = join(tmpdir(), `m-pi-export-${sessionId}-${randomUUID()}.html`);
       if (proc !== undefined && !proc.exited) {
         try {
-          // 真实 pi 是 outputPath，假 pi/旧适配层用 path；两个都带，取实际返回。
-          const raw = await proc.client.send<unknown>("export_html", {
-            path: tempPath, outputPath: tempPath,
-          });
+          // 真实 pi 用 outputPath 指定导出路径，响应为 { path }。
+          const raw = await proc.client.send<unknown>("export_html", { outputPath: tempPath });
           const result = record(raw);
           if (result !== null) {
             if (typeof result.path === "string" && existsSync(result.path)) return result.path;
-            // 真实 pi 若改为内联返回，直接落盘到临时文件。
+            // 若 pi 改为内联返回，直接落盘到临时文件。
             if (typeof result.content === "string") {
               writeFileSync(tempPath, result.content, { mode: 0o600 });
               return tempPath;

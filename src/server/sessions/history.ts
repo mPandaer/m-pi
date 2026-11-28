@@ -2,8 +2,23 @@ import type { RpcClient } from "../rpc/client.js";
 import type { ChatEntry, ChatEntryType, PiEntry } from "../../shared/session.js";
 import { selectBranch } from "../../shared/session.js";
 
+/** pi `get_state` 中的当前模型（完整 Model 的子集）。 */
+export interface SessionModel {
+  id: string;
+  provider: string;
+  name?: string;
+}
+
+/** `get_state` 返回的会话状态，按真实 pi 协议归一化。 */
 export interface SessionFiles {
   sessionFile: string | null;
+  sessionId: string | null;
+  sessionName: string | null;
+  model: SessionModel | null;
+  thinkingLevel: string | null;
+  isStreaming: boolean;
+  isCompacting: boolean;
+  // get_state 本身不提供 leafId；保留字段以兼容旧流程，恒为 null。
   leafId: string | null;
 }
 
@@ -102,8 +117,21 @@ function entryToChat(entry: PiEntry): ChatEntry | null {
 
 export async function readState(client: RpcClient): Promise<SessionFiles> {
   const state = record(await client.send<unknown>("get_state")) ?? {};
+  const model = record(state.model);
   return {
     sessionFile: stringOrNull(state.sessionFile),
+    sessionId: stringOrNull(state.sessionId),
+    sessionName: stringOrNull(state.sessionName),
+    model: model !== null && typeof model.id === "string" && typeof model.provider === "string"
+      ? {
+          id: model.id,
+          provider: model.provider,
+          ...(typeof model.name === "string" ? { name: model.name } : {}),
+        }
+      : null,
+    thinkingLevel: stringOrNull(state.thinkingLevel),
+    isStreaming: state.isStreaming === true,
+    isCompacting: state.isCompacting === true,
     leafId: stringOrNull(state.leafId),
   };
 }
