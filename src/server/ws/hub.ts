@@ -127,6 +127,9 @@ export function createWsHub(deps: AppDeps): WsHub {
     }
     if (active !== state) return;
     if (state.subscribedId === sessionId) cleanup(state);
+    // 关闭会话会改变运行态；未订阅的连接也要收到列表刷新提示，
+    // 因此由单连接 hub 统一广播，而不依赖 manager 的 remove 分支。
+    send(state, { type: "sessionsChanged" });
   }
 
   async function handleSubscribe(state: ConnectionState, sessionId: string): Promise<void> {

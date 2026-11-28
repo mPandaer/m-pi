@@ -42,6 +42,16 @@ it("畸形消息返回 error 帧且连接仍可用", async () => {
   await ctx.close();
 });
 
+it("未订阅时 closeSession 也广播 sessionsChanged", async () => {
+  const { ctx, server, socket, session } = await setupSubscribed();
+  socket.send(JSON.stringify({ type: "unsubscribe" }));
+  socket.send(JSON.stringify({ type: "closeSession", sessionId: session.id }));
+  const message = await nextOfType(socket, "sessionsChanged");
+  expect(message).toEqual({ type: "sessionsChanged" });
+  await server.close();
+  await ctx.close();
+});
+
 it("reconnectSession 重新打开已关闭会话并返回新快照", async () => {
   const { ctx, server, socket, session } = await setupSubscribed();
   await ctx.manager.prompt(session.id, "hi");
