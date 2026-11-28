@@ -5,6 +5,9 @@
 
 node_modules/
 dist/
+
+# Pi package checkout cache (settings.json is tracked)
+/.pi/git/
 test-results/
 playwright-report/
 *.db
