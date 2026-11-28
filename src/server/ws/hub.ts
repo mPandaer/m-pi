@@ -113,8 +113,8 @@ export function createWsHub(deps: AppDeps): WsHub {
       return;
     }
     if (active !== state) return;
-    // 重连不改变订阅关系，只回一份最新快照。
-    send(state, { type: "snapshot", ...snapshot });
+    // 重连不改变订阅关系，只回一份最新快照；命令表与其他快照一样是合并后的应用+pi 表。
+    send(state, { type: "snapshot", ...snapshot, commands: mergeCommands(snapshot.commands) });
   }
 
   async function handleCloseSession(state: ConnectionState, sessionId: string): Promise<void> {

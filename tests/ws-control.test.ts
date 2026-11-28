@@ -50,6 +50,9 @@ it("reconnectSession 重新打开已关闭会话并返回新快照", async () =>
   const snapshot = await nextOfType(socket, "snapshot");
   expect(snapshot).toMatchObject({ sessionId: session.id });
   expect(snapshot.state.status).not.toBe("running");
+  const names = snapshot.commands.map((command: { name: string }) => command.name);
+  expect(names).toContain("/new");
+  expect(names).toContain("/reload");
   await server.close();
   await ctx.close();
 });
