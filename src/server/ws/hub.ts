@@ -1,13 +1,13 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type WebSocket from "ws";
 import type { RawData } from "ws";
-import type { SessionSnapshot } from "../../shared/session.js";
+import type { AppCommandAction, CommandInfo, SessionSnapshot } from "../../shared/session.js";
 import type { ServerMessage } from "../../shared/ws.js";
 import type { AppDeps } from "../app.js";
 import { SESSION_COOKIE, verifySessionToken } from "../auth.js";
 import { HttpError } from "../http-errors.js";
 import type { ManagerEvent } from "../sessions/manager.js";
-import { mergeCommands } from "./app-commands.js";
+import { APP_COMMANDS, isTuiOnly, mergeCommands } from "./app-commands.js";
 
 export interface WsHub {
   connect(socket: WebSocket, request: FastifyRequest): void;
@@ -27,6 +27,8 @@ interface ConnectionState {
 export function createWsHub(deps: AppDeps): WsHub {
   const manager = deps.manager;
   let active: ConnectionState | null = null;
+  // 压缩期间 pi 会拒绝 reload；Hub 记录状态以便 /reload 提前返回明确错误。
+  const compacting = new Set<string>();
 
   function send(state: ConnectionState, message: ServerMessage): void {
     if (state.socket.readyState !== state.socket.OPEN) return;
@@ -35,6 +37,22 @@ export function createWsHub(deps: AppDeps): WsHub {
     } catch {
       // 连接在写入前关闭：忽略，由 close 事件清理状态。
     }
+  }
+
+  function mergedCommands(sessionId: string, snapshot: SessionSnapshot): CommandInfo[] {
+    return mergeCommands(snapshot.commands, {
+      status: snapshot.state.status,
+      canReload: manager.canReload(sessionId),
+    });
+  }
+
+  function sendCommandsUpdate(state: ConnectionState, sessionId: string): void {
+    const snapshot = manager.getSnapshot(sessionId);
+    const commands = snapshot === null
+      ? mergeCommands([], { canReload: manager.canReload(sessionId) })
+      : mergedCommands(sessionId, snapshot);
+    if (state.subscribedId === sessionId) state.lastCommandsKey = JSON.stringify(commands);
+    send(state, { type: "commandsUpdate", sessionId, commands });
   }
 
   function cleanup(state: ConnectionState): void {
@@ -73,7 +91,7 @@ export function createWsHub(deps: AppDeps): WsHub {
       });
     }
 
-    const commands = mergeCommands(snapshot.commands);
+    const commands = mergedCommands(event.sessionId, snapshot);
     const commandsKey = JSON.stringify(commands);
     if (commandsKey !== state.lastCommandsKey) {
       state.lastCommandsKey = commandsKey;
@@ -86,12 +104,121 @@ export function createWsHub(deps: AppDeps): WsHub {
   }
 
   async function handlePrompt(state: ConnectionState, sessionId: string, text: string): Promise<void> {
+    // TUI 独有命令在 RPC 下没有实现，必须拦在 manager.prompt 之前，绝不发给模型。
+    if (isTuiOnly(firstToken(text))) {
+      send(state, {
+        type: "error",
+        sessionId,
+        code: "unsupported-command",
+        message: "Web 端暂不支持",
+      });
+      return;
+    }
     try {
       await manager.prompt(sessionId, text);
     } catch (error) {
       if (active !== state) return;
       send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
     }
+  }
+
+  async function executeAppCommand(
+    state: ConnectionState,
+    sessionId: string,
+    action: AppCommandAction,
+    args: string | undefined,
+  ): Promise<unknown> {
+    switch (action) {
+      case "new": {
+        const projectPath = manager.getProjectPath(sessionId);
+        if (projectPath === null) throw new Error("会话不存在");
+        const session = await manager.create({ projectPath, title: args?.trim() || undefined });
+        return { session };
+      }
+      case "resume":
+        return { sessions: manager.listSummaries() };
+      case "name": {
+        const title = args?.trim() ?? "";
+        if (title === "") throw new Error("请输入会话标题");
+        const session = await manager.rename(sessionId, title);
+        return { session };
+      }
+      case "compact":
+        compacting.add(sessionId);
+        try {
+          await manager.compact(sessionId);
+        } finally {
+          compacting.delete(sessionId);
+        }
+        return undefined;
+      case "session":
+        return manager.getSessionStats(sessionId);
+      case "reload": {
+        if (compacting.has(sessionId)) throw new Error("压缩中无法重载");
+        await manager.reload(sessionId);
+        if (active === state) sendCommandsUpdate(state, sessionId);
+        return undefined;
+      }
+      case "export":
+        return { url: `/api/sessions/${encodeURIComponent(sessionId)}/export?format=html` };
+      case "copy": {
+        const entries = manager.getSnapshot(sessionId)?.entries ?? [];
+        for (let index = entries.length - 1; index >= 0; index -= 1) {
+          const entry = entries[index];
+          if (entry !== undefined && entry.type === "assistant") return { text: entry.text };
+        }
+        return { text: "" };
+      }
+      case "help":
+        return { commands: APP_COMMANDS };
+      case "model":
+      case "thinking":
+        // 选择器由前端打开，服务端只回一个动作标记。
+        return { action: "picker" };
+      default:
+        throw new Error("Web 端暂不支持");
+    }
+  }
+
+  async function handleRunCommand(
+    state: ConnectionState,
+    sessionId: string,
+    requestId: string,
+    name: string,
+    args: string | undefined,
+  ): Promise<void> {
+    if (active !== state) return;
+    const action = APP_COMMANDS.find((command) => command.name === name)?.action;
+    if (action === undefined || isTuiOnly(name)) {
+      send(state, {
+        type: "commandResult",
+        sessionId,
+        requestId,
+        ok: false,
+        error: "Web 端暂不支持",
+      });
+      return;
+    }
+    try {
+      const data = await executeAppCommand(state, sessionId, action, args);
+      if (active !== state) return;
+      send(state, { type: "commandResult", sessionId, requestId, ok: true, data });
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "commandResult", sessionId, requestId, ok: false, error: errorMessage(error) });
+    }
+  }
+
+  async function handleRefreshCommands(state: ConnectionState, sessionId: string): Promise<void> {
+    try {
+      await manager.refreshCommands(sessionId);
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
+      return;
+    }
+    if (active !== state) return;
+    sendCommandsUpdate(state, sessionId);
   }
 
   async function handleAbort(state: ConnectionState, sessionId: string): Promise<void> {
@@ -114,7 +241,7 @@ export function createWsHub(deps: AppDeps): WsHub {
     }
     if (active !== state) return;
     // 重连不改变订阅关系，只回一份最新快照；命令表与其他快照一样是合并后的应用+pi 表。
-    send(state, { type: "snapshot", ...snapshot, commands: mergeCommands(snapshot.commands) });
+    send(state, { type: "snapshot", ...snapshot, commands: mergedCommands(sessionId, snapshot) });
   }
 
   async function handleCloseSession(state: ConnectionState, sessionId: string): Promise<void> {
@@ -161,7 +288,7 @@ export function createWsHub(deps: AppDeps): WsHub {
     // 订阅登记后立刻在同一个同步续体里取最新快照并发送：
     // 期间不会有其他事件插入，快照与后续 event 帧之间不会丢帧。
     const snapshot = manager.getSnapshot(sessionId) ?? opened;
-    const commands = mergeCommands(snapshot.commands);
+    const commands = mergedCommands(sessionId, snapshot);
     state.lastExtensionsKey = JSON.stringify(snapshot.pendingExtensions);
     state.lastCommandsKey = JSON.stringify(commands);
     send(state, { type: "snapshot", ...snapshot, commands });
@@ -243,6 +370,27 @@ export function createWsHub(deps: AppDeps): WsHub {
           void handleAbort(state, message.sessionId);
           return;
         }
+        case "runCommand": {
+          if (
+            typeof message.sessionId !== "string"
+            || typeof message.requestId !== "string"
+            || typeof message.name !== "string"
+          ) {
+            sendInvalid(state);
+            return;
+          }
+          const args = typeof message.args === "string" ? message.args : undefined;
+          void handleRunCommand(state, message.sessionId, message.requestId, message.name, args);
+          return;
+        }
+        case "refreshCommands": {
+          if (typeof message.sessionId !== "string") {
+            sendInvalid(state);
+            return;
+          }
+          void handleRefreshCommands(state, message.sessionId);
+          return;
+        }
         case "reconnectSession": {
           if (typeof message.sessionId !== "string") {
             sendInvalid(state);
@@ -286,6 +434,12 @@ export function createWsHub(deps: AppDeps): WsHub {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 按空白取第一个 token，用于识别手输的斜杠命令。 */
+function firstToken(text: string): string {
+  const match = /^\S+/.exec(text.trimStart());
+  return match?.[0] ?? "";
 }
 
 function rawToString(raw: RawData): string {

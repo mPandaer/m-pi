@@ -1,7 +1,11 @@
+import { closeSync, openSync, readSync } from "node:fs";
 import type { CommandInfo } from "../../shared/session.js";
 import type { RpcClient } from "../rpc/client.js";
 
 type UnknownRecord = Record<string, unknown>;
+
+// prompt 模板只在开头一小段里放 frontmatter，读前 8KB 足够且避免整文件读入。
+const FRONTMATTER_BYTES = 8 * 1024;
 
 function record(value: unknown): UnknownRecord | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -38,6 +42,54 @@ function toCommand(value: unknown): CommandInfo | null {
   return command;
 }
 
+/** 读取文件开头一段；文件不存在或不可读时返回 null。 */
+function readFileHead(path: string, bytes: number): string | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(bytes);
+    const read = readSync(fd, buffer, 0, bytes, 0);
+    return buffer.subarray(0, read).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // 关闭失败不影响已读内容。
+      }
+    }
+  }
+}
+
+/** 从开头 `---` 块里取 `argument-hint`，只做单行取值，不引入 YAML 解析。 */
+function parseArgumentHint(text: string): string | undefined {
+  const match = /^﻿?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  if (match === null) return undefined;
+  const block = match[1];
+  if (block === undefined) return undefined;
+  for (const line of block.split(/\r?\n/)) {
+    const hint = /^argument-hint\s*:\s*(.*)$/.exec(line);
+    if (hint === null) continue;
+    let value = (hint[1] ?? "").trim();
+    if (
+      value.length >= 2
+      && ((value.startsWith('"') && value.endsWith('"'))
+        || (value.startsWith("'") && value.endsWith("'")))
+    ) {
+      value = value.slice(1, -1).trim();
+    }
+    return value === "" ? undefined : value;
+  }
+  return undefined;
+}
+
+function promptTemplatePath(value: unknown): string | null {
+  const info = record(record(value)?.sourceInfo);
+  return info !== null && typeof info.path === "string" ? info.path : null;
+}
+
 export interface CommandTable {
   commands: CommandInfo[];
   hasReloadHelper: boolean;
@@ -52,9 +104,21 @@ export async function fetchCommandTable(client: RpcClient): Promise<CommandTable
     const result = record(await client.send<unknown>("get_commands"));
     const list = result !== null && Array.isArray(result.commands) ? result.commands : [];
     const hasReloadHelper = list.some((item) => record(item)?.name === "m-pi:reload");
-    const commands = list
-      .map(toCommand)
-      .filter((command): command is CommandInfo => command !== null && command.name !== "m-pi:reload");
+    const commands: CommandInfo[] = [];
+    for (const item of list) {
+      const command = toCommand(item);
+      if (command === null || command.name === "m-pi:reload") continue;
+      // prompt 模板的参数提示只存在于模板文件的 frontmatter，pi 不通过 RPC 返回。
+      if (command.source === "prompt" && command.argumentHint === undefined) {
+        const path = promptTemplatePath(item);
+        if (path !== null) {
+          const head = readFileHead(path, FRONTMATTER_BYTES);
+          const hint = head === null ? undefined : parseArgumentHint(head);
+          if (hint !== undefined) command.argumentHint = hint;
+        }
+      }
+      commands.push(command);
+    }
     return { commands, hasReloadHelper };
   } catch {
     return { commands: [], hasReloadHelper: false };

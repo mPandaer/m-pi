@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it } from "vitest";
 import { RpcClient } from "../src/server/rpc/client.js";
@@ -148,4 +151,26 @@ it("fetchCommandTable 报告 reload helper 是否可用但命令表仍隐藏它"
   const plain = await fetchCommandTable(withoutHelper.client);
   expect(plain.hasReloadHelper).toBe(false);
   expect(plain.commands.map((command) => command.name)).toEqual(["deploy"]);
+});
+
+it("prompt 模板的 argument-hint 从 frontmatter 读取且不泄露路径", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-prompt-"));
+  const path = join(dir, "deploy.md");
+  writeFileSync(path, "---\ndescription: 发布\nargument-hint: <环境>\n---\n发布说明\n");
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const client = new RpcClient({ stdin, stdout });
+  stdin.on("data", (chunk) => {
+    const request = JSON.parse(String(chunk)) as Request;
+    stdout.write(encodeJsonl({ id: request.id, result: { commands: [
+      { name: "/deploy", source: "prompt", sourceInfo: { path } },
+    ] } }));
+  });
+
+  const commands = await fetchCommands(client);
+  expect(commands[0]).toMatchObject({ name: "/deploy", source: "prompt", argumentHint: "<环境>" });
+  expect(JSON.stringify(commands)).not.toContain(dir);
+
+  await client.close();
+  rmSync(dir, { recursive: true, force: true });
 });
