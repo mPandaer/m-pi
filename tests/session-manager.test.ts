@@ -752,15 +752,20 @@ it("协议解析失败进入会话错误并写入原始行到会话日志", asyn
 });
 
 it("refreshCommands 复用统一命令清洗：过滤未知来源并转义描述", async () => {
+  // create 会在 readState 后自动刷新一次命令表；显式 refreshCommands 再消费一次。
+  const commandTable = { commands: [
+    { name: "/compact", source: "builtin", description: "内置命令" },
+    { name: "no-source", description: "缺少来源" },
+    { name: "ship", source: "skill", description: " 第一行\r\n<b>危险</b> ", sourceInfo: {
+      path: "/home/me/.pi/skills/ship/SKILL.md", tag: "skill",
+    }, argumentHint: "[环境]" },
+  ] };
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
-    steps: [{ match: "get_commands", response: { commands: [
-      { name: "/compact", source: "builtin", description: "内置命令" },
-      { name: "no-source", description: "缺少来源" },
-      { name: "ship", source: "skill", description: " 第一行\r\n<b>危险</b> ", sourceInfo: {
-        path: "/home/me/.pi/skills/ship/SKILL.md", tag: "skill",
-      }, argumentHint: "[环境]" },
-    ] } }],
+    steps: [
+      { match: "get_commands", response: commandTable },
+      { match: "get_commands", response: commandTable },
+    ],
   } });
   try {
     const session = await ctx.manager.create({ projectPath: ctx.projectPath });

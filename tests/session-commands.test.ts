@@ -4,6 +4,7 @@ import { RpcClient } from "../src/server/rpc/client.js";
 import { encodeJsonl } from "../src/server/rpc/jsonl.js";
 import {
   compact,
+  fetchCommandTable,
   fetchCommands,
   fetchModels,
   fetchThinkingLevels,
@@ -128,4 +129,23 @@ it("设置模型、思考级别、压缩与统计只传递参数和映射结果"
     { id: 3, method: "compact" },
     { id: 4, method: "get_session_stats" },
   ]);
+});
+
+it("fetchCommandTable 报告 reload helper 是否可用但命令表仍隐藏它", async () => {
+  const withHelper = respondingClient(() => ({
+    commands: [
+      { name: "m-pi:reload", source: "extension" },
+      { name: "deploy", source: "prompt" },
+    ],
+  }));
+  const table = await fetchCommandTable(withHelper.client);
+  expect(table.hasReloadHelper).toBe(true);
+  expect(table.commands.map((command) => command.name)).toEqual(["deploy"]);
+
+  const withoutHelper = respondingClient(() => ({
+    commands: [{ name: "deploy", source: "prompt" }],
+  }));
+  const plain = await fetchCommandTable(withoutHelper.client);
+  expect(plain.hasReloadHelper).toBe(false);
+  expect(plain.commands.map((command) => command.name)).toEqual(["deploy"]);
 });

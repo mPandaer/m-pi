@@ -38,16 +38,31 @@ function toCommand(value: unknown): CommandInfo | null {
   return command;
 }
 
-export async function fetchCommands(client: RpcClient): Promise<CommandInfo[]> {
+export interface CommandTable {
+  commands: CommandInfo[];
+  hasReloadHelper: boolean;
+}
+
+/**
+ * 读取 pi 命令表，同时报告 helper 扩展提供的 `m-pi:reload` 是否存在。
+ * 内部命令 `m-pi:reload` 永远不进入对外的命令表。
+ */
+export async function fetchCommandTable(client: RpcClient): Promise<CommandTable> {
   try {
     const result = record(await client.send<unknown>("get_commands"));
     const list = result !== null && Array.isArray(result.commands) ? result.commands : [];
-    return list
+    const hasReloadHelper = list.some((item) => record(item)?.name === "m-pi:reload");
+    const commands = list
       .map(toCommand)
       .filter((command): command is CommandInfo => command !== null && command.name !== "m-pi:reload");
+    return { commands, hasReloadHelper };
   } catch {
-    return [];
+    return { commands: [], hasReloadHelper: false };
   }
+}
+
+export async function fetchCommands(client: RpcClient): Promise<CommandInfo[]> {
+  return (await fetchCommandTable(client)).commands;
 }
 
 export async function fetchModels(

@@ -23,8 +23,18 @@ import {
   type PiProcess,
 } from "../rpc/process.js";
 import { entriesToChat, readHistory, readState } from "./history.js";
-import { fetchCommands } from "./commands.js";
+import {
+  compact as compactSession,
+  fetchCommandTable,
+  getSessionStats as requestSessionStats,
+  setModel as requestSetModel,
+  setThinkingLevel as requestSetThinkingLevel,
+} from "./commands.js";
 import { createViewState, flushDraft, reducePiLine, type SessionViewState } from "./events.js";
+
+export type ManagerEvent =
+  | { type: "view"; sessionId: string; snapshot: SessionSnapshot }
+  | { type: "sessions-changed" };
 
 export interface ManagerOptions {
   config: Config;
@@ -49,6 +59,14 @@ export interface SessionManager {
   listSummaries(): SessionSummary[];
   markInterruptedOnStartup(): void;
   shutdown(): Promise<void>;
+  subscribe(listener: (event: ManagerEvent) => void): () => void;
+  getProjectPath(sessionId: string): string | null;
+  canReload(sessionId: string): boolean;
+  compact(sessionId: string): Promise<void>;
+  reload(sessionId: string): Promise<CommandInfo[]>;
+  getSessionStats(sessionId: string): Promise<Record<string, unknown>>;
+  setModel(sessionId: string, provider: string, modelId: string): Promise<void>;
+  setThinkingLevel(sessionId: string, level: string): Promise<void>;
 }
 
 interface RpcSession {
@@ -68,6 +86,7 @@ interface RpcSession {
   awaitingPromptResponse: boolean;
   promptRequestId?: number;
   promptResponse?: PiLine;
+  hasReloadHelper: boolean;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -109,6 +128,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const { config, db, now } = options;
   const launcher: PiLauncher = options.launcher ?? { path: config.piPath, args: [] };
   const sessions = new Map<string, RpcSession>();
+  const listeners = new Set<(event: ManagerEvent) => void>();
   let versionCheck: Promise<string> | undefined;
 
   const promptTail = new Map<string, Promise<void>>();
@@ -125,9 +145,24 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   };
 
   const timestamp = (): string => new Date(now()).toISOString();
+  const emit = (event: ManagerEvent): void => {
+    // 逐个隔离订阅者：一个抛错不能中断其余订阅者或 manager 自身。
+    for (const listener of [...listeners]) {
+      try {
+        listener(event);
+      } catch (error) {
+        console.error("SessionManager 订阅者异常", error);
+      }
+    }
+  };
+  const emitSessionsChanged = (): void => {
+    emit({ type: "sessions-changed" });
+  };
+  const canReload = (sessionId: string): boolean => sessions.get(sessionId)?.hasReloadHelper ?? false;
   const notify = (session: RpcSession): void => {
     session.seq += 1;
     options.onChange?.(session.id);
+    emit({ type: "view", sessionId: session.id, snapshot: snapshot(session) });
   };
 
   const stopFlusher = (session: RpcSession): void => {
@@ -151,7 +186,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     const session: RpcSession = {
       id: row.id, projectPath: row.projectPath, sessionFile: row.sessionFile,
       title: row.title, createdAt: row.createdAt, seq: 0, view: createViewState(), closing: false,
-      draftDirty: false, awaitingPromptResponse: false,
+      draftDirty: false, awaitingPromptResponse: false, hasReloadHelper: false,
     };
     session.view.error = row.lastError;
     return session;
@@ -406,12 +441,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     const proc = session.proc;
     if (proc === undefined || proc.exited) return session.view.commands;
     try {
-      const commands = await fetchCommands(proc.client);
-      session.view.commands = commands;
+      const table = await fetchCommandTable(proc.client);
+      session.view.commands = table.commands;
+      session.hasReloadHelper = table.hasReloadHelper;
       notify(session);
-      return commands;
+      return table.commands;
     } catch {
       session.view.commands = [];
+      session.hasReloadHelper = false;
       notify(session);
       return [];
     }
@@ -467,7 +504,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         id, projectPath: input.projectPath, sessionFile: null,
         title: input.title ?? DEFAULT_SESSION_TITLE, createdAt: timestamp(),
         seq: 0, view: createViewState(), closing: false,
-        draftDirty: false, awaitingPromptResponse: false,
+        draftDirty: false, awaitingPromptResponse: false, hasReloadHelper: false,
       };
       sessions.set(id, session);
       try {
@@ -478,11 +515,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           project.trustProject ? "--approve" : "--no-approve",
         ]);
         session.sessionFile = (await readState(proc.client)).sessionFile;
+        // 新会话立即拿到命令表与 reload helper 能力标记。
+        await refreshCommands(id);
       } catch (error) {
         if (session.proc !== undefined) await closePi(session.proc);
         sessions.delete(id);
         throw error;
       }
+      emitSessionsChanged();
       return {
         id, sessionFile: session.sessionFile, projectPath: input.projectPath,
         title: session.title, createdAt: session.createdAt, lastActivityAt: session.createdAt,
@@ -551,6 +591,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
             title, createdAt: session.createdAt, lastActivityAt: at,
             running: session.view.sawAgentStart && !session.view.sawAgentSettled,
           });
+          emitSessionsChanged();
           try {
             await proc.client.send("set_session_name", { name: title });
             updateSession(db, sessionId, { titleSyncPending: false });
@@ -612,6 +653,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.title = title;
         notify(session);
       }
+      emitSessionsChanged();
       return updated;
     },
 
@@ -628,6 +670,67 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
     async refreshCommands(sessionId) {
       return refreshCommands(sessionId);
+    },
+
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    getProjectPath(sessionId) {
+      const session = sessions.get(sessionId);
+      if (session !== undefined) return session.projectPath;
+      return getSession(db, sessionId)?.projectPath ?? null;
+    },
+
+    canReload(sessionId) {
+      return canReload(sessionId);
+    },
+
+    async compact(sessionId) {
+      const session = await ensureRunning(sessionId);
+      const proc = session.proc;
+      if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
+      await compactSession(proc.client);
+    },
+
+    async reload(sessionId) {
+      if (!canReload(sessionId)) {
+        throw new Error("helper 未加载，请关闭并重新打开会话");
+      }
+      const session = await ensureRunning(sessionId);
+      if (snapshot(session).state.status === "running") {
+        throw new Error("会话运行中，无法重载");
+      }
+      const proc = session.proc;
+      if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
+      await proc.client.send("prompt", { message: "/m-pi:reload" });
+      return refreshCommands(sessionId);
+    },
+
+    async getSessionStats(sessionId) {
+      const session = await ensureRunning(sessionId);
+      const proc = session.proc;
+      if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
+      return requestSessionStats(proc.client);
+    },
+
+    async setModel(sessionId, provider, modelId) {
+      const session = await ensureRunning(sessionId);
+      const proc = session.proc;
+      if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
+      await requestSetModel(proc.client, provider, modelId);
+      notify(session);
+    },
+
+    async setThinkingLevel(sessionId, level) {
+      const session = await ensureRunning(sessionId);
+      const proc = session.proc;
+      if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
+      await requestSetThinkingLevel(proc.client, level);
+      notify(session);
     },
 
     async exportHtml(sessionId) {
@@ -653,7 +756,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       if (session !== undefined) {
         await closeProcess(session, false);
         // 元数据已从列表移除后不再保留订阅视图：后续 subscribe 应拿到不存在。
-        if (options?.remove === true) sessions.delete(sessionId);
+        if (options?.remove === true) {
+          sessions.delete(sessionId);
+          emitSessionsChanged();
+        }
       }
     },
 
@@ -663,6 +769,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       for (const session of targets) {
         if (sessions.get(session.id) === session) sessions.delete(session.id);
       }
+      if (targets.length > 0) emitSessionsChanged();
     },
 
     listSummaries() {
