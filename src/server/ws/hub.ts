@@ -17,6 +17,7 @@ export interface WsHub {
 interface ConnectionState {
   socket: WebSocket;
   subscribedId: string | null;
+  // 连接建立即订阅 manager，随连接生命周期存续；退订会话只清 subscribedId。
   unsubscribeManager: (() => void) | null;
   lastExtensionsKey: string;
   lastCommandsKey: string;
@@ -57,11 +58,15 @@ export function createWsHub(deps: AppDeps): WsHub {
 
   function cleanup(state: ConnectionState): void {
     state.subscribeGeneration += 1;
-    state.unsubscribeManager?.();
-    state.unsubscribeManager = null;
     state.subscribedId = null;
     state.lastExtensionsKey = "";
     state.lastCommandsKey = "";
+  }
+
+  function dispose(state: ConnectionState): void {
+    cleanup(state);
+    state.unsubscribeManager?.();
+    state.unsubscribeManager = null;
   }
 
   function handleManagerEvent(state: ConnectionState, event: ManagerEvent): void {
@@ -73,11 +78,13 @@ export function createWsHub(deps: AppDeps): WsHub {
     if (state.subscribedId === null || event.sessionId !== state.subscribedId) return;
 
     const { snapshot } = event;
+    // 事件帧携带的也是合并后的应用+pi 命令表，前端可直接替换本地快照。
+    const commands = mergedCommands(event.sessionId, snapshot);
     send(state, {
       type: "event",
       sessionId: event.sessionId,
       seq: snapshot.seq,
-      event: { type: "view", snapshot },
+      event: { type: "view", snapshot: { ...snapshot, commands } },
     });
     send(state, { type: "sessionUpdate", sessionId: event.sessionId, ...snapshot.state });
 
@@ -91,7 +98,6 @@ export function createWsHub(deps: AppDeps): WsHub {
       });
     }
 
-    const commands = mergedCommands(event.sessionId, snapshot);
     const commandsKey = JSON.stringify(commands);
     if (commandsKey !== state.lastCommandsKey) {
       state.lastCommandsKey = commandsKey;
@@ -334,9 +340,9 @@ export function createWsHub(deps: AppDeps): WsHub {
     if (active !== state || generation !== state.subscribeGeneration) return;
 
     state.subscribedId = sessionId;
-    state.unsubscribeManager = manager.subscribe((event) => handleManagerEvent(state, event));
     // 订阅登记后立刻在同一个同步续体里取最新快照并发送：
     // 期间不会有其他事件插入，快照与后续 event 帧之间不会丢帧。
+    // manager 监听在连接建立时已注册，这里只需切换 subscribedId。
     const snapshot = manager.getSnapshot(sessionId) ?? opened;
     const commands = mergedCommands(sessionId, snapshot);
     state.lastExtensionsKey = JSON.stringify(snapshot.pendingExtensions);
@@ -357,7 +363,7 @@ export function createWsHub(deps: AppDeps): WsHub {
     if (active !== null && active.socket !== socket) {
       const previous = active;
       send(previous, { type: "error", code: "taken-over", message: "已在另一处打开" });
-      cleanup(previous);
+      dispose(previous);
       try {
         previous.socket.close(4001, "taken-over");
       } catch {
@@ -366,9 +372,11 @@ export function createWsHub(deps: AppDeps): WsHub {
     }
 
     active = state;
+    // 连接级订阅：即使未订阅任何会话，也要收到 sessionsChanged 以刷新列表。
+    state.unsubscribeManager = manager.subscribe((event) => handleManagerEvent(state, event));
     socket.on("error", () => {
       if (active !== state) return;
-      cleanup(state);
+      dispose(state);
       active = null;
     });
     socket.on("message", (raw) => {
@@ -496,7 +504,7 @@ export function createWsHub(deps: AppDeps): WsHub {
     });
     socket.on("close", () => {
       if (active !== state) return;
-      cleanup(state);
+      dispose(state);
       active = null;
     });
     send(state, { type: "sessionsChanged" });
@@ -508,7 +516,7 @@ export function createWsHub(deps: AppDeps): WsHub {
       const current = active;
       active = null;
       if (current !== null) {
-        cleanup(current);
+        dispose(current);
         current.socket.close(1000, "server-shutdown");
       }
     },

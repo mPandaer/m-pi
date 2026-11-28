@@ -266,6 +266,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     reducePiLine(view, decoded);
     let immediate = false;
     let flushed = false;
+    let sessionsChanged = false;
 
     if (decoded.kind === "event") {
       if (decoded.name === "agent_start") {
@@ -279,6 +280,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           updateSession(db, session.id, { running: false, lastCompletedAt: timestamp(), lastError: null });
         }
         immediate = true;
+        // 完成发生在后台会话时也要通知列表刷新（未读/运行态）。
+        sessionsChanged = true;
       } else if (decoded.name === "session_info_changed" && typeof decoded.data.name === "string") {
         session.title = decoded.data.name;
         updateSession(db, session.id, { title: session.title });
@@ -298,6 +301,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (immediate || viewFingerprint(view) !== before) {
       session.draftDirty = !flushed && view.draft.length > 0 && (session.draftDirty || draftChanged);
       notify(session);
+      // 先推 view 再推列表变更，保证订阅中的前端先拿到新状态。
+      if (sessionsChanged) emitSessionsChanged();
       return;
     }
     if (draftChanged) session.draftDirty = true;
@@ -326,6 +331,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         });
       }
       notify(session);
+      // 后台会话异常退出同样要驱动列表状态刷新。
+      emitSessionsChanged();
     }
   };
 
