@@ -140,7 +140,9 @@
 {"id":1,"type":"export_html","outputPath":"/tmp/x.html"}
 ```
 
-响应为 `data.path`（`{"path":"..."}`）。修正后应用发送 `{type:"export_html", outputPath}` 并由客户端解包 `data.path`；`manager.exportHtml` 仍保留 `{path}`、`{content}` 与直接 HTML 字符串三种返回兼容。
+响应为 `data.path`（`{"path":"..."}`）。修正后应用发送 `{type:"export_html", outputPath}` 并由客户端解包 `data.path`；`manager.exportHtml` 仍保留 `{path}`、`{content}` 与直接 HTML 字符串三种返回兼容。`manager.exportHtmlWithSource` 同时返回 `source: "pi" | "local"`，探测以此区分真实 pi 导出与服务端本地渲染兜底：`source: "local"` 时记入 `missing: ["export.source"]`，避免把兜底文件误判为 pi 导出成功。
+
+真实 pi 对没有任何消息的会话会拒绝导出：`export_html` 返回 `Nothing to export yet - start a conversation first`。因此探测在导出前发送一条极短探测消息，等待 pi 创建会话文件后立即中止，再重新打开会话执行导出；这条消息不用于校验模型输出。导出完成后探测会删除返回的临时 HTML 文件。
 
 ### 事件
 
@@ -184,7 +186,7 @@
 - `getModelState.current = { provider: "cliproxyapi", modelId: "deepseek-flash", label: "deepseek-flash" }`；`thinkingLevels = ["low","medium","high","xhigh","max"]`，`currentThinkingLevel = "medium"`；
 - `refreshCommands` 返回 6 个 extension 命令（`pause`、`continue`、`fast`、`cliproxyapi-refresh`、`llama`、`mcp`），`argumentHint` 均为 `null`（无 prompt 模板可读）；
 - 快照 `state.error = null`，`status = "completed-read"`；新会话 `entries = 0` 属预期（`entriesToChat` 过滤 `model_change` 等元数据），`get_entries` 的 `{entries, leafId}` 形状已在原始探测中确认；
-- `exportHtml` 返回 `/tmp/m-pi-export-...html`，文件存在；
+- `exportHtml` 返回 `/tmp/m-pi-export-...html`，文件存在，`source: "pi"`（不是本地兜底）；探测结束后该临时文件已删除；
 - `--prompt` 模式的真实流式调用：`deltaSeen: true`、`assistantText: "pong"`、`completed: true`（2026-11-28 实测）。若模型不可用，报告会带 `streaming.error` 且 `missing` 含 `streaming.*`，不会声称通过。
 
 ## 后续选项（历史记录，已执行）

@@ -61,6 +61,7 @@ export interface SessionManager {
   respondToExtension(sessionId: string, requestId: string, response: unknown): Promise<void>;
   refreshCommands(sessionId: string): Promise<CommandInfo[]>;
   exportHtml(sessionId: string): Promise<string>;
+  exportHtmlWithSource(sessionId: string): Promise<{ path: string; source: "pi" | "local" }>;
   closeSession(sessionId: string, options?: { remove?: boolean }): Promise<void>;
   closeProjectSessions(projectPath: string): Promise<void>;
   listSummaries(): SessionSummary[];
@@ -549,6 +550,40 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
   };
 
+  const exportWithSource = async (
+    sessionId: string,
+  ): Promise<{ path: string; source: "pi" | "local" }> => {
+    const session = await ensureRunning(sessionId);
+    const proc = session.proc;
+    const tempPath = join(tmpdir(), `m-pi-export-${sessionId}-${randomUUID()}.html`);
+    if (proc !== undefined && !proc.exited) {
+      try {
+        // 真实 pi 用 outputPath 指定导出路径，响应为 { path }。
+        const raw = await proc.client.send<unknown>("export_html", { outputPath: tempPath });
+        const result = record(raw);
+        if (result !== null) {
+          if (typeof result.path === "string" && existsSync(result.path)) {
+            return { path: result.path, source: "pi" };
+          }
+          // 若 pi 改为内联返回，直接落盘到临时文件。
+          if (typeof result.content === "string") {
+            writeFileSync(tempPath, result.content, { mode: 0o600 });
+            return { path: tempPath, source: "pi" };
+          }
+        }
+        // 兼容直接返回 HTML 字符串的响应。
+        if (typeof raw === "string") {
+          writeFileSync(tempPath, raw, { mode: 0o600 });
+          return { path: tempPath, source: "pi" };
+        }
+      } catch {
+        // pi 不支持导出时退回服务端本地渲染。
+      }
+    }
+    writeFileSync(tempPath, renderHtml(session), { mode: 0o600 });
+    return { path: tempPath, source: "local" };
+  };
+
   const closeProcess = (session: RpcSession, abortFirst: boolean): Promise<void> => {
     if (session.closingProcess !== undefined) return session.closingProcess;
     // 同步置位：并发的 open 必须等待这次关闭完成，不能看到「无进程」。
@@ -862,33 +897,11 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     },
 
     async exportHtml(sessionId) {
-      const session = await ensureRunning(sessionId);
-      const proc = session.proc;
-      const tempPath = join(tmpdir(), `m-pi-export-${sessionId}-${randomUUID()}.html`);
-      if (proc !== undefined && !proc.exited) {
-        try {
-          // 真实 pi 用 outputPath 指定导出路径，响应为 { path }。
-          const raw = await proc.client.send<unknown>("export_html", { outputPath: tempPath });
-          const result = record(raw);
-          if (result !== null) {
-            if (typeof result.path === "string" && existsSync(result.path)) return result.path;
-            // 若 pi 改为内联返回，直接落盘到临时文件。
-            if (typeof result.content === "string") {
-              writeFileSync(tempPath, result.content, { mode: 0o600 });
-              return tempPath;
-            }
-          }
-          // 兼容直接返回 HTML 字符串的响应。
-          if (typeof raw === "string") {
-            writeFileSync(tempPath, raw, { mode: 0o600 });
-            return tempPath;
-          }
-        } catch {
-          // pi 不支持导出时退回服务端本地渲染。
-        }
-      }
-      writeFileSync(tempPath, renderHtml(session), { mode: 0o600 });
-      return tempPath;
+      return (await exportWithSource(sessionId)).path;
+    },
+
+    async exportHtmlWithSource(sessionId) {
+      return exportWithSource(sessionId);
     },
 
     async closeSession(sessionId, options) {

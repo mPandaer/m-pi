@@ -86,3 +86,34 @@ it("exportHtml 兼容直接返回 HTML 字符串", async () => {
     await ctx.close();
   }
 });
+
+it("exportHtmlWithSource 在 pi 返回内容时标记 pi 来源", async () => {
+  const html = "<!doctype html><title>pi</title><p>pi 导出</p>";
+  const ctx = makeTestContext({ scenario: exportScenario({ content: html }) });
+  try {
+    const { projectPath } = await seed(ctx);
+    const session = await ctx.manager.create({ projectPath });
+
+    const result = await ctx.manager.exportHtmlWithSource(session.id);
+
+    expect(result.source).toBe("pi");
+    expect(readFileSync(result.path, "utf8")).toBe(html);
+  } finally {
+    await ctx.close();
+  }
+});
+
+it("exportHtmlWithSource 在 pi 无导出结果时标记 local 兜底", async () => {
+  const ctx = makeTestContext({ scenario: exportScenario({}) });
+  try {
+    const { projectPath } = await seed(ctx);
+    const session = await ctx.manager.create({ projectPath });
+
+    const result = await ctx.manager.exportHtmlWithSource(session.id);
+
+    expect(result.source).toBe("local");
+    expect(readFileSync(result.path, "utf8")).toContain('<html lang="zh-CN">');
+  } finally {
+    await ctx.close();
+  }
+});

@@ -35,7 +35,7 @@ interface ProbeReport {
   modelState: ModelState | null;
   commands: CommandShape[] | null;
   snapshot: { state: SessionState; entries: number } | null;
-  export: { path: string | null; exists: boolean } | null;
+  export: { path: string | null; exists: boolean; source: "pi" | "local" | null } | null;
   streaming: {
     prompted: boolean;
     deltaSeen: boolean;
@@ -53,6 +53,17 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** 等待 pi 把首条消息写盘；sessionFile 在会话还没有消息时不会创建。 */
+async function waitForFile(path: string | null, timeoutMs: number): Promise<boolean> {
+  if (path === null) return false;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(path)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return existsSync(path);
+}
+
 function resolvePiPath(argv: string[]): string {
   const flagIndex = argv.indexOf("--pi");
   const fromFlag = flagIndex >= 0 ? argv[flagIndex + 1] : undefined;
@@ -66,7 +77,9 @@ function resolvePiPath(argv: string[]): string {
 
 /**
  * `--prompt [text]` 触发一次真实模型调用，用于验证事件流式渲染。
- * 未提供时跳过（契约探测默认不发 prompt，避免不必要的模型调用）。
+ * 未提供时仍会发送一条极短的探测消息，仅用于让 pi 创建会话文件以便验证
+ * `export_html`（pi 拒绝导出没有任何消息的会话）；该消息随后立即中止，
+ * 不校验模型输出。
  */
 function promptArgument(argv: string[]): string | null {
   const index = argv.indexOf("--prompt");
@@ -138,6 +151,7 @@ async function main(): Promise<number> {
 
   let db: ReturnType<typeof openDatabase> | undefined;
   let manager: ReturnType<typeof createSessionManager> | undefined;
+  let exportedPath: string | null = null;
   try {
     db = openDatabase(dbPath);
     insertProject(db, {
@@ -177,13 +191,6 @@ async function main(): Promise<number> {
       if (!report.historyEvidence) {
         report.notes.push("新会话没有聊天条目（entries=0）；历史可用性需在打开已有会话时另行核对");
       }
-    }
-
-    try {
-      const path = await localManager.exportHtml(session.id);
-      report.export = { path, exists: existsSync(path) };
-    } catch (error) {
-      report.notes.push(`exportHtml 失败：${errorMessage(error)}`);
     }
 
     const promptMessage = promptArgument(process.argv.slice(2));
@@ -235,6 +242,34 @@ async function main(): Promise<number> {
       } catch (error) {
         streaming.error = errorMessage(error);
       }
+    } else {
+      // 导出验证需要会话至少有一条消息（pi 拒绝导出空会话）。发送一条极短探测消息，
+      // 等待 pi 把首条消息写盘后立即中止；不校验模型输出。
+      try {
+        await localManager.prompt(session.id, "m-pi contract probe");
+        await waitForFile(session.sessionFile, 10_000);
+      } catch (error) {
+        report.notes.push(`导出准备消息失败：${errorMessage(error)}`);
+      }
+    }
+
+    // 结束仍在运行的探测 prompt，确保导出读取到已落盘的会话文件。
+    try {
+      await localManager.abort(session.id);
+    } catch {
+      // 已经结束或进程已退出时忽略。
+    }
+
+    try {
+      const result = await localManager.exportHtmlWithSource(session.id);
+      exportedPath = result.path;
+      report.export = {
+        path: result.path,
+        exists: existsSync(result.path),
+        source: result.source,
+      };
+    } catch (error) {
+      report.notes.push(`exportHtml 失败：${errorMessage(error)}`);
     }
   } catch (error) {
     report.error = errorMessage(error);
@@ -245,6 +280,13 @@ async function main(): Promise<number> {
       });
     }
     db?.close();
+    if (exportedPath !== null) {
+      try {
+        rmSync(exportedPath, { force: true });
+      } catch {
+        // 清理失败不影响探测结果。
+      }
+    }
     rmSync(root, { recursive: true, force: true });
   }
 
@@ -260,6 +302,7 @@ async function main(): Promise<number> {
   if (report.commands === null) missing.push("commands");
   if (report.snapshot === null) missing.push("snapshot.state");
   if (report.export === null || !report.export.exists) missing.push("export.path");
+  if (report.export?.source === "local") missing.push("export.source");
   if (report.streaming !== null) {
     if (report.streaming.assistantText === null) missing.push("streaming.assistantText");
     if (!report.streaming.deltaSeen) missing.push("streaming.deltaSeen");
