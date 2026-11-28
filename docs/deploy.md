@@ -1,0 +1,207 @@
+# m-pi 部署指南
+
+本文说明如何在一台 Linux 服务器上以普通账户部署 m-pi，并用 systemd 托管。V1 的访问边界是 VPN，不内置 TLS；不要直接暴露到公网。
+
+## 1. 前置条件
+
+- Linux + systemd 的服务器，单用户使用。
+- Node.js ≥ 22.19（`node --version`）。可用 nvm 安装，但 systemd 不会自动加载 nvm 环境，后文会处理。
+- pi ≥ 1.6，且服务器上已经完成 provider / 模型配置（`pi` 能正常对话）。`pi --version` 应输出 ≥ 1.6。
+- 一个 VPN 网卡地址，例如 `10.8.0.2`（用 `ip -4 addr` 确认自己的地址）。m-pi 绑定该地址，只有 VPN 内可访问。
+- 可用的反向代理（可选，仅在需要 TLS 时使用）。
+- 数据目录：配置在 `~/.config/m-pi/config.json`，数据与日志在 `~/.local/state/m-pi/`。
+
+以下示例以目标服务器为例：
+
+| 项 | 示例值 |
+| --- | --- |
+| 服务账户 | `lwh` |
+| HOME | `/home/lwh` |
+| node | `/home/lwh/.nvm/versions/node/v24.21.0/bin/node` |
+| pi | `/home/lwh/.pi/agent/bin/pi` |
+| VPN 地址 | `10.8.0.2` |
+
+部署时请替换为你的实际值。
+
+## 2. 安装
+
+部署目录固定为 `/opt/m-pi`，由普通账户拥有。
+
+```bash
+# 方式一：git clone（首次）
+sudo mkdir -p /opt/m-pi
+sudo chown "$USER":"$USER" /opt/m-pi
+git clone <仓库地址> /opt/m-pi
+
+# 方式二：在本地构建后 rsync 只同步源码与锁文件
+rsync -av --exclude node_modules --exclude dist ./ <USER>@<服务器>:/opt/m-pi/
+
+cd /opt/m-pi
+npm ci          # 安装依赖；better-sqlite3 优先使用预编译二进制
+npm run build   # 产出 dist/server/index.js 与 dist/client
+npm run set-password
+```
+
+`npm run set-password` 会交互式询问口令，生成 scrypt 哈希并写入 `~/.config/m-pi/config.json`（权限强制为 `600`）。之后编辑该文件配置下面各项。
+
+注意：`npm run build` 会编译服务端并构建前端；如果 `dist/client` 缺失，服务会回落到 `public/` 占位页，启动日志会提示先运行 `npm run build`。
+
+## 3. 配置
+
+配置文件：`~/.config/m-pi/config.json`（systemd 单元里通过 `M_PI_CONFIG` 显式指到同一路径）。示例：
+
+```json
+{
+  "host": "10.8.0.2",
+  "port": 8787,
+  "piPath": "/home/lwh/.pi/agent/bin/pi",
+  "dbPath": "/home/lwh/.local/state/m-pi/m-pi.db",
+  "logDir": "/home/lwh/.local/state/m-pi/logs",
+  "cookieSecret": "由 set-password 生成，保持不变",
+  "secureCookie": false,
+  "password": { "algo": "scrypt", "salt": "...", "hash": "..." }
+}
+```
+
+- `host`：绑定 VPN 网卡地址（如 `10.8.0.2`），不要绑定 `0.0.0.0`。
+- `port`：默认 `8787`。
+- `piPath`：**建议写绝对路径**（如 `/home/lwh/.pi/agent/bin/pi`）。systemd 的 `PATH` 通常不包含 nvm 的 bin 目录，写 `pi` 会找不到。
+- `dbPath`：SQLite 元数据文件，必须绝对路径或以 `~/` 开头。
+- `logDir`：每个 pi 会话的 stderr 日志目录，同样必须是绝对路径或以 `~/` 开头。
+- `secureCookie`：V1 平常为 `false`；只有在前方反向代理终止 TLS 时才设为 `true`。
+- `cookieSecret` / `password` 由 `set-password` 生成，不要手改；如需改口令，重新运行 `npm run set-password`。
+
+**安全提示：** 如果绑定 `0.0.0.0`（不建议），启动日志会明确提示“口令是唯一防线”——此时任何能连到端口的人都只能靠口令阻挡，且流量未加密。v1 以 VPN 为边界，不要直接公网暴露。
+
+## 4. better-sqlite3 是原生模块
+
+`better-sqlite3` 通过 `npm ci` 安装时优先下载对应平台的预编译二进制，一般无需编译工具。
+
+- 若服务器架构没有预编译包（或使用较新的 Node ABI），需要安装编译依赖：
+
+  ```bash
+  sudo apt-get install -y python3 make g++
+  cd /opt/m-pi && npm ci
+  ```
+
+- 升级 Node 后，原生模块需要按新 ABI 重新编译：
+
+  ```bash
+  cd /opt/m-pi && npm rebuild better-sqlite3
+  ```
+
+- 构建/启动时报 `NODE_MODULE_VERSION` 不匹配，按上面两条处理。
+
+## 5. systemd
+
+单元模板在 `deploy/m-pi.service`，使用 `<USER>`、`<HOME>`、`<NODE>`、`<PI_PATH>` 占位。复制前替换为实际值：
+
+```bash
+cd /opt/m-pi
+
+# 先确认实际路径
+command -v node   # 例如 /home/lwh/.nvm/versions/node/v24.21.0/bin/node
+command -v pi     # 例如 /home/lwh/.pi/agent/bin/pi
+
+sudo sed \
+  -e 's|<USER>|lwh|g' \
+  -e 's|<HOME>|/home/lwh|g' \
+  -e 's|<NODE>|/home/lwh/.nvm/versions/node/v24.21.0/bin/node|g' \
+  -e 's|<PI_PATH>|/home/lwh/.pi/agent/bin/pi|g' \
+  deploy/m-pi.service | sudo tee /etc/systemd/system/m-pi.service >/dev/null
+```
+
+### pi 的 node 依赖（nvm 用户必看）
+
+`pi` 的 shebang 是 `#!/usr/bin/env node`，systemd 启动的服务默认 `PATH` 不含 nvm 的 bin 目录，pi 会因找不到 node 而无法启动（服务本身仍能起，但创建会话会失败）。用 drop-in 补 `PATH`：
+
+```bash
+sudo mkdir -p /etc/systemd/system/m-pi.service.d
+NODE_BIN="$(dirname "$(command -v node)")"
+sudo tee /etc/systemd/system/m-pi.service.d/path.conf >/dev/null <<EOF
+[Service]
+Environment=PATH=${NODE_BIN}:/usr/local/bin:/usr/bin:/bin
+EOF
+```
+
+如果你把 node 装在 `/usr/bin/node` 等系统目录，可跳过这一步。
+
+### 启停
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now m-pi
+sudo systemctl status m-pi
+journalctl -u m-pi -f        # 查看服务日志
+journalctl -u m-pi --since today
+```
+
+单元要点：
+
+- `User=<USER>` 以普通账户运行，不需要 root，也不要在 Web 层做工具权限审批。
+- `KillMode=control-group` + `TimeoutStopSec=10`：停止/重启时结束整个进程组，pi RPC 子进程及其 bash/扩展子进程一起退出，不留孤儿。
+- `Restart=on-failure`、`RestartSec=3`：异常退出自动拉起。
+- `After=network.target`：等待网络就绪。
+- `Environment=HOME=<HOME>`：显式设置 HOME，保证 `~/.pi`、配置文件与数据目录定位正确。
+- 修改单元或 drop-in 后都要 `sudo systemctl daemon-reload` 再重启。
+
+## 6. 反向代理与 TLS
+
+V1 不内置 TLS，默认 `secureCookie: false`。只有在**前方有反向代理终止 TLS**（例如 nginx/Caddy 提供 HTTPS，再转发到 `10.8.0.2:8787`）时，才把 `secureCookie` 设为 `true`。这会让登录 Cookie 带 `Secure` 属性，纯 HTTP 下将无法登录。
+
+- 不要在反向代理里做路径改写；`/`、`/api`、`/ws` 都由同一个服务处理，WebSocket 需要透传 `Upgrade`。
+- 不要把端口直接暴露到公网；即使有 TLS，V1 的访问边界仍是 VPN。
+
+## 7. 数据与备份
+
+- 元数据数据库：`~/.local/state/m-pi/m-pi.db`（WAL 模式）。备份用 SQLite 在线备份命令：
+
+  ```bash
+  sqlite3 ~/.local/state/m-pi/m-pi.db ".backup backup.db"
+  ```
+
+  V1 不提供自动定时备份，请自行用 cron/timer 调度。
+
+- 对话正文的唯一事实是 pi 的 JSONL 会话文件，位于 `~/.pi/agent`，由 pi 自己管理；m-pi 不复制消息内容。备份策略请一并覆盖该目录。
+- 服务启动会执行数据库 `PRAGMA integrity_check`；失败会拒绝启动并保留文件，此时用备份恢复而不是删除。
+- `dbPath`、`logDir` 所在目录需由服务账户可写。
+
+## 8. 日志
+
+- 服务自身日志写 stdout，由 systemd 交给 journald 收集：`journalctl -u m-pi`。
+- 每个 pi 会话的 stderr 写到 `logDir/<sessionId>.log`；V1 不自动轮转。可用仓库中的 `deploy/m-pi.logrotate`（weekly、保留 7 份、压缩、`copytruncate`）交给 logrotate：
+
+  ```bash
+  sudo sed 's|<USER>|lwh|g' /opt/m-pi/deploy/m-pi.logrotate | sudo tee /etc/logrotate.d/m-pi
+  sudo logrotate --debug /etc/logrotate.d/m-pi   # 先演练，确认无误
+  ```
+
+  logrotate 由系统定时器自动执行，m-pi 不内置轮转。
+- journald 的保留策略由 `/etc/systemd/journald.conf` 控制，按需设置 `SystemMaxUse`。
+
+## 9. 升级 pi
+
+升级前先在服务器上跑冒烟（不需要模型的部分）：
+
+```bash
+cd /opt/m-pi
+npm run smoke:pi          # 协议/扩展/reload/导出；pi < 1.6 输出 SKIP
+npm run smoke:pi:model    # 需要已配置 provider，验证文本与工具调用、停止
+```
+
+- 失败时按输出定位：属于适配层的问题，先补测试再改代码；属于 pi 侧配置的问题，按提示修复。
+- 升级 pi 后：
+  1. 重跑上述两条冒烟；
+  2. 在终端对照 TUI 的 slash commands 与 keybindings，检查能力版图（goals 第 7 节）是否退步；
+  3. `sudo systemctl restart m-pi`，让服务用新版本重启会话子进程。
+
+## 10. 故障排查
+
+| 现象 | 检查 |
+| --- | --- |
+| 服务起不来 | `journalctl -u m-pi -n 100`；配置文件是否为合法 JSON、权限 600 |
+| 页面是占位页 | `dist/client` 是否缺失，重跑 `npm run build` |
+| 创建会话报找不到 pi | `piPath` 是否为绝对路径；drop-in 的 `PATH` 是否包含 node |
+| 登录后立刻掉线 | 启用 `secureCookie: true` 但通过 HTTP 访问；改回 false 或改用 HTTPS |
+| `better-sqlite3` 报 ABI 错误 | `npm rebuild better-sqlite3` |
+| 8787 端口无法访问 | 是否绑定到 VPN 地址；VPN 路由/防火墙是否放行 |
