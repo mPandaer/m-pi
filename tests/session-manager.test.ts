@@ -462,6 +462,125 @@ it("非 prompt 命令返回的 handled 不生成系统行", async () => {
   }
 });
 
+it("流式事件进入快照草稿并标记运行中", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [{
+      match: "prompt", response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", messageId: "m1" },
+        { type: "message_update", messageId: "m1", contentIndex: 0, delta: "运行中" },
+      ],
+    }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    const snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(snapshot.state.status).toBe("running");
+    expect(snapshot.draft[0]?.text).toBe("运行中");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("message_end 立即用权威内容替换草稿并结束运行态", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [{
+      match: "prompt", response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", messageId: "m1" },
+        { type: "message_update", messageId: "m1", contentIndex: 0, delta: "临时" },
+        { type: "message_end", message: { id: "m1", role: "assistant", content: "最终" } },
+        { type: "agent_settled" },
+      ],
+    }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    const snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(snapshot.entries.find((entry) => entry.id === "m1")?.text).toBe("最终");
+    expect(snapshot.draft).toEqual([]);
+    expect(snapshot.state.status).toBe("completed-read");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("未结束的流式草稿在 16ms 批处理窗口后进入 entries", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [{
+      match: "prompt", response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_update", messageId: "m1", contentIndex: 0, delta: "草稿" },
+      ],
+    }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    expect(ctx.manager.getSnapshot(session.id)!.draft[0]?.text).toBe("草稿");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(snapshot.entries.find((entry) => entry.text === "草稿")).toBeDefined();
+    expect(snapshot.draft).toEqual([]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("草稿期间出现即时事件后仍会在批处理窗口内 flush", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [{
+      match: "prompt", response: { disposition: "accepted" },
+      events: [
+        { type: "message_update", messageId: "m1", contentIndex: 0, delta: "草稿" },
+        { type: "agent_start" },
+      ],
+    }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    expect(ctx.manager.getSnapshot(session.id)!.draft[0]?.text).toBe("草稿");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(snapshot.entries.find((entry) => entry.text === "草稿")).toBeDefined();
+    expect(snapshot.draft).toEqual([]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("多个扩展弹窗按到达顺序排队并可逐个回答", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [{
+      match: "prompt", response: { disposition: "accepted" },
+      events: [
+        { type: "extension_ui_request", id: "r1", kind: "confirm", message: "A?" },
+        { type: "extension_ui_request", id: "r2", kind: "input", message: "B?" },
+      ],
+    }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    expect(ctx.manager.getSnapshot(session.id)!.pendingExtensions.map((r) => r.requestId)).toEqual(["r1", "r2"]);
+    await ctx.manager.respondToExtension(session.id, "r1", true);
+    expect(ctx.manager.getSnapshot(session.id)!.pendingExtensions.map((r) => r.requestId)).toEqual(["r2"]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
 function list(ctx: ReturnType<typeof context>) {
   return ctx.db.prepare("SELECT * FROM sessions").all() as Array<Record<string, unknown>>;
 }

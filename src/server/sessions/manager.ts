@@ -5,9 +5,7 @@ import { join } from "node:path";
 import {
   mergeEntries,
   statusFromEvents,
-  type ChatEntry,
   type CommandInfo,
-  type ExtensionRequest,
   type SessionSnapshot,
 } from "../../shared/session.js";
 import { DEFAULT_SESSION_TITLE, isUnread, type SessionSummary } from "../../shared/types.js";
@@ -15,7 +13,7 @@ import type { Config } from "../config.js";
 import type { Db } from "../db.js";
 import { getProject } from "../repositories/projects.js";
 import { getSession, insertSession, listSessions, updateSession } from "../repositories/sessions.js";
-import { classifyRpcLine } from "../rpc/client.js";
+import { classifyRpcLine, type PiLine } from "../rpc/client.js";
 import {
   assertPiVersion,
   closePi,
@@ -25,6 +23,7 @@ import {
   type PiProcess,
 } from "../rpc/process.js";
 import { entriesToChat, readHistory, readState } from "./history.js";
+import { createViewState, flushDraft, reducePiLine, type SessionViewState } from "./events.js";
 
 export interface ManagerOptions {
   config: Config;
@@ -50,17 +49,6 @@ export interface SessionManager {
   shutdown(): Promise<void>;
 }
 
-interface ViewState {
-  entries: ChatEntry[];
-  draft: ChatEntry[];
-  pendingExtensions: ExtensionRequest[];
-  commands: CommandInfo[];
-  cursor: string | null;
-  sawAgentStart: boolean;
-  sawAgentSettled: boolean;
-  error: string | null;
-}
-
 interface RpcSession {
   id: string;
   projectPath: string;
@@ -68,11 +56,15 @@ interface RpcSession {
   title: string;
   createdAt: string;
   seq: number;
-  view: ViewState;
+  view: SessionViewState;
   proc?: PiProcess;
   opening?: Promise<unknown>;
   closingProcess?: Promise<void>;
   closing: boolean;
+  flushTimer?: ReturnType<typeof setInterval>;
+  draftDirty: boolean;
+  awaitingPromptResponse: boolean;
+  promptResponse?: PiLine;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -87,17 +79,6 @@ function errorMessage(error: unknown): string {
 
 function truncateTitle(text: string): string {
   return Array.from(text).slice(0, 24).join("");
-}
-
-function createView(): ViewState {
-  return {
-    entries: [], draft: [], pendingExtensions: [], commands: [], cursor: null,
-    sawAgentStart: false, sawAgentSettled: false, error: null,
-  };
-}
-
-function extensionKind(value: unknown): ExtensionRequest["kind"] {
-  return value === "select" || value === "input" || value === "editor" ? value : "confirm";
 }
 
 function toCommand(value: unknown): CommandInfo | null {
@@ -164,10 +145,28 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     options.onChange?.(session.id);
   };
 
+  const stopFlusher = (session: RpcSession): void => {
+    if (session.flushTimer !== undefined) clearInterval(session.flushTimer);
+    session.flushTimer = undefined;
+    session.draftDirty = false;
+  };
+
+  const startFlusher = (session: RpcSession): void => {
+    if (session.flushTimer !== undefined) return;
+    session.flushTimer = setInterval(() => {
+      if (!session.draftDirty) return;
+      session.draftDirty = false;
+      flushDraft(session.view);
+      notify(session);
+    }, 16);
+    session.flushTimer.unref?.();
+  };
+
   const fromRow = (row: SessionSummary): RpcSession => {
     const session: RpcSession = {
       id: row.id, projectPath: row.projectPath, sessionFile: row.sessionFile,
-      title: row.title, createdAt: row.createdAt, seq: 0, view: createView(), closing: false,
+      title: row.title, createdAt: row.createdAt, seq: 0, view: createViewState(), closing: false,
+      draftDirty: false, awaitingPromptResponse: false,
     };
     session.view.error = row.lastError;
     return session;
@@ -205,6 +204,11 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     });
   };
 
+  const viewFingerprint = (view: SessionViewState): string => JSON.stringify([
+    view.entries, view.pendingExtensions, view.commands,
+    view.sawAgentStart, view.sawAgentSettled, view.error,
+  ]);
+
   const handleLine = (session: RpcSession, line: string): void => {
     let value: unknown;
     try {
@@ -213,47 +217,64 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       return;
     }
     const decoded = classifyRpcLine(value);
+    if (decoded.kind === "response") {
+      // 只有 prompt 自己的响应会生成系统行；其余命令响应直接忽略。
+      if (session.awaitingPromptResponse && session.promptResponse === undefined) {
+        session.promptResponse = decoded;
+      }
+      return;
+    }
+    if (decoded.kind === "parse-error") return;
+
+    const { view } = session;
+    const before = viewFingerprint(view);
+    const draftBefore = JSON.stringify(view.draft);
+    reducePiLine(view, decoded);
+    let immediate = false;
+    let flushed = false;
+
     if (decoded.kind === "event") {
       if (decoded.name === "agent_start") {
-        session.view.sawAgentStart = true;
-        session.view.sawAgentSettled = false;
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: true, lastActivityAt: timestamp() });
         }
-        notify(session);
+        immediate = true;
       } else if (decoded.name === "agent_settled") {
-        session.view.sawAgentSettled = true;
-        session.view.error = null;
+        view.error = null;
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: false, lastCompletedAt: timestamp(), lastError: null });
         }
-        notify(session);
+        immediate = true;
       } else if (decoded.name === "session_info_changed" && typeof decoded.data.name === "string") {
         session.title = decoded.data.name;
         updateSession(db, session.id, { title: session.title });
-        notify(session);
+        immediate = true;
       }
-      return;
+      // 权威内容到达时不必等待批处理窗口。
+      if (decoded.name.endsWith("_end") && view.draft.length > 0) {
+        flushDraft(view);
+        flushed = true;
+        immediate = true;
+      }
+    } else if (decoded.kind === "extension") {
+      immediate = true;
     }
-    if (decoded.kind === "extension") {
-      const request = decoded.request;
-      if (typeof request.id !== "string") return;
-      const extension: ExtensionRequest = {
-        requestId: request.id,
-        kind: extensionKind(request.kind),
-      };
-      if (typeof request.title === "string") extension.title = request.title;
-      if (typeof request.message === "string") extension.message = request.message;
-      if (Array.isArray(request.options)) {
-        extension.options = request.options.filter((item): item is string => typeof item === "string");
-      }
-      session.view.pendingExtensions.push(extension);
+
+    const draftChanged = JSON.stringify(view.draft) !== draftBefore;
+    if (immediate || viewFingerprint(view) !== before) {
+      session.draftDirty = !flushed && view.draft.length > 0 && (session.draftDirty || draftChanged);
       notify(session);
       return;
     }
+    if (draftChanged) session.draftDirty = true;
   };
 
   const handleExit = (session: RpcSession, code: number | null, signal: NodeJS.Signals | null): void => {
+    if (session.draftDirty) {
+      session.draftDirty = false;
+      flushDraft(session.view);
+    }
+    stopFlusher(session);
     if (getSession(db, session.id) !== null) {
       updateSession(db, session.id, { running: false });
     }
@@ -268,6 +289,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
   const startProcess = (session: RpcSession, sessionArgs: string[]): PiProcess => {
     mkdirSync(config.logDir, { recursive: true });
+    startFlusher(session);
     const proc = spawnPi({
       launcher,
       cwd: session.projectPath,
@@ -402,6 +424,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       } finally {
         session.proc = undefined;
         session.closing = false;
+        stopFlusher(session);
         session.view.draft = [];
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: false });
@@ -425,7 +448,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const session: RpcSession = {
         id, projectPath: input.projectPath, sessionFile: null,
         title: input.title ?? DEFAULT_SESSION_TITLE, createdAt: timestamp(),
-        seq: 0, view: createView(), closing: false,
+        seq: 0, view: createViewState(), closing: false,
+        draftDirty: false, awaitingPromptResponse: false,
       };
       sessions.set(id, session);
       try {
@@ -466,25 +490,29 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         if (proc === undefined || proc.exited || session.closing) {
           throw new Error(`会话无法发送消息：${sessionId}`);
         }
-        let response: unknown;
+        session.awaitingPromptResponse = true;
+        session.promptResponse = undefined;
         try {
-          response = await proc.client.send("prompt", { message: text });
+          await proc.client.send("prompt", { message: text });
         } catch (error) {
+          session.awaitingPromptResponse = false;
+          session.promptResponse = undefined;
           session.view.error = errorMessage(error);
           notify(session);
           throw error;
         }
-
-        // 只有 prompt 自己的响应能产生 handled 系统行，其余命令响应交给后续归约器处理。
-        const result = record(response);
-        const title = truncateTitle(session.title === DEFAULT_SESSION_TITLE ? text : session.title);
-        const incoming: ChatEntry[] = [
-          { id: `user-${randomUUID()}`, type: "user", text },
-        ];
-        if (result?.disposition === "handled") {
-          incoming.push({ id: `system-${randomUUID()}`, type: "system", text: "命令已处理" });
+        session.awaitingPromptResponse = false;
+        const response = session.promptResponse;
+        session.promptResponse = undefined;
+        if (response !== undefined) {
+          reducePiLine(session.view, response);
+          notify(session);
         }
-        session.view.entries = mergeEntries(session.view.entries, incoming);
+
+        const title = truncateTitle(session.title === DEFAULT_SESSION_TITLE ? text : session.title);
+        session.view.entries = mergeEntries(session.view.entries, [
+          { id: `user-${randomUUID()}`, type: "user", text },
+        ]);
         notify(session);
 
         const at = timestamp();
