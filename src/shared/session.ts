@@ -22,10 +22,16 @@ export interface ExtensionRequest {
   options?: string[];
 }
 
+export type AppCommandAction =
+  | "new" | "resume" | "name" | "model" | "thinking" | "compact"
+  | "session" | "export" | "copy" | "reload" | "help";
+
 export interface CommandInfo {
   name: string;
   description?: string;
-  source: "extension" | "prompt" | "skill";
+  source: "app" | "extension" | "prompt" | "skill";
+  aliases?: string[];
+  action?: AppCommandAction;
   sourceTag?: string;
   argumentHint?: string;
   disabledReason?: string;
