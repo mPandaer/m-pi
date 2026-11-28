@@ -1,0 +1,59 @@
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+interface ErrorPayload {
+  error?: { code?: unknown; message?: unknown };
+}
+
+function isErrorPayload(value: unknown): value is ErrorPayload {
+  return typeof value === "object" && value !== null;
+}
+
+export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method, credentials: "same-origin" };
+  if (body !== undefined) {
+    init.headers = { "content-type": "application/json" };
+    init.body = JSON.stringify(body);
+  }
+
+  const response = await fetch(path, init);
+
+  if (!response.ok) {
+    let code = "http-error";
+    let message = `请求失败（HTTP ${response.status}）`;
+    try {
+      const payload: unknown = await response.json();
+      if (isErrorPayload(payload) && payload.error) {
+        if (typeof payload.error.code === "string") code = payload.error.code;
+        if (typeof payload.error.message === "string") message = payload.error.message;
+      }
+    } catch {
+      // 响应体不是 JSON，保留默认错误文案。
+    }
+    throw new ApiError(response.status, code, message);
+  }
+
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+export function login(password: string): Promise<void> {
+  return api<void>("POST", "/api/login", { password });
+}
+
+export function logout(): Promise<void> {
+  return api<void>("POST", "/api/logout");
+}
+
+export function me(): Promise<{ authenticated: true }> {
+  return api<{ authenticated: true }>("GET", "/api/me");
+}
