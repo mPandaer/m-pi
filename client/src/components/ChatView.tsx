@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChatEntry, SessionStatus } from "@shared/session.js";
+import type { ChatEntry, CommandInfo, SessionStatus } from "@shared/session.js";
 import { useAutoScroll } from "../hooks/useAutoScroll.js";
 import { ChatEntryView } from "./ChatEntryView.js";
 import { Composer } from "./Composer.js";
@@ -21,6 +21,11 @@ export interface ChatViewProps {
   /** 传入时在底部渲染输入区。 */
   onSend?: (text: string) => void;
   onStop?: () => void;
+  /** 快照里合并后的命令，传给底部输入区的命令面板。 */
+  commands?: CommandInfo[];
+  onRunCommand?: (name: string, args: string) => void;
+  onOpenModel?: () => void;
+  onOpenThinking?: () => void;
 }
 
 export function ChatView({
@@ -34,6 +39,10 @@ export function ChatView({
   status = "completed-read",
   onSend,
   onStop,
+  commands,
+  onRunCommand,
+  onOpenModel,
+  onOpenThinking,
 }: ChatViewProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -136,8 +145,12 @@ export function ChatView({
           key={sessionId}
           sessionId={sessionId}
           status={status}
+          {...(commands === undefined ? {} : { commands })}
           onSend={handleSend}
           onStop={onStop ?? (() => undefined)}
+          {...(onRunCommand === undefined ? {} : { onRunCommand })}
+          {...(onOpenModel === undefined ? {} : { onOpenModel })}
+          {...(onOpenThinking === undefined ? {} : { onOpenThinking })}
         />
       )}
 

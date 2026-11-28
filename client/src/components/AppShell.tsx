@@ -1,17 +1,25 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { Project, SessionSummary } from "@shared/types.js";
+import type { SessionStatus } from "@shared/session.js";
+import { useCollapsedProjects } from "../hooks/useCollapsedProjects.js";
 import { useNotifications } from "../hooks/useNotifications.js";
+import { useSidebarWidth } from "../hooks/useSidebarWidth.js";
 import { useUnread } from "../hooks/useUnread.js";
 import { ApiError } from "../lib/api.js";
 import { useAppStore } from "../store/app.js";
 import { useSessionStore } from "../store/session.js";
+import { ChatView } from "./ChatView.js";
+import { EmptyState } from "./EmptyState.js";
 import { ExtensionModals } from "./ExtensionModals.js";
+import { ModelPicker } from "./ModelPicker.js";
 import { ProjectDialog, type ProjectDialogSubmit } from "./ProjectDialog.js";
+import { SessionHeader } from "./SessionHeader.js";
 import { Sidebar } from "./Sidebar.js";
-import { sessionStatus, SESSION_STATUS_LABEL } from "./SessionRow.js";
+import { sessionStatus } from "./SessionRow.js";
 import { TakeoverBanner } from "./TakeoverBanner.js";
 
-const SIDEBAR_WIDTH = 280;
+const NARROW_BREAKPOINT = 768;
 
 type DialogState = { mode: "add" } | { mode: "edit"; project: Project } | null;
 
@@ -19,6 +27,22 @@ function messageOf(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error && error.message) return error.message;
   return "操作失败，请重试";
+}
+
+function useNarrowScreen(): boolean {
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < NARROW_BREAKPOINT,
+  );
+
+  useEffect(() => {
+    const onResize = (): void => setNarrow(window.innerWidth < NARROW_BREAKPOINT);
+    window.addEventListener("resize", onResize);
+    // 挂载时同步一次，覆盖测试或旋转屏幕后已经变化的状态。
+    onResize();
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  return narrow;
 }
 
 export function AppShell() {
@@ -43,6 +67,11 @@ export function AppShell() {
   const disconnectSession = useSessionStore((state) => state.disconnect);
   const clearSessionError = useSessionStore((state) => state.clearError);
   const sendExtensionResponse = useSessionStore((state) => state.sendExtensionResponse);
+  const sendMessage = useSessionStore((state) => state.sendMessage);
+  const abort = useSessionStore((state) => state.abort);
+  const runCommand = useSessionStore((state) => state.runCommand);
+  const reconnectSession = useSessionStore((state) => state.reconnectSession);
+  const closeSession = useSessionStore((state) => state.closeSession);
   const needsAction = useAppStore((state) => state.needsAction);
 
   const needsActionIds = useMemo(() => {
@@ -56,13 +85,33 @@ export function AppShell() {
   useUnread({ sessions, selectedId: selectedSessionId, snapshot });
   useNotifications({ sessions, selectedId: selectedSessionId, needsActionIds });
 
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const { width, setWidth } = useSidebarWidth();
+  const { collapsed, toggle: toggleProject } = useCollapsedProjects();
+  const narrow = useNarrowScreen();
+
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [loadingLists, setLoadingLists] = useState(true);
+  const resizeCleanup = useRef<(() => void) | null>(null);
+
+  const reloadLists = useCallback(async (): Promise<void> => {
+    setLoadingLists(true);
+    try {
+      await loadLists();
+      setListError(null);
+    } catch (err) {
+      setListError(messageOf(err));
+    } finally {
+      setLoadingLists(false);
+    }
+  }, [loadLists]);
 
   useEffect(() => {
-    void loadLists().catch((err: unknown) => setError(messageOf(err)));
-  }, [loadLists]);
+    void reloadLists();
+  }, [reloadLists]);
 
   useEffect(() => {
     connectSession();
@@ -75,8 +124,29 @@ export function AppShell() {
     subscribeSession(selectedSessionId);
   }, [selectedSessionId, subscribeSession]);
 
-  const connectionNotice =
-    connection === "reconnecting" ? "连接断开，正在重连…" : null;
+  // 宽屏恢复后不再保留窄屏抽屉状态；切换会话时关闭模型选择器。
+  useEffect(() => {
+    if (!narrow) setDrawerOpen(false);
+  }, [narrow]);
+
+  useEffect(() => {
+    setModelPickerOpen(false);
+  }, [selectedSessionId]);
+
+  useEffect(() => {
+    if (!modelPickerOpen) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setModelPickerOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [modelPickerOpen]);
+
+  useEffect(() => {
+    return () => resizeCleanup.current?.();
+  }, []);
+
+  const connectionNotice = connection === "reconnecting" ? "连接断开，正在重连…" : null;
   const shownError = error ?? sessionError;
 
   function dismissError(): void {
@@ -88,19 +158,25 @@ export function AppShell() {
     ? undefined
     : sessions.find((session) => session.id === selectedSessionId);
 
-  function toggleProject(path: string): void {
-    setCollapsed((previous) => {
-      const next = new Set(previous);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
+  const snapshotMatches =
+    snapshot !== null && selectedSessionId !== null && snapshot.sessionId === selectedSessionId;
+
+  const headerStatus: SessionStatus = snapshotMatches
+    ? snapshot.state.status
+    : selectedSession === undefined
+      ? "completed-read"
+      : sessionStatus(selectedSession);
+
+  function handleSelectSession(id: string): void {
+    setDrawerOpen(false);
+    selectSession(id);
   }
 
   async function handleNewSession(projectPath: string): Promise<void> {
     try {
       await createSession(projectPath);
       setError(null);
+      setDrawerOpen(false);
     } catch (err) {
       setError(messageOf(err));
     }
@@ -120,8 +196,31 @@ export function AppShell() {
     void removeSession(session.id).catch((err: unknown) => setError(messageOf(err)));
   }
 
-  function handleCloseSession(_session: SessionSummary): void {
-    // 关闭进程需要活动会话的 WebSocket 控制通道，Task 8/9 接入。
+  // 会话头里的“关闭进程”已经经过确认，这里直接发送。
+  function handleHeaderCloseProcess(session: SessionSummary): void {
+    closeSession(session.id);
+  }
+
+  // 侧栏会话菜单没有确认步骤，这里先确认再关闭。
+  function handleCloseSession(session: SessionSummary): void {
+    const confirmed = window.confirm(
+      `确定结束会话“${session.title}”的 pi 进程？对话内容已保存在磁盘上。`,
+    );
+    if (!confirmed) return;
+    closeSession(session.id);
+  }
+
+  // 会话头已经从列表移除确认过，这里不再重复确认。
+  function handleHeaderRemoveSession(session: SessionSummary): void {
+    void removeSession(session.id).catch((err: unknown) => setError(messageOf(err)));
+  }
+
+  function handleExportSession(session: SessionSummary): void {
+    window.open(
+      `/api/sessions/${encodeURIComponent(session.id)}/export?format=html`,
+      "_blank",
+      "noopener,noreferrer",
+    );
   }
 
   function handleRemoveProject(project: Project): void {
@@ -144,14 +243,71 @@ export function AppShell() {
     setDialog(null);
   }
 
+  function startResize(event: ReactPointerEvent<HTMLDivElement>): void {
+    event.preventDefault();
+    resizeCleanup.current?.();
+    const startX = event.clientX;
+    const startWidth = width;
+    const onMove = (moveEvent: PointerEvent): void => {
+      setWidth(startWidth + (moveEvent.clientX - startX));
+    };
+    const stop = (): void => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", stop);
+      resizeCleanup.current = null;
+    };
+    resizeCleanup.current = stop;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", stop);
+  }
+
+  function handleResizeKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    setWidth(width + (event.key === "ArrowLeft" ? -20 : 20));
+  }
+
+  const sidebarStyle = narrow
+    ? { width, maxWidth: "85vw" }
+    : { width, minWidth: width };
+
+  const sidebarClassName = [
+    "flex h-full flex-col border-r border-neutral-800 bg-neutral-900/60",
+    narrow
+      ? "fixed inset-y-0 left-0 z-40 shadow-2xl transition-transform"
+      : "relative",
+    narrow && !drawerOpen ? "-translate-x-full pointer-events-none" : "translate-x-0",
+  ].join(" ");
+
   return (
     <div className="flex h-screen overflow-hidden bg-neutral-950 text-neutral-100">
+      {narrow && drawerOpen ? (
+        <div
+          data-testid="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setDrawerOpen(false)}
+          className="fixed inset-0 z-30 bg-black/60"
+        />
+      ) : null}
+
       <aside
-        style={{ width: SIDEBAR_WIDTH, minWidth: SIDEBAR_WIDTH }}
-        className="flex h-full flex-col border-r border-neutral-800 bg-neutral-900/60"
+        data-testid="sidebar"
+        aria-hidden={narrow ? !drawerOpen : undefined}
+        style={sidebarStyle}
+        className={sidebarClassName}
       >
         <div className="flex items-center justify-between px-3 py-3">
           <span className="text-sm font-semibold tracking-tight text-neutral-200">m-pi</span>
+          {narrow ? (
+            <button
+              type="button"
+              aria-label="关闭项目列表"
+              onClick={() => setDrawerOpen(false)}
+              className="rounded px-2 py-0.5 text-sm text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
+            >
+              ×
+            </button>
+          ) : null}
         </div>
         <div className="min-h-0 flex-1">
           <Sidebar
@@ -160,7 +316,7 @@ export function AppShell() {
             selectedId={selectedSessionId}
             collapsed={collapsed}
             needsActionIds={needsActionIds}
-            onSelect={selectSession}
+            onSelect={handleSelectSession}
             onToggleProject={toggleProject}
             onAddProject={() => setDialog({ mode: "add" })}
             onNewSession={(projectPath) => void handleNewSession(projectPath)}
@@ -171,9 +327,35 @@ export function AppShell() {
             onRemoveSession={handleRemoveSession}
           />
         </div>
+
+        {narrow ? null : (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整侧栏宽度"
+            tabIndex={0}
+            onPointerDown={startResize}
+            onKeyDown={handleResizeKeyDown}
+            className="absolute right-0 top-0 h-full w-1 cursor-col-resize touch-none bg-transparent hover:bg-neutral-600 focus:bg-neutral-500 focus:outline-none"
+          />
+        )}
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col">
+        {narrow ? (
+          <div className="flex items-center gap-2 border-b border-neutral-800 px-3 py-2">
+            <button
+              type="button"
+              aria-label="打开项目列表"
+              onClick={() => setDrawerOpen(true)}
+              className="rounded-md border border-neutral-700 px-2 py-1 text-sm text-neutral-300 transition hover:bg-neutral-800"
+            >
+              ☰
+            </button>
+            <span className="text-sm font-semibold tracking-tight text-neutral-200">m-pi</span>
+          </div>
+        ) : null}
+
         <TakeoverBanner connection={connection} />
 
         {connectionNotice ? (
@@ -188,25 +370,97 @@ export function AppShell() {
           </div>
         ) : null}
 
-        {shownError ? (
-          <div role="alert" className="flex items-center justify-between gap-3 bg-red-950/70 px-4 py-2 text-sm text-red-200">
-            <span>{shownError}</span>
-            <button type="button" onClick={dismissError} className="rounded px-2 py-0.5 hover:bg-red-900">
+        {listError !== null ? (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 bg-red-950/70 px-4 py-2 text-sm text-red-200"
+          >
+            <span className="min-w-0 break-words">{listError}</span>
+            <button
+              type="button"
+              onClick={() => void reloadLists()}
+              className="shrink-0 rounded border border-red-800 px-2 py-0.5 hover:bg-red-900"
+            >
+              重试
+            </button>
+          </div>
+        ) : null}
+
+        {shownError !== null ? (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 bg-red-950/70 px-4 py-2 text-sm text-red-200"
+          >
+            <span className="min-w-0 break-words">{shownError}</span>
+            <button
+              type="button"
+              onClick={dismissError}
+              className="shrink-0 rounded px-2 py-0.5 hover:bg-red-900"
+            >
               关闭
             </button>
           </div>
         ) : null}
 
-        {selectedSession ? (
-          <div className="border-b border-neutral-800 px-4 py-3">
-            <h1 className="truncate text-sm font-medium text-neutral-100">{selectedSession.title}</h1>
-            <p className="truncate text-xs text-neutral-500">{selectedSession.projectPath}</p>
-            <p className="text-xs text-neutral-500">{SESSION_STATUS_LABEL[sessionStatus(selectedSession)]}</p>
-          </div>
-        ) : null}
+        {selectedSession === undefined ? null : (
+          <SessionHeader
+            title={snapshotMatches ? snapshot.state.title : selectedSession.title}
+            projectPath={selectedSession.projectPath}
+            status={headerStatus}
+            error={snapshotMatches ? snapshot.state.error : selectedSession.lastError}
+            onOpenModel={() => setModelPickerOpen(true)}
+            onStop={() => abort()}
+            onReconnect={() => reconnectSession(selectedSession.id)}
+            onRename={() => handleRenameSession(selectedSession)}
+            onCloseProcess={() => handleHeaderCloseProcess(selectedSession)}
+            onRemove={() => handleHeaderRemoveSession(selectedSession)}
+            onExport={() => handleExportSession(selectedSession)}
+          />
+        )}
 
-        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-neutral-500">
-          {selectedSession ? "对话界面待实现。" : "从左侧选择一个会话，或新建一个会话。"}
+        <div className="flex min-h-0 flex-1 flex-col">
+          {selectedSession === undefined ? (
+            loadingLists ? (
+              <EmptyState title="正在加载项目与会话…" className="flex-1" />
+            ) : (
+              <EmptyState
+                className="flex-1"
+                title="添加项目或新建会话"
+                description={
+                  projects.length === 0
+                    ? "先添加一个项目目录，再在项目下新建会话。"
+                    : "从左侧项目组新建会话，或在已有会话里继续对话。"
+                }
+                action={
+                  <button
+                    type="button"
+                    onClick={() => setDialog({ mode: "add" })}
+                    className="rounded-md bg-neutral-200 px-3 py-1.5 text-sm font-medium text-neutral-900 transition hover:bg-white"
+                  >
+                    添加项目
+                  </button>
+                }
+              />
+            )
+          ) : snapshotMatches ? (
+            <ChatView
+              sessionId={snapshot.sessionId}
+              expectedSessionId={selectedSessionId}
+              entries={snapshot.entries}
+              draft={snapshot.draft}
+              status={snapshot.state.status}
+              error={snapshot.state.error}
+              commands={snapshot.commands}
+              onReconnect={() => reconnectSession(selectedSession.id)}
+              onSend={sendMessage}
+              onStop={abort}
+              onRunCommand={runCommand}
+              onOpenModel={() => setModelPickerOpen(true)}
+              onOpenThinking={() => setModelPickerOpen(true)}
+            />
+          ) : (
+            <EmptyState className="flex-1" title="正在加载会话…" />
+          )}
         </div>
       </main>
 
@@ -219,6 +473,18 @@ export function AppShell() {
           onCancel={() => setDialog(null)}
         />
       )}
+
+      {modelPickerOpen && selectedSessionId !== null ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          role="presentation"
+          onClick={() => setModelPickerOpen(false)}
+        >
+          <div onClick={(event) => event.stopPropagation()}>
+            <ModelPicker sessionId={selectedSessionId} onClose={() => setModelPickerOpen(false)} />
+          </div>
+        </div>
+      ) : null}
 
       <ExtensionModals
         requests={snapshot?.pendingExtensions ?? []}

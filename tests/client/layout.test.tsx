@@ -1,0 +1,243 @@
+// @vitest-environment jsdom
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { SessionSnapshot } from "../../src/shared/session.js";
+import type { Project, SessionSummary } from "../../src/shared/types.js";
+import { AppShell } from "../../client/src/components/AppShell.js";
+import { COLLAPSED_PROJECTS_KEY } from "../../client/src/hooks/useCollapsedProjects.js";
+import { SIDEBAR_WIDTH_KEY } from "../../client/src/hooks/useSidebarWidth.js";
+import { useAppStore } from "../../client/src/store/app.js";
+import { useSessionStore } from "../../client/src/store/session.js";
+
+class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
+
+  readonly url: string;
+  readonly sent: string[] = [];
+  binaryType = "";
+  readyState = 0;
+  closed = false;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+
+  constructor(url: string) {
+    this.url = url;
+    FakeWebSocket.instances.push(this);
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = 3;
+  }
+}
+
+const PROJECT: Project = {
+  path: "/p/a",
+  name: "a",
+  trustProject: false,
+  addedAt: "2026-01-01T00:00:00.000Z",
+};
+
+const SESSION: SessionSummary = {
+  id: "s1",
+  sessionFile: "/p/a/s1.jsonl",
+  projectPath: "/p/a",
+  title: "任务",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  lastActivityAt: "2026-01-02T00:00:00.000Z",
+  lastCompletedAt: "2026-01-02T00:00:00.000Z",
+  lastReadAt: "2026-01-02T00:00:00.000Z",
+  running: false,
+  lastError: null,
+  titleSyncPending: false,
+};
+
+function makeSnapshot(overrides: Partial<SessionSnapshot> = {}): SessionSnapshot {
+  return {
+    sessionId: "s1",
+    seq: 1,
+    state: {
+      status: "completed-read",
+      title: "任务",
+      lastActivityAt: "2026-01-02T00:00:00.000Z",
+      lastCompletedAt: "2026-01-02T00:00:00.000Z",
+      lastReadAt: "2026-01-02T00:00:00.000Z",
+      error: null,
+      needsAction: false,
+    },
+    entries: [],
+    draft: [],
+    pendingExtensions: [],
+    commands: [],
+    ...overrides,
+  };
+}
+
+function setViewport(width: number): void {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+}
+
+let loadLists: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  localStorage.clear();
+  setViewport(1024);
+  FakeWebSocket.instances = [];
+  vi.stubGlobal("WebSocket", FakeWebSocket);
+  useSessionStore.getState().disconnect();
+  useAppStore.setState({
+    projects: [],
+    sessions: [],
+    selectedSessionId: null,
+    selectedProjectPath: null,
+    needsAction: {},
+  });
+  useSessionStore.setState({
+    snapshot: null,
+    connection: "connecting",
+    activeSessionId: null,
+    error: null,
+    pendingPromptUnknown: false,
+  });
+  loadLists = vi.spyOn(useAppStore.getState(), "loadLists").mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  useSessionStore.getState().disconnect();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it("拖动分隔条调整宽度、clamp 并持久化，重新挂载后恢复", async () => {
+  const first = render(<AppShell />);
+  await waitFor(() => expect(screen.queryByText("正在加载项目与会话…")).toBeNull());
+
+  const handle = screen.getByRole("separator", { name: "调整侧栏宽度" });
+  const sidebar = screen.getByTestId("sidebar");
+
+  fireEvent.pointerDown(handle, { clientX: 280 });
+  fireEvent.pointerMove(window, { clientX: 360 });
+  fireEvent.pointerUp(window);
+
+  expect(localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBe("360");
+  expect(sidebar).toHaveStyle({ width: "360px" });
+
+  fireEvent.pointerDown(handle, { clientX: 360 });
+  fireEvent.pointerMove(window, { clientX: 2000 });
+  fireEvent.pointerUp(window);
+
+  expect(localStorage.getItem(SIDEBAR_WIDTH_KEY)).toBe("420");
+  expect(sidebar).toHaveStyle({ width: "420px" });
+
+  first.unmount();
+  render(<AppShell />);
+  expect(screen.getByTestId("sidebar")).toHaveStyle({ width: "420px" });
+});
+
+it("折叠项目组后刷新仍保持折叠", async () => {
+  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION] });
+  const first = render(<AppShell />);
+
+  expect(await screen.findByText("任务")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "a" }));
+  expect(screen.queryByText("任务")).toBeNull();
+  expect(JSON.parse(localStorage.getItem(COLLAPSED_PROJECTS_KEY) ?? "[]")).toEqual(["/p/a"]);
+
+  first.unmount();
+  render(<AppShell />);
+  expect(screen.queryByText("任务")).toBeNull();
+  expect(screen.getByRole("button", { name: "a" })).toHaveAttribute("aria-expanded", "false");
+});
+
+it("窄屏默认收起侧栏，可打开覆盖层，聊天仍可用", async () => {
+  setViewport(375);
+  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: "s1" });
+  useSessionStore.setState({
+    snapshot: makeSnapshot(),
+    activeSessionId: "s1",
+    connection: "open",
+  });
+
+  render(<AppShell />);
+
+  const sidebar = screen.getByTestId("sidebar");
+  expect(sidebar).toHaveAttribute("aria-hidden", "true");
+  expect(screen.getByRole("textbox", { name: "输入消息" })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "打开项目列表" }));
+  expect(sidebar).toHaveAttribute("aria-hidden", "false");
+
+  // 从抽屉里选择会话后自动收起。
+  fireEvent.click(within(sidebar).getByRole("button", { name: /任务/ }));
+  expect(sidebar).toHaveAttribute("aria-hidden", "true");
+});
+
+it("没有选中会话时显示“添加项目或新建会话”空态并可打开添加项目", async () => {
+  render(<AppShell />);
+
+  expect(await screen.findByText("添加项目或新建会话")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "添加项目" }));
+  expect(screen.getByLabelText("项目路径")).toBeInTheDocument();
+});
+
+it("列表加载失败时显示错误与重试", async () => {
+  loadLists.mockRejectedValueOnce(new Error("列表加载失败"));
+  render(<AppShell />);
+
+  expect(await screen.findByText("列表加载失败")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(loadLists).toHaveBeenCalledTimes(2));
+});
+
+it("选中会话时接入会话头、聊天、命令与模型选择器", async () => {
+  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: "s1" });
+  useSessionStore.setState({
+    snapshot: makeSnapshot(),
+    activeSessionId: "s1",
+    connection: "open",
+  });
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        models: [{ provider: "openai", modelId: "gpt-5", label: "GPT-5" }],
+        current: { provider: "openai", modelId: "gpt-5" },
+        thinkingLevels: ["low"],
+        currentThinkingLevel: "low",
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    ),
+  );
+
+  render(<AppShell />);
+
+  // 打开底层连接，否则 socket.send 会在 OPEN 前被丢弃。
+  const socket = FakeWebSocket.instances[0]!;
+  act(() => socket.onopen?.());
+
+  expect(screen.getByRole("heading", { name: "任务" })).toBeInTheDocument();
+  expect(screen.getByText("/p/a")).toBeInTheDocument();
+  expect(screen.getByText("已完成已读")).toBeInTheDocument();
+  expect(screen.getByText("开始新的对话")).toBeInTheDocument();
+
+  const textarea = screen.getByRole("textbox", { name: "输入消息" });
+
+  // 命令路由到“打开模型选择器”。
+  fireEvent.change(textarea, { target: { value: "/model" } });
+  fireEvent.keyDown(textarea, { key: "Enter" });
+  expect(await screen.findByRole("dialog", { name: "模型与思考级别" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "关闭模型选择器" }));
+
+  // 普通消息走 WebSocket prompt。
+  fireEvent.change(textarea, { target: { value: "你好" } });
+  fireEvent.keyDown(textarea, { key: "Enter" });
+  const sent = socket.sent.map(
+    (frame) => JSON.parse(frame) as { type: string; text?: string },
+  );
+  expect(sent.some((frame) => frame.type === "prompt" && frame.text === "你好")).toBe(true);
+});

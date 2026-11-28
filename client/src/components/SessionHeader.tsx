@@ -9,6 +9,8 @@ export interface SessionHeaderProps {
   status: SessionStatus;
   /** 会话异常退出时由快照携带；非空且不在运行时显示“重新连接”。 */
   error?: string | null;
+  /** 打开模型与思考级别选择器。 */
+  onOpenModel?(): void;
   onStop?(): void;
   onReconnect?(): void;
   onRename?(): void;
@@ -24,6 +26,7 @@ export function SessionHeader({
   projectPath,
   status,
   error = null,
+  onOpenModel,
   onStop,
   onReconnect,
   onRename,
@@ -75,6 +78,16 @@ export function SessionHeader({
       </div>
 
       <div className="relative flex shrink-0 items-center gap-2">
+        {onOpenModel === undefined ? null : (
+          <button
+            type="button"
+            aria-label="模型与思考级别"
+            onClick={onOpenModel}
+            className="rounded-md border border-neutral-700 px-2.5 py-1 text-xs text-neutral-200 transition hover:bg-neutral-800"
+          >
+            模型
+          </button>
+        )}
         {running ? (
           <button
             type="button"

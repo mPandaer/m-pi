@@ -23,6 +23,9 @@ export interface SessionStore {
   sendExtensionResponse(requestId: string, response: unknown): void;
   setModel(sessionId: string, provider: string, modelId: string): void;
   setThinkingLevel(sessionId: string, level: string): void;
+  runCommand(name: string, args: string): void;
+  reconnectSession(sessionId: string): void;
+  closeSession(sessionId: string): void;
   reconnect(): void;
   disconnect(): void;
   clearError(): void;
@@ -36,6 +39,13 @@ export interface SessionStoreOptions {
 function snapshotOf(message: Extract<ServerMessage, { type: "snapshot" }>): SessionSnapshot {
   const { type: _type, ...snapshot } = message;
   return snapshot;
+}
+
+let commandRequestCounter = 0;
+
+function nextCommandRequestId(): string {
+  commandRequestCounter += 1;
+  return `cmd-${Date.now()}-${commandRequestCounter}`;
 }
 
 export function createSessionStore(options: SessionStoreOptions = {}) {
@@ -216,6 +226,26 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
       setThinkingLevel(sessionId, level) {
         getSocket().send({ type: "setThinkingLevel", sessionId, level });
+      },
+
+      runCommand(name, args) {
+        const sessionId = get().activeSessionId ?? get().snapshot?.sessionId ?? null;
+        if (sessionId === null) return;
+        getSocket().send({
+          type: "runCommand",
+          sessionId,
+          requestId: nextCommandRequestId(),
+          name,
+          args,
+        });
+      },
+
+      reconnectSession(sessionId) {
+        getSocket().send({ type: "reconnectSession", sessionId });
+      },
+
+      closeSession(sessionId) {
+        getSocket().send({ type: "closeSession", sessionId });
       },
 
       reconnect() {

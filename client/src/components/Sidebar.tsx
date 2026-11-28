@@ -1,4 +1,5 @@
 import type { Project, SessionSummary } from "@shared/types.js";
+import { EmptyState } from "./EmptyState.js";
 import { ProjectGroup } from "./ProjectGroup.js";
 
 export interface SidebarProps {
@@ -38,7 +39,11 @@ export function Sidebar({
     <nav aria-label="项目与会话" className="flex h-full flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {projects.length === 0 ? (
-          <p className="px-2 py-4 text-sm text-neutral-500">还没有项目。</p>
+          <EmptyState
+            className="px-2 py-8"
+            title="还没有项目"
+            description="添加项目后即可在其中新建会话。"
+          />
         ) : (
           projects.map((project) => (
             <ProjectGroup
