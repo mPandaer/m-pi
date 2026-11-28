@@ -6,6 +6,7 @@ import {
   mergeEntries,
   statusFromEvents,
   type CommandInfo,
+  type ModelOption,
   type ModelState,
   type SessionSnapshot,
 } from "../../shared/session.js";
@@ -103,6 +104,48 @@ function record(value: unknown): UnknownRecord | null {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * 把 pi 的模型条目归一化为 ModelOption。
+ * 真实 pi 的 get_state.model / get_available_models 使用 `id`，假 pi 与
+ * set_model 使用 `modelId`，两者都接受；字段缺失时返回 null 由调用方降级。
+ */
+function toModelOption(model: UnknownRecord | null, withLabel: boolean): ModelOption | null {
+  if (model === null || typeof model.provider !== "string" || model.provider === "") return null;
+  const modelId = typeof model.modelId === "string" && model.modelId !== ""
+    ? model.modelId
+    : typeof model.id === "string" && model.id !== "" ? model.id : null;
+  if (modelId === null) return null;
+  const option: ModelOption = { provider: model.provider, modelId };
+  if (withLabel && typeof model.label === "string") option.label = model.label;
+  return option;
+}
+
+/**
+ * 归一化 model-state：缺失或非法字段降级为 null/[]，不因真实 pi 的字段差异崩溃。
+ * 这是真实 pi 契约探测（scripts/pi-contract.ts）的回归基线。
+ */
+export function normalizeModelState(raw: unknown): ModelState {
+  const source = record(raw) ?? {};
+  const models: ModelOption[] = [];
+  if (Array.isArray(source.models)) {
+    for (const item of source.models) {
+      const option = toModelOption(record(item), true);
+      if (option !== null) models.push(option);
+    }
+  }
+  const thinkingLevels = Array.isArray(source.thinkingLevels)
+    ? source.thinkingLevels.filter((level): level is string => typeof level === "string")
+    : [];
+  return {
+    models,
+    current: toModelOption(record(source.current), false),
+    thinkingLevels,
+    currentThinkingLevel: typeof source.currentThinkingLevel === "string"
+      ? source.currentThinkingLevel
+      : null,
+  };
 }
 
 function truncateTitle(text: string): string {
@@ -738,23 +781,19 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         fetchModels(proc.client),
         fetchThinkingLevels(proc.client),
       ]);
-      // 当前选择来自 get_state；字段缺失或读取失败时保持 null，不阻断列表返回。
+      // 当前选择来自 get_state；字段缺失或读取失败时由 normalizeModelState 降级为 null。
       let state: UnknownRecord | null = null;
       try {
         state = record(await proc.client.send<unknown>("get_state"));
       } catch {
         state = null;
       }
-      const model = record(state?.model);
-      const current = model !== null
-        && typeof model.provider === "string"
-        && typeof model.modelId === "string"
-        ? { provider: model.provider, modelId: model.modelId }
-        : null;
-      const currentThinkingLevel = typeof state?.thinkingLevel === "string"
-        ? state.thinkingLevel
-        : null;
-      return { models, current, thinkingLevels, currentThinkingLevel };
+      return normalizeModelState({
+        models,
+        current: state?.model ?? null,
+        thinkingLevels,
+        currentThinkingLevel: state?.thinkingLevel ?? null,
+      });
     },
 
     async setModel(sessionId, provider, modelId) {
@@ -779,9 +818,23 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const tempPath = join(tmpdir(), `m-pi-export-${sessionId}-${randomUUID()}.html`);
       if (proc !== undefined && !proc.exited) {
         try {
-          const result = record(await proc.client.send("export_html", { path: tempPath }));
-          if (result !== null && typeof result.path === "string" && existsSync(result.path)) {
-            return result.path;
+          // 真实 pi 是 outputPath，假 pi/旧适配层用 path；两个都带，取实际返回。
+          const raw = await proc.client.send<unknown>("export_html", {
+            path: tempPath, outputPath: tempPath,
+          });
+          const result = record(raw);
+          if (result !== null) {
+            if (typeof result.path === "string" && existsSync(result.path)) return result.path;
+            // 真实 pi 若改为内联返回，直接落盘到临时文件。
+            if (typeof result.content === "string") {
+              writeFileSync(tempPath, result.content, { mode: 0o600 });
+              return tempPath;
+            }
+          }
+          // 兼容直接返回 HTML 字符串的响应。
+          if (typeof raw === "string") {
+            writeFileSync(tempPath, raw, { mode: 0o600 });
+            return tempPath;
           }
         } catch {
           // pi 不支持导出时退回服务端本地渲染。
