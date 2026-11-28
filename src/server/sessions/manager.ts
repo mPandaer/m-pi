@@ -285,9 +285,11 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (getSession(db, session.id) !== null) {
       updateSession(db, session.id, { running: false });
     }
-    // 是否异常结束只看生命周期：agent_start 后没有 agent_settled 就说明这一轮没有正常收尾，
-    // 即使进程以码 0 退出也一样（spec 4.3 的「已完成（未读）+ 错误」）。
-    if (!session.closing && session.view.sawAgentStart && !session.view.sawAgentSettled) {
+    // 异常退出看两类信号：非零/信号退出，或 agent_start 后缺少 agent_settled 的提前结束。
+    // 后者即使退出码为 0 也要写成「已完成（未读）+ 错误」（spec 4.3 / 5.4）。
+    if (!session.closing && (
+      (code !== 0 || signal !== null) || (session.view.sawAgentStart && !session.view.sawAgentSettled)
+    )) {
       session.view.sawAgentSettled = true;
       session.view.liveDraftIds.clear();
       session.view.error = "pi 进程异常退出";

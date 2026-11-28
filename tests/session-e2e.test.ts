@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { insertProject } from "../src/server/repositories/projects.js";
+import { insertSession } from "../src/server/repositories/sessions.js";
 import { makeTestContext } from "./helpers/app.js";
 
 const runningScenario = {
@@ -84,5 +85,26 @@ it("agent_start 后进程以退出码 0 结束仍标记未读并记录错误", a
   const snapshot = ctx.manager.getSnapshot(session.id)!;
   expect(snapshot.state.status).toBe("completed-unread");
   expect(snapshot.state.error).not.toBeNull();
+  await ctx.close();
+});
+
+it("agent_start 之前进程非正常退出也写入错误并标记未读", async () => {
+  const ctx = makeTestContext({
+    scenario: {
+      version: "1.6.0", state: { sessionFile: "/tmp/e2e-exit.jsonl", leafId: null }, entries: [],
+      exitAfterEvents: true,
+      steps: [{ match: "get_commands", events: [{ type: "notify", message: "启动即退出" }] }],
+    },
+  });
+  seedProjects(ctx);
+  insertSession(ctx.db, {
+    id: "exit-before-start", sessionFile: "/tmp/e2e-exit.jsonl", projectPath: "/srv/a",
+    title: "t", createdAt: "2026-01-01T00:00:00.000Z", lastActivityAt: "2026-01-01T00:00:00.000Z",
+  });
+  await ctx.manager.open("exit-before-start");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const snapshot = ctx.manager.getSnapshot("exit-before-start")!;
+  expect(snapshot.state.error).toBe("pi 进程异常退出");
+  expect(snapshot.state.status).toBe("completed-unread");
   await ctx.close();
 });
