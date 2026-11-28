@@ -1,0 +1,139 @@
+import type { RpcClient } from "../rpc/client.js";
+import type { ChatEntry, ChatEntryType, PiEntry } from "../../shared/session.js";
+import { selectBranch } from "../../shared/session.js";
+
+export interface SessionFiles {
+  sessionFile: string | null;
+  leafId: string | null;
+}
+
+export interface HistoryResult {
+  entries: PiEntry[];
+  cursor: string | null;
+}
+
+type UnknownRecord = Record<string, unknown>;
+
+function record(value: unknown): UnknownRecord | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as UnknownRecord;
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function messageOf(entry: PiEntry): UnknownRecord | null {
+  return record(entry.message);
+}
+
+function entryRecord(entry: PiEntry): UnknownRecord {
+  return record(entry) ?? {};
+}
+
+function contentText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((part) => {
+        const item = record(part);
+        const text = item !== null ? item.text : null;
+        return typeof text === "string" ? text : "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+function entryText(entry: PiEntry, message: UnknownRecord | null): string {
+  const content = message !== null ? message.content : undefined;
+  const text = contentText(content);
+  if (text !== "") return text;
+  if (message !== null && typeof message.text === "string") return message.text;
+  return contentText(entryRecord(entry).content);
+}
+
+function chatEntry(id: string, type: ChatEntryType, text: string, message: UnknownRecord | null): ChatEntry {
+  const chat: ChatEntry = { id, type, text };
+  if (message !== null) {
+    if (typeof message.toolCallId === "string") chat.toolCallId = message.toolCallId;
+    if (typeof message.toolName === "string") chat.toolName = message.toolName;
+    if (message.details !== undefined) chat.details = message.details;
+  }
+  return chat;
+}
+
+function messageToChat(entry: PiEntry): ChatEntry | null {
+  const message = messageOf(entry);
+  const role = stringOrNull(message?.role) ?? stringOrNull(entry.role);
+  if (role === "system") return null;
+  if (role === "compactionSummary") {
+    return chatEntry(entry.id, "compaction", "上下文已压缩", null);
+  }
+  if (role === "branchSummary") return null;
+
+  const type: ChatEntryType =
+    role === "user" ? "user"
+    : role === "assistant" ? "assistant"
+    : role === "toolResult" || role === "bashExecution" ? "tool"
+    : role === "custom" ? "system"
+    : "assistant";
+  if (type === "system" && message !== null && message.display === false) return null;
+
+  return chatEntry(entry.id, type, entryText(entry, message), message);
+}
+
+function customMessageToChat(entry: PiEntry): ChatEntry | null {
+  const message = messageOf(entry);
+  const display = message?.display ?? entryRecord(entry).display;
+  if (display !== true) return null;
+  const content = message?.content ?? entryRecord(entry).content;
+  return { id: entry.id, type: "system", text: contentText(content) };
+}
+
+function entryToChat(entry: PiEntry): ChatEntry | null {
+  if (entry.type === "message") return messageToChat(entry);
+  if (entry.type === "compaction") {
+    return { id: entry.id, type: "compaction", text: "上下文已压缩" };
+  }
+  if (entry.type === "custom_message") return customMessageToChat(entry);
+  return null;
+}
+
+export async function readState(client: RpcClient): Promise<SessionFiles> {
+  const state = record(await client.send<unknown>("get_state")) ?? {};
+  return {
+    sessionFile: stringOrNull(state.sessionFile),
+    leafId: stringOrNull(state.leafId),
+  };
+}
+
+export async function readHistory(client: RpcClient, since?: string | null): Promise<HistoryResult> {
+  const result = await client.send<unknown>(
+    "get_entries",
+    since === undefined || since === null ? undefined : { since },
+  );
+  const payload = record(result);
+  const raw = Array.isArray(result) ? result : payload !== null && Array.isArray(payload.entries) ? payload.entries : [];
+  const entries = raw.filter(
+    (item): item is PiEntry => {
+      const entry = record(item);
+      return entry !== null && typeof entry.id === "string";
+    },
+  );
+  const leafId = payload !== null ? stringOrNull(payload.leafId) : null;
+  const isTree = entries.some((entry) => "parentId" in entry);
+  const branch = isTree ? selectBranch(entries, leafId) : entries;
+  const last = branch.length > 0 ? branch[branch.length - 1]!.id : null;
+
+  return { entries: branch, cursor: leafId ?? last };
+}
+
+export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
+  const chat: ChatEntry[] = [];
+  for (const entry of entries) {
+    const converted = entryToChat(entry);
+    if (converted !== null) chat.push(converted);
+  }
+  return chat;
+}
