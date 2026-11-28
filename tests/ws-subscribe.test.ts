@@ -146,6 +146,52 @@ it("未订阅的会话完成时也推送 sessionsChanged", async () => {
   await ctx.close();
 });
 
+it("订阅 A 时，B 的扩展请求仍推送 sessionUpdate，但不推送 event 或 extensionUpdate", async () => {
+  const ctx = makeTestContext({
+    scenario: {
+      version: "1.6.0",
+      state: { sessionFile: "/tmp/m-pi-background-extension.jsonl", leafId: null },
+      entries: [],
+      steps: [
+        {
+          match: "prompt",
+          response: { disposition: "handled" },
+          events: [
+            { type: "agent_start" },
+            { type: "extension_ui_request", id: "req-bg", kind: "confirm", title: "确认操作" },
+          ],
+        },
+      ],
+    },
+  });
+  const project = `${ctx.dir}/project`;
+  mkdirSync(project);
+  insertProject(ctx.db, { path: project, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const viewed = await ctx.manager.create({ projectPath: project });
+  const background = await ctx.manager.create({ projectPath: project });
+  const cookie = await login(ctx.app);
+  const server = await listenForWs(ctx);
+  const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
+  await nextMessage(socket); // sessionsChanged
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: viewed.id }));
+  await nextOfType(socket, "snapshot");
+
+  const received: any[] = [];
+  socket.on("message", (data) => received.push(JSON.parse(String(data))));
+  await ctx.manager.prompt(background.id, "hi");
+  await new Promise((r) => setTimeout(r, 100));
+
+  const updates = received.filter(
+    (message) => message.type === "sessionUpdate" && message.sessionId === background.id,
+  );
+  expect(updates.some((message) => message.needsAction === true)).toBe(true);
+  expect(received.some((m) => m.type === "event" && m.sessionId === background.id)).toBe(false);
+  expect(received.some((m) => m.type === "extensionUpdate" && m.sessionId === background.id)).toBe(false);
+  expect(received.some((m) => m.type === "commandsUpdate" && m.sessionId === background.id)).toBe(false);
+  await server.close();
+  await ctx.close();
+});
+
 it("未订阅的会话崩溃时也推送 sessionsChanged", async () => {
   const ctx = makeTestContext({
     scenario: {

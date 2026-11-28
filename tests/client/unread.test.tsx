@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { act, render } from "@testing-library/react";
+import { useMemo } from "react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionSnapshot } from "../../src/shared/session.js";
 import { isUnread, type SessionSummary } from "../../src/shared/types.js";
+import type { ServerMessage } from "../../src/shared/ws.js";
+import { Sidebar } from "../../client/src/components/Sidebar.js";
 import { useNotifications } from "../../client/src/hooks/useNotifications.js";
 import { useUnread } from "../../client/src/hooks/useUnread.js";
 import { useAppStore } from "../../client/src/store/app.js";
+import { useSessionStore } from "../../client/src/store/session.js";
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
   return {
@@ -43,6 +47,13 @@ function makeSnapshot(): SessionSnapshot {
   };
 }
 
+const PROJECT = {
+  path: "/p/a",
+  name: "a",
+  trustProject: false,
+  addedAt: "2026-01-01T00:00:00.000Z",
+};
+
 let visibility: DocumentVisibilityState = "visible";
 
 function setVisibility(value: DocumentVisibilityState): void {
@@ -56,16 +67,33 @@ function UnreadProbe({ selectedId, snapshot }: { selectedId: string | null; snap
   return null;
 }
 
-function NotificationProbe({
-  selectedId,
-  needsActionIds,
-}: {
-  selectedId: string | null;
-  needsActionIds: ReadonlySet<string>;
-}) {
+function needsActionIdsFromStore(): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const [id, value] of Object.entries(useAppStore.getState().needsAction)) {
+    if (value) ids.add(id);
+  }
+  return ids;
+}
+
+function NotificationProbe({ selectedId }: { selectedId: string | null }) {
   const sessions = useAppStore((state) => state.sessions);
+  const needsAction = useAppStore((state) => state.needsAction);
+  const needsActionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [id, value] of Object.entries(needsAction)) {
+      if (value) ids.add(id);
+    }
+    return ids;
+  }, [needsAction]);
   useNotifications({ sessions, selectedId, needsActionIds });
   return null;
+}
+
+function sessionUpdate(
+  sessionId: string,
+  overrides: Omit<Extract<ServerMessage, { type: "sessionUpdate" }>, "type" | "sessionId">,
+): Extract<ServerMessage, { type: "sessionUpdate" }> {
+  return { type: "sessionUpdate", sessionId, ...overrides };
 }
 
 class FakeNotification {
@@ -178,15 +206,28 @@ it("5 秒内两个会话完成只发一条合并通知", async () => {
       makeSession({ id: "s2", title: "乙", running: true }),
     ],
   });
-  render(<NotificationProbe selectedId={null} needsActionIds={new Set()} />);
+  render(<NotificationProbe selectedId={null} />);
 
   act(() => {
-    useAppStore.setState({
-      sessions: [
-        makeSession({ id: "s1", title: "甲", lastCompletedAt: "2026-01-02T01:00:00.000Z" }),
-        makeSession({ id: "s2", title: "乙", lastCompletedAt: "2026-01-02T01:00:01.000Z" }),
-      ],
-    });
+    // Hub 对未订阅会话也只推 sessionUpdate；这里按真实帧路径驱动合并通知。
+    useSessionStore.getState().handleMessage(sessionUpdate("s1", {
+      status: "completed-unread",
+      needsAction: false,
+      title: "甲",
+      lastActivityAt: "2026-01-02T01:00:00.000Z",
+      lastCompletedAt: "2026-01-02T01:00:00.000Z",
+      lastReadAt: null,
+      error: null,
+    }));
+    useSessionStore.getState().handleMessage(sessionUpdate("s2", {
+      status: "completed-unread",
+      needsAction: false,
+      title: "乙",
+      lastActivityAt: "2026-01-02T01:00:01.000Z",
+      lastCompletedAt: "2026-01-02T01:00:01.000Z",
+      lastReadAt: null,
+      error: null,
+    }));
   });
 
   await act(async () => {
@@ -208,7 +249,7 @@ it("非安全上下文不申请权限，也不报错", async () => {
   setVisibility("hidden");
 
   useAppStore.setState({ sessions: [makeSession({ id: "s1", running: true })] });
-  render(<NotificationProbe selectedId={null} needsActionIds={new Set()} />);
+  render(<NotificationProbe selectedId={null} />);
 
   act(() => {
     useAppStore.setState({
@@ -224,16 +265,49 @@ it("非安全上下文不申请权限，也不报错", async () => {
   expect(FakeNotification.instances).toHaveLength(0);
 });
 
-it("needsAction 在页面不可见时发“需要操作”通知", async () => {
+it("查看别的会话时，B 的 sessionUpdate 触发“需要操作”通知和左栏标记", () => {
   setSecureContext(true);
   vi.stubGlobal("Notification", FakeNotification);
-  setVisibility("hidden");
+  setVisibility("visible");
 
-  useAppStore.setState({ sessions: [makeSession({ id: "s1", title: "甲", running: true })] });
-  const { rerender } = render(<NotificationProbe selectedId={null} needsActionIds={new Set()} />);
+  useAppStore.setState({
+    projects: [PROJECT],
+    sessions: [
+      makeSession({ id: "s1", title: "甲", running: true }),
+      makeSession({ id: "s2", title: "乙", running: true }),
+    ],
+    selectedSessionId: "s1",
+  });
+  render(<NotificationProbe selectedId="s1" />);
 
-  rerender(<NotificationProbe selectedId={null} needsActionIds={new Set(["s1"])} />);
+  act(() => {
+    useSessionStore.getState().handleMessage(sessionUpdate("s2", {
+      status: "running",
+      needsAction: true,
+      title: "乙",
+      lastActivityAt: "2026-01-02T01:00:00.000Z",
+      lastCompletedAt: null,
+      lastReadAt: null,
+      error: null,
+    }));
+  });
 
+  expect(useAppStore.getState().needsAction.s2).toBe(true);
   expect(FakeNotification.instances).toHaveLength(1);
   expect(FakeNotification.instances[0]!.title).toBe("需要操作");
+
+  render(
+    <Sidebar
+      projects={[PROJECT]}
+      sessions={useAppStore.getState().sessions}
+      selectedId="s1"
+      collapsed={new Set()}
+      needsActionIds={needsActionIdsFromStore()}
+      onSelect={() => {}}
+      onToggleProject={() => {}}
+      onAddProject={() => {}}
+      onNewSession={() => {}}
+    />,
+  );
+  expect(screen.getByText("需要操作")).toBeInTheDocument();
 });

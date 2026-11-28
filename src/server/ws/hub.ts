@@ -75,9 +75,15 @@ export function createWsHub(deps: AppDeps): WsHub {
       send(state, { type: "sessionsChanged" });
       return;
     }
-    if (state.subscribedId === null || event.sessionId !== state.subscribedId) return;
 
     const { snapshot } = event;
+    // 未订阅的会话也推送状态摘要：页面在看别的会话时，左栏“需要操作”标记与
+    // “需要操作 / 已完成”通知都依赖它。正文事件、弹窗队列与命令表仍只给订阅会话。
+    if (state.subscribedId !== event.sessionId) {
+      send(state, { type: "sessionUpdate", sessionId: event.sessionId, ...snapshot.state });
+      return;
+    }
+
     // 事件帧携带的也是合并后的应用+pi 命令表，前端可直接替换本地快照。
     const commands = mergedCommands(event.sessionId, snapshot);
     send(state, {
