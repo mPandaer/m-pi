@@ -44,7 +44,9 @@ function handleCommand(command) {
   if (step !== undefined) step.consumed = true;
   for (const event of step?.events ?? []) writeLine(event);
   const result = step?.response !== undefined ? step.response : defaultResult(command.method);
-  writeLine({ id: command.id, result });
+  const error = step?.error;
+  if (typeof error === "string") writeLine({ id: command.id, error });
+  else writeLine({ id: command.id, result });
 
   if (exitAfterEvents) {
     process.stdout.write("", () => process.exit(1));

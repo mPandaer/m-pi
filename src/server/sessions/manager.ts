@@ -1,0 +1,542 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  mergeEntries,
+  statusFromEvents,
+  type ChatEntry,
+  type CommandInfo,
+  type ExtensionRequest,
+  type SessionSnapshot,
+} from "../../shared/session.js";
+import { DEFAULT_SESSION_TITLE, isUnread, type SessionSummary } from "../../shared/types.js";
+import type { Config } from "../config.js";
+import type { Db } from "../db.js";
+import { getProject } from "../repositories/projects.js";
+import { getSession, insertSession, listSessions, updateSession } from "../repositories/sessions.js";
+import { classifyRpcLine } from "../rpc/client.js";
+import {
+  assertPiVersion,
+  closePi,
+  helperExtensionPath,
+  spawnPi,
+  type PiLauncher,
+  type PiProcess,
+} from "../rpc/process.js";
+import { entriesToChat, readHistory, readState } from "./history.js";
+
+export interface ManagerOptions {
+  config: Config;
+  db: Db;
+  now: () => number;
+  launcher?: PiLauncher;
+  onChange?: (sessionId: string) => void;
+}
+
+export interface SessionManager {
+  create(input: { projectPath: string; title?: string }): Promise<SessionSummary>;
+  open(sessionId: string): Promise<SessionSnapshot>;
+  getSnapshot(sessionId: string): SessionSnapshot | null;
+  prompt(sessionId: string, text: string): Promise<void>;
+  abort(sessionId: string): Promise<void>;
+  rename(sessionId: string, title: string): Promise<SessionSummary>;
+  respondToExtension(sessionId: string, requestId: string, response: unknown): Promise<void>;
+  refreshCommands(sessionId: string): Promise<CommandInfo[]>;
+  exportHtml(sessionId: string): Promise<string>;
+  closeSession(sessionId: string): Promise<void>;
+  listSummaries(): SessionSummary[];
+  markInterruptedOnStartup(): void;
+  shutdown(): Promise<void>;
+}
+
+interface ViewState {
+  entries: ChatEntry[];
+  draft: ChatEntry[];
+  pendingExtensions: ExtensionRequest[];
+  commands: CommandInfo[];
+  cursor: string | null;
+  sawAgentStart: boolean;
+  sawAgentSettled: boolean;
+  error: string | null;
+}
+
+interface RpcSession {
+  id: string;
+  projectPath: string;
+  sessionFile: string | null;
+  title: string;
+  createdAt: string;
+  seq: number;
+  view: ViewState;
+  proc?: PiProcess;
+  opening?: Promise<unknown>;
+  closing: boolean;
+}
+
+type UnknownRecord = Record<string, unknown>;
+
+function record(value: unknown): UnknownRecord | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as UnknownRecord : null;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function truncateTitle(text: string): string {
+  return Array.from(text).slice(0, 24).join("");
+}
+
+function createView(): ViewState {
+  return {
+    entries: [], draft: [], pendingExtensions: [], commands: [], cursor: null,
+    sawAgentStart: false, sawAgentSettled: false, error: null,
+  };
+}
+
+function extensionKind(value: unknown): ExtensionRequest["kind"] {
+  return value === "select" || value === "input" || value === "editor" ? value : "confirm";
+}
+
+function toCommand(value: unknown): CommandInfo | null {
+  const item = record(value);
+  if (item === null || typeof item.name !== "string" || item.name === "m-pi:reload") return null;
+  const source = item.source;
+  const command: CommandInfo = {
+    name: item.name,
+    source: source === "prompt" || source === "skill" ? source : "extension",
+  };
+  if (typeof item.description === "string") command.description = item.description.replace(/[\r\n]+/g, " ").trim();
+  if (typeof item.sourceInfo === "object" && item.sourceInfo !== null) {
+    const info = record(item.sourceInfo)!;
+    if (typeof info.tag === "string") command.sourceTag = info.tag;
+  }
+  if (typeof item.argumentHint === "string") command.argumentHint = item.argumentHint;
+  if (typeof item.disabledReason === "string") command.disabledReason = item.disabledReason;
+  return command;
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    switch (char) {
+      case "&": return "&amp;";
+      case "<": return "&lt;";
+      case ">": return "&gt;";
+      case '"': return "&quot;";
+      default: return "&#39;";
+    }
+  });
+}
+
+function renderHtml(session: RpcSession): string {
+  const body = session.view.entries
+    .map((entry) => `<div class="entry entry-${escapeHtml(entry.type)}">${escapeHtml(entry.text)}</div>`)
+    .join("\n");
+  return `<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(session.title)}</title>
+<style>body{font-family:system-ui,sans-serif;max-width:48rem;margin:2rem auto;line-height:1.6}.entry{margin:.6rem 0;white-space:pre-wrap}.entry-user{font-weight:600}</style>
+</head><body><h1>${escapeHtml(session.title)}</h1>\n${body}\n</body></html>\n`;
+}
+
+export function createSessionManager(options: ManagerOptions): SessionManager {
+  const { config, db, now } = options;
+  const launcher: PiLauncher = options.launcher ?? { path: config.piPath, args: [] };
+  const sessions = new Map<string, RpcSession>();
+  let versionCheck: Promise<string> | undefined;
+
+  const timestamp = (): string => new Date(now()).toISOString();
+  const notify = (session: RpcSession): void => {
+    session.seq += 1;
+    options.onChange?.(session.id);
+  };
+
+  const fromRow = (row: SessionSummary): RpcSession => {
+    const session: RpcSession = {
+      id: row.id, projectPath: row.projectPath, sessionFile: row.sessionFile,
+      title: row.title, createdAt: row.createdAt, seq: 0, view: createView(), closing: false,
+    };
+    session.view.error = row.lastError;
+    return session;
+  };
+
+  const requireSession = (id: string): RpcSession => {
+    const existing = sessions.get(id);
+    if (existing !== undefined) return existing;
+    const row = getSession(db, id);
+    if (row === null) throw new Error(`会话不存在：${id}`);
+    const session = fromRow(row);
+    sessions.set(id, session);
+    return session;
+  };
+
+  const snapshot = (session: RpcSession): SessionSnapshot => {
+    const row = getSession(db, session.id);
+    const { view } = session;
+    return structuredClone({
+      sessionId: session.id,
+      seq: session.seq,
+      state: {
+        status: statusFromEvents(view.sawAgentStart, view.sawAgentSettled, row !== null && isUnread(row)),
+        title: row?.title ?? session.title,
+        lastActivityAt: row?.lastActivityAt ?? session.createdAt,
+        lastCompletedAt: row?.lastCompletedAt ?? null,
+        lastReadAt: row?.lastReadAt ?? null,
+        error: view.error,
+        needsAction: view.pendingExtensions.length > 0,
+      },
+      entries: view.entries,
+      draft: view.draft,
+      pendingExtensions: view.pendingExtensions,
+      commands: view.commands,
+    });
+  };
+
+  const handleLine = (session: RpcSession, line: string): void => {
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const decoded = classifyRpcLine(value);
+    if (decoded.kind === "event") {
+      if (decoded.name === "agent_start") {
+        session.view.sawAgentStart = true;
+        if (getSession(db, session.id) !== null) {
+          updateSession(db, session.id, { running: true, lastActivityAt: timestamp() });
+        }
+        notify(session);
+      } else if (decoded.name === "agent_settled") {
+        session.view.sawAgentSettled = true;
+        session.view.error = null;
+        if (getSession(db, session.id) !== null) {
+          updateSession(db, session.id, { running: false, lastCompletedAt: timestamp(), lastError: null });
+        }
+        notify(session);
+      } else if (decoded.name === "session_info_changed" && typeof decoded.data.name === "string") {
+        session.title = decoded.data.name;
+        updateSession(db, session.id, { title: session.title });
+        notify(session);
+      }
+      return;
+    }
+    if (decoded.kind === "extension") {
+      const request = decoded.request;
+      if (typeof request.id !== "string") return;
+      const extension: ExtensionRequest = {
+        requestId: request.id,
+        kind: extensionKind(request.kind),
+      };
+      if (typeof request.title === "string") extension.title = request.title;
+      if (typeof request.message === "string") extension.message = request.message;
+      if (Array.isArray(request.options)) {
+        extension.options = request.options.filter((item): item is string => typeof item === "string");
+      }
+      session.view.pendingExtensions.push(extension);
+      notify(session);
+      return;
+    }
+    if (decoded.kind === "response") {
+      const result = record(decoded.result);
+      if (result?.disposition !== "handled") return;
+      session.view.entries = mergeEntries(session.view.entries, [{
+        id: `system-${randomUUID()}`,
+        type: "system",
+        text: "命令已处理",
+      }]);
+      notify(session);
+    }
+  };
+
+  const handleExit = (session: RpcSession, code: number | null, signal: NodeJS.Signals | null): void => {
+    if (getSession(db, session.id) !== null) {
+      updateSession(db, session.id, { running: false });
+    }
+    if (!session.closing && (code !== 0 || signal !== null)) {
+      session.view.error = "pi 进程异常退出";
+      if (getSession(db, session.id) !== null) {
+        updateSession(db, session.id, { lastCompletedAt: timestamp(), running: false });
+      }
+      notify(session);
+    }
+  };
+
+  const startProcess = (session: RpcSession, sessionArgs: string[]): PiProcess => {
+    mkdirSync(config.logDir, { recursive: true });
+    const proc = spawnPi({
+      launcher,
+      cwd: session.projectPath,
+      sessionArgs,
+      logPath: join(config.logDir, `${session.id}.log`),
+      onLine: (line) => handleLine(session, line),
+      onExit: (code, signal) => {
+        handleExit(session, code, signal);
+        if (session.proc === proc) session.proc = undefined;
+        void closePi(proc).catch(() => {});
+      },
+    });
+    session.proc = proc;
+    return proc;
+  };
+
+  const version = (): Promise<string> => {
+    versionCheck ??= assertPiVersion(launcher).catch((error: unknown) => {
+      versionCheck = undefined;
+      throw error;
+    });
+    return versionCheck;
+  };
+
+  const open = async (id: string): Promise<SessionSnapshot> => {
+    const session = requireSession(id);
+    if (session.proc !== undefined && !session.proc.exited) return snapshot(session);
+    if (session.opening !== undefined) {
+      await session.opening;
+      return snapshot(session);
+    }
+
+    const opening = (async () => {
+      const row = getSession(db, id);
+      const sessionFile = row?.sessionFile ?? session.sessionFile;
+      if (sessionFile === null || sessionFile === undefined) {
+        throw new Error(`会话缺少 pi 会话文件：${id}`);
+      }
+      await version();
+      const proc = startProcess(session, [
+        "--mode", "rpc", "--session", sessionFile, "-e", helperExtensionPath(),
+      ]);
+      try {
+        const state = await readState(proc.client);
+        session.sessionFile = state.sessionFile ?? sessionFile;
+        const history = await readHistory(proc.client);
+        session.view.entries = entriesToChat(history.entries);
+        session.view.cursor = history.cursor;
+        session.view.draft = [];
+        session.view.pendingExtensions = [];
+        session.view.sawAgentStart = false;
+        session.view.sawAgentSettled = false;
+        session.view.error = row?.lastError ?? null;
+        await refreshCommands(id);
+        notify(session);
+      } catch (error) {
+        session.view.error = errorMessage(error);
+        notify(session);
+        throw error;
+      }
+    })();
+    session.opening = opening;
+    try {
+      await opening;
+    } finally {
+      session.opening = undefined;
+    }
+    return snapshot(session);
+  };
+
+  const ensureRunning = async (id: string): Promise<RpcSession> => {
+    const session = requireSession(id);
+    if (session.proc !== undefined && !session.proc.exited) return session;
+    await open(id);
+    return requireSession(id);
+  };
+
+  const refreshCommands = async (id: string): Promise<CommandInfo[]> => {
+    const session = requireSession(id);
+    const proc = session.proc;
+    if (proc === undefined || proc.exited) return session.view.commands;
+    try {
+      const result = await proc.client.send<unknown>("get_commands");
+      const raw = record(result);
+      const list = raw !== null && Array.isArray(raw.commands) ? raw.commands : [];
+      const commands = list.map(toCommand).filter((item): item is CommandInfo => item !== null);
+      session.view.commands = commands;
+      notify(session);
+      return commands;
+    } catch {
+      session.view.commands = [];
+      notify(session);
+      return [];
+    }
+  };
+
+  const closeProcess = async (session: RpcSession, abortFirst: boolean): Promise<void> => {
+    if (session.closing && session.proc === undefined) return;
+    const proc = session.proc;
+    session.proc = undefined;
+    session.closing = true;
+    try {
+      if (proc !== undefined) {
+        await closePi(proc, abortFirst
+          ? async () => { await proc.client.send("abort"); }
+          : undefined);
+      }
+    } finally {
+      session.closing = false;
+      session.view.draft = [];
+      if (getSession(db, session.id) !== null) {
+        updateSession(db, session.id, { running: false });
+      }
+      notify(session);
+    }
+  };
+
+  return {
+    async create(input) {
+      const project = getProject(db, input.projectPath);
+      if (project === null) throw new Error(`项目不存在：${input.projectPath}`);
+      const id = randomUUID();
+      const session: RpcSession = {
+        id, projectPath: input.projectPath, sessionFile: null,
+        title: input.title ?? DEFAULT_SESSION_TITLE, createdAt: timestamp(),
+        seq: 0, view: createView(), closing: false,
+      };
+      sessions.set(id, session);
+      try {
+        await version();
+        const proc = startProcess(session, [
+          "--mode", "rpc", "--session-id", id, "-e", helperExtensionPath(),
+          ...(input.title === undefined || input.title === "" ? [] : ["--name", input.title]),
+          project.trustProject ? "--approve" : "--no-approve",
+        ]);
+        session.sessionFile = (await readState(proc.client)).sessionFile;
+      } catch (error) {
+        if (session.proc !== undefined) await closePi(session.proc);
+        sessions.delete(id);
+        throw error;
+      }
+      return {
+        id, sessionFile: session.sessionFile, projectPath: input.projectPath,
+        title: session.title, createdAt: session.createdAt, lastActivityAt: session.createdAt,
+        lastCompletedAt: null, lastReadAt: null, running: true, lastError: null,
+        titleSyncPending: false,
+      };
+    },
+
+    async open(sessionId) {
+      return open(sessionId);
+    },
+
+    getSnapshot(sessionId) {
+      const session = sessions.get(sessionId);
+      return session === undefined ? null : snapshot(session);
+    },
+
+    async prompt(sessionId, text) {
+      const session = await ensureRunning(sessionId);
+      const proc = session.proc;
+      if (proc === undefined || proc.exited) throw new Error(`会话无法发送消息：${sessionId}`);
+      try {
+        await proc.client.send("prompt", { message: text });
+      } catch (error) {
+        session.view.error = errorMessage(error);
+        notify(session);
+        throw error;
+      }
+
+      session.view.entries = mergeEntries(session.view.entries, [
+        { id: `user-${randomUUID()}`, type: "user", text },
+      ]);
+      notify(session);
+
+      const row = getSession(db, sessionId);
+      const at = timestamp();
+      if (row === null) {
+        insertSession(db, {
+          id: sessionId, sessionFile: session.sessionFile, projectPath: session.projectPath,
+          title: truncateTitle(session.title === DEFAULT_SESSION_TITLE ? text : session.title),
+          createdAt: session.createdAt, lastActivityAt: at,
+        });
+      } else {
+        updateSession(db, sessionId, { lastActivityAt: at });
+      }
+    },
+
+    async abort(sessionId) {
+      const session = sessions.get(sessionId);
+      if (session === undefined || session.proc === undefined) return;
+      await closeProcess(session, true);
+    },
+
+    async rename(sessionId, title) {
+      const row = getSession(db, sessionId);
+      if (row === null) throw new Error(`会话不存在：${sessionId}`);
+      let synced = false;
+      const session = sessions.get(sessionId);
+      if (session !== undefined && session.proc !== undefined && !session.proc.exited) {
+        try {
+          await session.proc.client.send("set_session_name", { name: title });
+          synced = true;
+        } catch {
+          synced = false;
+        }
+      }
+      const updated = updateSession(db, sessionId, {
+        title, titleSyncPending: !synced, lastActivityAt: timestamp(),
+      });
+      if (updated === null) throw new Error(`会话不存在：${sessionId}`);
+      if (session !== undefined) {
+        session.title = title;
+        notify(session);
+      }
+      return updated;
+    },
+
+    async respondToExtension(sessionId, requestId, response) {
+      const session = requireSession(sessionId);
+      const proc = session.proc;
+      if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
+      await proc.client.send("extension_ui_response", { id: requestId, response });
+      session.view.pendingExtensions = session.view.pendingExtensions.filter(
+        (item) => item.requestId !== requestId,
+      );
+      notify(session);
+    },
+
+    async refreshCommands(sessionId) {
+      return refreshCommands(sessionId);
+    },
+
+    async exportHtml(sessionId) {
+      const session = await ensureRunning(sessionId);
+      const proc = session.proc;
+      const tempPath = join(tmpdir(), `m-pi-export-${sessionId}-${randomUUID()}.html`);
+      if (proc !== undefined && !proc.exited) {
+        try {
+          const result = record(await proc.client.send("export_html", { path: tempPath }));
+          if (result !== null && typeof result.path === "string" && existsSync(result.path)) {
+            return result.path;
+          }
+        } catch {
+          // pi 不支持导出时退回服务端本地渲染。
+        }
+      }
+      writeFileSync(tempPath, renderHtml(session), { mode: 0o600 });
+      return tempPath;
+    },
+
+    async closeSession(sessionId) {
+      const session = sessions.get(sessionId);
+      if (session !== undefined) await closeProcess(session, false);
+    },
+
+    listSummaries() {
+      return listSessions(db);
+    },
+
+    markInterruptedOnStartup() {
+      const at = timestamp();
+      for (const row of listSessions(db)) {
+        if (row.running) {
+          updateSession(db, row.id, {
+            running: false, lastCompletedAt: at, lastError: "上次运行被中断",
+          });
+        }
+      }
+    },
+
+    async shutdown() {
+      await Promise.all([...sessions.values()].map((session) => closeProcess(session, false)));
+      sessions.clear();
+    },
+  };
+}
