@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { insertSession } from "../src/server/repositories/sessions.js";
+import { TOOL_RESULT_FIXTURES, toolResultScenario } from "./fixtures/tool-results.js";
 import { makeTestContext } from "./helpers/app.js";
 
 const runningScenario = {
@@ -108,3 +109,29 @@ it("agent_start 之前进程非正常退出也写入错误并标记未读", asyn
   expect(snapshot.state.status).toBe("completed-unread");
   await ctx.close();
 });
+
+it("fake pi 的 bash/write 规范字段原样进入快照", async () => {
+  const ctx = makeTestContext({ scenario: toolResultScenario });
+  insertProject(ctx.db, {
+    path: "/srv/tools",
+    name: "tools",
+    trustProject: false,
+    addedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const session = await ctx.manager.create({ projectPath: "/srv/tools" });
+  await ctx.manager.prompt(session.id, "跑测试并写文件");
+
+  const deadline = Date.now() + 3000;
+  let tools = ctx.manager.getSnapshot(session.id)?.entries.filter((entry) => entry.type === "tool") ?? [];
+  while (tools.length < 2 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    tools = ctx.manager.getSnapshot(session.id)?.entries.filter((entry) => entry.type === "tool") ?? [];
+  }
+
+  const bash = tools.find((entry) => entry.toolName === "bash");
+  const write = tools.find((entry) => entry.toolName === "write");
+  expect(bash?.details).toEqual(TOOL_RESULT_FIXTURES.bash);
+  expect(write?.details).toEqual(TOOL_RESULT_FIXTURES.write);
+
+  await ctx.close();
+}, 10000);

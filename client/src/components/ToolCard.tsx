@@ -14,6 +14,31 @@ function asString(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
+function asNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function pickString(data: UnknownRecord, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = asString(data[key]);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+function pickNumber(data: UnknownRecord, keys: readonly string[]): number | undefined {
+  for (const key of keys) {
+    const value = asNumber(data[key]);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
 function formatValue(value: unknown): string {
   if (typeof value === "string") return value;
   try {
@@ -69,17 +94,17 @@ export function ToolCard({ entry, onOpenPath }: ToolCardProps) {
   const toolName = entry.toolName ?? (entry.text !== "" ? entry.text : "工具");
   const { data, args } = toolDetail(entry);
 
-  const path = asString(data.path) ?? asString(data.file) ?? asString(data.filePath)
-    ?? asString(args.path) ?? asString(args.file);
-  const command = asString(data.command) ?? asString(args.command);
+  const path = pickString(data, ["path", "file", "filePath", "file_path"])
+    ?? pickString(args, ["path", "file", "filePath", "file_path"]);
+  const command = pickString(data, ["command", "cmd"]) ?? pickString(args, ["command", "cmd"]);
 
   let summary = "";
   if (toolName === "bash") summary = command ?? "";
   else if (toolName === "edit" || toolName === "write") summary = path ?? "";
   else summary = command ?? path ?? asString(data.summary) ?? asString(args.pattern) ?? "";
 
-  const exitCode = typeof data.exitCode === "number" ? data.exitCode : undefined;
-  const durationMs = typeof data.durationMs === "number" ? data.durationMs : undefined;
+  const exitCode = pickNumber(data, ["exitCode", "exit_code", "code", "status"]);
+  const durationMs = pickNumber(data, ["durationMs", "duration_ms", "duration", "elapsedMs", "elapsed_ms"]);
 
   return (
     <details className="group my-1 overflow-hidden rounded-md border border-neutral-800 bg-neutral-900/60">
@@ -138,7 +163,8 @@ function EditBody({ entry, data, path }: { entry: ChatEntry; data: UnknownRecord
 }
 
 function WriteBody({ entry, data, path }: { entry: ChatEntry; data: UnknownRecord; path: string | undefined }) {
-  const content = asString(data.content) ?? resultText(data, entry, "write");
+  const content = pickString(data, ["content", "text", "fileContent", "file_content"])
+    ?? resultText(data, entry, "write");
   return (
     <div className="overflow-hidden rounded-md border border-neutral-800">
       <div className="flex items-center justify-between gap-2 border-b border-neutral-800 bg-neutral-950/60 px-3 py-1">
@@ -163,9 +189,10 @@ function WriteBody({ entry, data, path }: { entry: ChatEntry; data: UnknownRecor
 }
 
 function BashBody({ entry, data, command }: { entry: ChatEntry; data: UnknownRecord; command: string | undefined }) {
-  const stdout = asString(data.output) ?? asString(data.stdout) ?? resultText(data, entry, "bash");
-  const stderr = asString(data.stderr);
-  const exitCode = typeof data.exitCode === "number" ? data.exitCode : undefined;
+  const stdout = pickString(data, ["stdout", "output"]) ?? resultText(data, entry, "bash");
+  const stderr = pickString(data, ["stderr", "stderrText", "error"]);
+  const exitCode = pickNumber(data, ["exitCode", "exit_code", "code", "status"]);
+  const durationMs = pickNumber(data, ["durationMs", "duration_ms", "duration", "elapsedMs", "elapsed_ms"]);
 
   return (
     <div className="space-y-2">
@@ -207,7 +234,7 @@ function BashBody({ entry, data, command }: { entry: ChatEntry; data: UnknownRec
         {exitCode !== undefined ? (
           <span className={exitCode === 0 ? "text-emerald-400" : "text-red-400"}>退出码 {exitCode}</span>
         ) : null}
-        {typeof data.durationMs === "number" ? <span>耗时 {durationLabel(data.durationMs)}</span> : null}
+        {durationMs !== undefined ? <span>耗时 {durationLabel(durationMs)}</span> : null}
       </div>
     </div>
   );

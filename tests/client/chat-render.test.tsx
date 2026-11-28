@@ -3,6 +3,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { ChatEntryView } from "../../client/src/components/ChatEntryView.js";
 import { ChatView } from "../../client/src/components/ChatView.js";
+import { TOOL_RESULT_FIXTURES } from "../fixtures/tool-results.js";
 
 it("助手 Markdown 渲染表格与代码高亮，思考默认折叠", async () => {
   render(<ChatEntryView entry={{ id: "a", type: "assistant", text: "|a|b|\n|-|-|\n|1|2|", thinking: "先想" }} />);
@@ -54,4 +55,46 @@ it("助手正文中的绝对路径可点击，代码片段中的路径不转换"
 
   const dialog = screen.getByRole("dialog", { name: "路径信息" });
   expect(within(dialog).getByText("/home/me/projects/x")).toBeInTheDocument();
+});
+
+it("bash 规范字段渲染退出码、耗时与红色 stderr", () => {
+  render(
+    <ChatEntryView
+      entry={{ id: "b", type: "tool", text: "", toolCallId: "bash-1", toolName: "bash", details: TOOL_RESULT_FIXTURES.bash }}
+    />,
+  );
+
+  expect(screen.getByText("退出码 1")).toBeInTheDocument();
+  expect(screen.getByText("耗时 1.2s")).toBeInTheDocument();
+  expect(screen.getByText("deprecation warning").className).toContain("text-red-300");
+});
+
+it("bash 字段别名 output / exit_code / duration_ms 也能渲染", () => {
+  render(
+    <ChatEntryView
+      entry={{
+        id: "b2",
+        type: "tool",
+        text: "",
+        toolCallId: "bash-2",
+        toolName: "bash",
+        details: { command: "ls", output: "file.txt", exit_code: 0, duration_ms: 50 },
+      }}
+    />,
+  );
+
+  expect(screen.getByText("file.txt")).toBeInTheDocument();
+  expect(screen.getByText("退出码 0")).toBeInTheDocument();
+  expect(screen.getByText("耗时 50ms")).toBeInTheDocument();
+});
+
+it("write 规范字段渲染路径与写入内容", () => {
+  render(
+    <ChatEntryView
+      entry={{ id: "w", type: "tool", text: "", toolCallId: "write-1", toolName: "write", details: TOOL_RESULT_FIXTURES.write }}
+    />,
+  );
+
+  expect(screen.getByText("/home/me/projects/x/a.ts")).toBeInTheDocument();
+  expect(screen.getByText("+export const a = 1;")).toBeInTheDocument();
 });
