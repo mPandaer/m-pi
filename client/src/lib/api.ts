@@ -1,3 +1,5 @@
+import type { ModelState } from "@shared/session.js";
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -56,4 +58,9 @@ export function logout(): Promise<void> {
 
 export function me(): Promise<{ authenticated: true }> {
   return api<{ authenticated: true }>("GET", "/api/me");
+}
+
+/** 模型/思考级别是会话级状态，只读接口；写操作走 WebSocket。 */
+export function fetchModelState(sessionId: string): Promise<ModelState> {
+  return api<ModelState>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/model-state`);
 }

@@ -1,0 +1,174 @@
+import { useEffect, useState } from "react";
+import type { SessionStatus } from "@shared/session.js";
+import { ConfirmDialog } from "./ConfirmDialog.js";
+import { SESSION_STATUS_LABEL } from "./SessionRow.js";
+
+export interface SessionHeaderProps {
+  title: string;
+  projectPath: string;
+  status: SessionStatus;
+  /** 会话异常退出时由快照携带；非空且不在运行时显示“重新连接”。 */
+  error?: string | null;
+  onStop?(): void;
+  onReconnect?(): void;
+  onRename?(): void;
+  onCloseProcess?(): void;
+  onRemove?(): void;
+  onExport?(): void;
+}
+
+type PendingAction = "close" | "remove";
+
+export function SessionHeader({
+  title,
+  projectPath,
+  status,
+  error = null,
+  onStop,
+  onReconnect,
+  onRename,
+  onCloseProcess,
+  onRemove,
+  onExport,
+}: SessionHeaderProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [pending, setPending] = useState<PendingAction | null>(null);
+  const running = status === "running";
+  const reconnectable = !running && error !== null && error !== "";
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = () => setMenuOpen(false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") close();
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
+  function choose(action: () => void): void {
+    setMenuOpen(false);
+    action();
+  }
+
+  function confirmPending(): void {
+    const action = pending;
+    setPending(null);
+    if (action === "close") onCloseProcess?.();
+    else if (action === "remove") onRemove?.();
+  }
+
+  return (
+    <div className="flex items-start gap-3 border-b border-neutral-800 px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <h1 className="truncate text-sm font-medium text-neutral-100">{title}</h1>
+        <p className="truncate text-xs text-neutral-500">{projectPath}</p>
+        <p className="text-xs text-neutral-500">{SESSION_STATUS_LABEL[status]}</p>
+        {error !== null && error !== "" ? (
+          <p className="mt-1 whitespace-pre-wrap break-words text-xs text-red-300">{error}</p>
+        ) : null}
+      </div>
+
+      <div className="relative flex shrink-0 items-center gap-2">
+        {running ? (
+          <button
+            type="button"
+            onClick={onStop}
+            className="rounded-md border border-neutral-700 px-2.5 py-1 text-xs text-neutral-200 transition hover:bg-neutral-800"
+          >
+            停止
+          </button>
+        ) : reconnectable ? (
+          <button
+            type="button"
+            onClick={onReconnect}
+            className="rounded-md border border-amber-700 px-2.5 py-1 text-xs text-amber-200 transition hover:bg-amber-900/50"
+          >
+            重新连接
+          </button>
+        ) : null}
+
+        <button
+          type="button"
+          aria-label="会话操作"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+          className="rounded-md border border-neutral-700 px-2 py-1 text-xs text-neutral-300 transition hover:bg-neutral-800"
+        >
+          ⋯
+        </button>
+
+        {menuOpen ? (
+          <div
+            role="menu"
+            onMouseDown={(event) => event.stopPropagation()}
+            className="absolute right-0 top-full z-40 mt-1 min-w-32 rounded-md border border-neutral-700 bg-neutral-900 py-1 text-sm shadow-xl"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="block w-full px-3 py-1.5 text-left hover:bg-neutral-800"
+              onClick={() => choose(() => onRename?.())}
+            >
+              重命名
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="block w-full px-3 py-1.5 text-left hover:bg-neutral-800"
+              onClick={() => choose(() => {
+                if (running) setPending("close");
+                else onCloseProcess?.();
+              })}
+            >
+              关闭进程
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="block w-full px-3 py-1.5 text-left hover:bg-neutral-800"
+              onClick={() => choose(() => onExport?.())}
+            >
+              导出
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="block w-full px-3 py-1.5 text-left text-red-400 hover:bg-neutral-800"
+              onClick={() => choose(() => setPending("remove"))}
+            >
+              从列表移除
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {pending === "close" ? (
+        <ConfirmDialog
+          title="关闭进程"
+          message={`确定结束会话“${title}”的 pi 进程？对话内容已保存在磁盘上。`}
+          confirmLabel="关闭进程"
+          danger
+          onConfirm={confirmPending}
+          onCancel={() => setPending(null)}
+        />
+      ) : null}
+
+      {pending === "remove" ? (
+        <ConfirmDialog
+          title="移除会话"
+          message={`确定从列表移除会话“${title}”？pi 会话文件会保留在磁盘上。`}
+          confirmLabel="移除"
+          danger
+          onConfirm={confirmPending}
+          onCancel={() => setPending(null)}
+        />
+      ) : null}
+    </div>
+  );
+}

@@ -37,6 +37,19 @@ export interface CommandInfo {
   disabledReason?: string;
 }
 
+export interface ModelOption {
+  provider: string;
+  modelId: string;
+  label?: string;
+}
+
+export interface ModelState {
+  models: ModelOption[];
+  current: ModelOption | null;
+  thinkingLevels: string[];
+  currentThinkingLevel: string | null;
+}
+
 export interface SessionState {
   status: SessionStatus;
   title: string;

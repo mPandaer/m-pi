@@ -6,6 +6,7 @@ import {
   mergeEntries,
   statusFromEvents,
   type CommandInfo,
+  type ModelState,
   type SessionSnapshot,
 } from "../../shared/session.js";
 import { DEFAULT_SESSION_TITLE, isUnread, type SessionSummary } from "../../shared/types.js";
@@ -26,11 +27,15 @@ import { entriesToChat, readHistory, readState } from "./history.js";
 import {
   compact as compactSession,
   fetchCommandTable,
+  fetchModels,
+  fetchThinkingLevels,
   getSessionStats as requestSessionStats,
   setModel as requestSetModel,
   setThinkingLevel as requestSetThinkingLevel,
 } from "./commands.js";
 import { createViewState, flushDraft, reducePiLine, type SessionViewState } from "./events.js";
+
+export type { ModelOption, ModelState } from "../../shared/session.js";
 
 export type ManagerEvent =
   | { type: "view"; sessionId: string; snapshot: SessionSnapshot }
@@ -65,6 +70,7 @@ export interface SessionManager {
   compact(sessionId: string): Promise<void>;
   reload(sessionId: string): Promise<CommandInfo[]>;
   getSessionStats(sessionId: string): Promise<Record<string, unknown>>;
+  getModelState(sessionId: string): Promise<ModelState>;
   setModel(sessionId: string, provider: string, modelId: string): Promise<void>;
   setThinkingLevel(sessionId: string, level: string): Promise<void>;
 }
@@ -722,6 +728,33 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const proc = session.proc;
       if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
       return requestSessionStats(proc.client);
+    },
+
+    async getModelState(sessionId) {
+      const session = await ensureRunning(sessionId);
+      const proc = session.proc;
+      if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
+      const [models, thinkingLevels] = await Promise.all([
+        fetchModels(proc.client),
+        fetchThinkingLevels(proc.client),
+      ]);
+      // 当前选择来自 get_state；字段缺失或读取失败时保持 null，不阻断列表返回。
+      let state: UnknownRecord | null = null;
+      try {
+        state = record(await proc.client.send<unknown>("get_state"));
+      } catch {
+        state = null;
+      }
+      const model = record(state?.model);
+      const current = model !== null
+        && typeof model.provider === "string"
+        && typeof model.modelId === "string"
+        ? { provider: model.provider, modelId: model.modelId }
+        : null;
+      const currentThinkingLevel = typeof state?.thinkingLevel === "string"
+        ? state.thinkingLevel
+        : null;
+      return { models, current, thinkingLevels, currentThinkingLevel };
     },
 
     async setModel(sessionId, provider, modelId) {

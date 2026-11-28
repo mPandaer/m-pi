@@ -54,6 +54,12 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
     return { session };
   });
 
+  app.get("/api/sessions/:id/model-state", async (request) => {
+    const id = sessionId(request.params);
+    if (getSession(deps.db, id) === null) throw new HttpError(404, "not-found", "会话不存在");
+    return deps.manager.getModelState(id);
+  });
+
   app.get("/api/sessions/:id/export", async (request, reply) => {
     const format = (request.query as Record<string, unknown>).format;
     if (format !== "html") throw new HttpError(400, "invalid-body", "format 必须是 html");
