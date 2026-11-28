@@ -6,6 +6,7 @@ import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import { HttpError, sendError } from "./http-errors.js";
 import { registerAuthRoutes } from "./routes/auth.js";
+import { registerFsRoutes } from "./routes/fs.js";
 
 export interface AppDeps {
   config: Config;
@@ -96,6 +97,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   registerAuthRoutes(app, deps);
+  registerFsRoutes(app, deps);
 
   return app;
 }
