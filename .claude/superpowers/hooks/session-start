@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# SessionStart hook for superpowers (project-local install).
+# Adapted from obra/superpowers hooks/session-start for .claude/skills layout.
+
+set -euo pipefail
+
+# Resolve this script's directory without dirname (PATH may be broken at
+# SessionStart; see anthropics/claude-code#43127).
+case "$0" in
+  */*|*\\*) SCRIPT_DIR="${0%[/\\]*}" ;;
+  *) SCRIPT_DIR="." ;;
+esac
+# .claude/superpowers/hooks -> .claude/skills
+SKILLS_ROOT="${SCRIPT_DIR}/../../skills"
+
+skill_md="${SKILLS_ROOT}/using-superpowers/SKILL.md"
+using_superpowers_content="Error reading using-superpowers skill"
+if [ -r "$skill_md" ]; then
+  IFS= read -r -d '' using_superpowers_content < "$skill_md" || true
+  while [[ $using_superpowers_content == *$'\n' ]]; do
+    using_superpowers_content="${using_superpowers_content%$'\n'}"
+  done
+fi
+
+escape_for_json() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    using_superpowers_escaped="$s"
+}
+
+escape_for_json "$using_superpowers_content"
+session_context="<EXTREMELY_IMPORTANT>\nYou have superpowers.\n\n**Below is the full content of your 'using-superpowers' skill - your introduction to using skills. For all other skills, use the 'Skill' tool:**\n\n${using_superpowers_escaped}\n</EXTREMELY_IMPORTANT>"
+
+# Claude Code / BaoCode SessionStart hook output format.
+emit_json() {
+  trap '' PIPE
+  printf "$@" 2>/dev/null || true
+}
+
+emit_json '{\n  "hookSpecificOutput": {\n    "hookEventName": "SessionStart",\n    "additionalContext": "%s"\n  }\n}\n' "$session_context"
+
+exit 0
