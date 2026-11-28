@@ -17,6 +17,8 @@ export interface SessionViewState {
   sawAgentSettled: boolean;
   error: string | null;
   cursor: string | null;
+  // 真实 pi 的 message 事件不携带消息 id；为当前 assistant 消息生成稳定的合成 id。
+  currentAssistantId: string | null;
   // 已收到 message_start 的草稿 id：整条消息在 message_end 前保留在 draft，不进批处理窗口。
   liveDraftIds: Set<string>;
 }
@@ -27,6 +29,7 @@ export function createViewState(): SessionViewState {
   return {
     entries: [], draft: [], pendingExtensions: [], commands: [],
     sawAgentStart: false, sawAgentSettled: false, error: null, cursor: null,
+    currentAssistantId: null,
     liveDraftIds: new Set(),
   };
 }
@@ -53,11 +56,6 @@ function text(value: unknown): string {
   return "";
 }
 
-function authoritativeText(data: UnknownRecord): string {
-  const message = record(data.message);
-  return text(data.content ?? data.text ?? message?.content ?? message?.text);
-}
-
 function upsert(entries: ChatEntry[], entry: ChatEntry): ChatEntry[] {
   const index = entries.findIndex((item) => item.id === entry.id);
   if (index === -1) return [...entries, entry];
@@ -70,25 +68,33 @@ function upsertBy(entries: ChatEntry[], match: (entry: ChatEntry) => boolean, en
   return entries.map((item, at) => at === index ? { ...item, ...entry, id: item.id } : item);
 }
 
-function draftId(messageId: string, contentIndex: number): string {
-  return contentIndex === 0 ? messageId : `${messageId}#${contentIndex}`;
+function contentBlocks(value: unknown): UnknownRecord[] {
+  return Array.isArray(value)
+    ? value.map(record).filter((item): item is UnknownRecord => item !== null)
+    : [];
 }
 
-function ensureDraft(state: SessionViewState, messageId: string, contentIndex: number, type: ChatEntryType): ChatEntry {
-  const id = draftId(messageId, contentIndex);
-  const existingIndex = state.draft.findIndex((entry) => entry.id === id);
-  if (existingIndex !== -1) return state.draft[existingIndex]!;
-  const completed = state.entries.find((entry) => entry.id === id);
-  if (completed !== undefined) {
-    // 上一批 flush 已把草稿写入 entries；后续 delta 必须在此基础上继续累积。
-    const draft = { ...completed };
-    state.draft.push(draft);
-    return draft;
+/** 从完整消息的 content 块中取文本（忽略 thinking/toolCall 块）。 */
+function messageText(message: UnknownRecord): string {
+  const content = message.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    let out = "";
+    for (const block of contentBlocks(content)) {
+      if (typeof block.text === "string") out += block.text;
+    }
+    return out;
   }
-  const entry: ChatEntry = { id, type, text: "" };
-  if (contentIndex !== 0) entry.contentIndex = contentIndex;
-  state.draft.push(entry);
-  return entry;
+  return typeof message.text === "string" ? message.text : "";
+}
+
+/** 从完整消息的 content 块中取思考内容。 */
+function messageThinking(message: UnknownRecord): string {
+  let out = "";
+  for (const block of contentBlocks(message.content)) {
+    if (typeof block.thinking === "string") out += block.thinking;
+  }
+  return out;
 }
 
 function removeDraft(state: SessionViewState, messageId: string): void {
@@ -100,41 +106,47 @@ function removeDraft(state: SessionViewState, messageId: string): void {
   }
 }
 
-function removeDraftBlock(state: SessionViewState, id: string): void {
-  state.draft = state.draft.filter((entry) => entry.id !== id);
-  state.liveDraftIds.delete(id);
-}
-
-function finalizeDraftBlock(
-  state: SessionViewState,
-  id: string,
-  field: "text" | "thinking",
-  content: string,
-): void {
-  const draft = state.draft.find((entry) => entry.id === id);
-  const entry: ChatEntry = {
-    id,
-    type: draft?.type ?? "assistant",
-    text: field === "text" ? content : draft?.text ?? "",
-    ...(field === "thinking" ? { thinking: content } : {}),
-  };
-  if (draft?.contentIndex !== undefined) entry.contentIndex = draft.contentIndex;
-  removeDraftBlock(state, id);
-  state.entries = upsert(state.entries, entry);
-}
-
-function messageEntry(message: UnknownRecord, fallbackId: string): ChatEntry | null {
-  const id = typeof message.id === "string" ? message.id : fallbackId;
-  if (id === "") return null;
-  const role = typeof message.role === "string" ? message.role : "assistant";
-  const type: ChatEntryType =
-    role === "user" ? "user"
-    : role === "toolResult" || role === "bashExecution" ? "tool"
-    : role === "custom" ? "system"
-    : "assistant";
-  const entry: ChatEntry = { id, type, text: text(message.content ?? message.text) };
-  if (typeof message.details !== "undefined") entry.details = message.details;
+/** 取当前 assistant 消息的草稿；真实事件没有消息 id，因此按消息生成一个合成 id。 */
+function ensureAssistantDraft(state: SessionViewState): ChatEntry {
+  if (state.currentAssistantId === null) {
+    state.currentAssistantId = `assistant-${randomUUID()}`;
+  }
+  const id = state.currentAssistantId;
+  const existing = state.draft.find((entry) => entry.id === id);
+  if (existing !== undefined) return existing;
+  // 上一批 flush 已把草稿写入 entries；后续 delta 在该条目基础上继续累积。
+  const completed = state.entries.find((entry) => entry.id === id);
+  const entry: ChatEntry = completed !== undefined ? { ...completed } : { id, type: "assistant", text: "" };
+  state.draft.push(entry);
   return entry;
+}
+
+/** 没有 message_end 就切换到下一条消息时，把上一段草稿落入 entries。 */
+function settleAssistantDraft(state: SessionViewState): void {
+  const id = state.currentAssistantId;
+  if (id === null) return;
+  const draft = state.draft.find((entry) => entry.id === id);
+  if (draft !== undefined) state.entries = upsert(state.entries, draft);
+  removeDraft(state, id);
+  state.currentAssistantId = null;
+}
+
+function addToolCall(state: SessionViewState, value: unknown): void {
+  const call = record(value);
+  if (call === null || typeof call.id !== "string") return;
+  const tool: ChatEntry = {
+    id: `tool-${call.id}`,
+    type: "tool",
+    text: typeof call.name === "string" ? call.name : "",
+    toolCallId: call.id,
+  };
+  if (typeof call.name === "string") tool.toolName = call.name;
+  if (call.arguments !== undefined) tool.details = { arguments: call.arguments };
+  state.entries = upsertBy(
+    state.entries,
+    (entry) => entry.toolCallId === call.id,
+    tool,
+  );
 }
 
 function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord): void {
@@ -148,66 +160,76 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
       state.liveDraftIds.clear();
       return;
     case "message_start": {
-      const messageId = text(data.messageId ?? data.id);
-      if (messageId !== "") {
-        ensureDraft(state, messageId, 0, "assistant");
-        state.liveDraftIds.add(draftId(messageId, 0));
-      }
+      const message = record(data.message);
+      if (message === null || message.role !== "assistant") return;
+      settleAssistantDraft(state);
+      state.currentAssistantId = `assistant-${randomUUID()}`;
+      // 消息未结束前整条流式内容留在 draft，不进入 16ms 批处理窗口。
+      state.liveDraftIds.add(state.currentAssistantId);
       return;
     }
     case "message_update": {
-      const messageId = text(data.messageId ?? data.id);
-      if (messageId === "") return;
-      const index = typeof data.contentIndex === "number" ? data.contentIndex : 0;
-      const delta = text(data.delta ?? data.content);
-      if (delta === "") return;
-      const entry = ensureDraft(state, messageId, index, "assistant");
-      if (data.type === "thinking") {
-        entry.thinking = (entry.thinking ?? "") + delta;
-      } else {
-        entry.text += delta;
+      // 真实 pi：{assistantMessageEvent:{type, contentIndex, delta|content|toolCall}}。
+      const update = record(data.assistantMessageEvent);
+      if (update === null) return;
+      const kind = typeof update.type === "string" ? update.type : "";
+      const entry = ensureAssistantDraft(state);
+      switch (kind) {
+        case "text_delta":
+          entry.text += text(update.delta);
+          return;
+        case "thinking_delta":
+          entry.thinking = (entry.thinking ?? "") + text(update.delta);
+          return;
+        case "text_end": {
+          const content = text(update.content);
+          if (content !== "") entry.text = content;
+          return;
+        }
+        case "thinking_end": {
+          const content = text(update.content);
+          if (content !== "") entry.thinking = content;
+          return;
+        }
+        case "toolcall_end":
+          addToolCall(state, update.toolCall);
+          return;
+        default:
+          // start/done/error/toolcall_start/toolcall_delta 对文本渲染无影响。
+          return;
       }
-      return;
-    }
-    case "text_end":
-    case "thinking_end": {
-      const messageId = text(data.messageId ?? data.id);
-      if (messageId === "") return;
-      const index = typeof data.contentIndex === "number" ? data.contentIndex : 0;
-      finalizeDraftBlock(
-        state, draftId(messageId, index), name === "thinking_end" ? "thinking" : "text",
-        authoritativeText(data),
-      );
-      return;
-    }
-    case "toolcall_end": {
-      const messageId = text(data.messageId ?? data.id);
-      const index = typeof data.contentIndex === "number" ? data.contentIndex : 0;
-      if (messageId !== "") removeDraftBlock(state, draftId(messageId, index));
-      const call = record(data.toolCall) ?? record(data.toolcall);
-      if (call === null || typeof call.id !== "string") return;
-      const tool: ChatEntry = {
-        id: `tool-${call.id}`,
-        type: "tool",
-        text: typeof call.name === "string" ? call.name : "",
-        toolCallId: call.id,
-      };
-      if (typeof call.name === "string") tool.toolName = call.name;
-      if (call.arguments !== undefined) tool.details = { arguments: call.arguments };
-      state.entries = upsertBy(
-        state.entries,
-        (entry) => entry.toolCallId === call.id,
-        tool,
-      );
-      return;
     }
     case "message_end": {
       const message = record(data.message) ?? record(data.entry);
-      if (message === null) return;
-      const entry = messageEntry(message, text(data.messageId ?? data.id));
-      if (entry === null) return;
-      removeDraft(state, entry.id);
-      state.entries = upsert(state.entries, entry);
+      if (message === null || message.role !== "assistant") return;
+      // 真实 pi 的失败 assistant 消息 content 为空，错误在 stopReason/errorMessage 上。
+      const stopReason = typeof message.stopReason === "string" ? message.stopReason : "";
+      const providerError = typeof message.errorMessage === "string" ? message.errorMessage : "";
+      if (stopReason === "error" && providerError !== "") {
+        state.error = providerError;
+        state.entries = mergeEntries(state.entries, [{
+          id: `temporary-${randomUUID()}`,
+          type: "system",
+          text: `模型调用失败：${providerError}`,
+          temporary: true,
+          details: { kind: "provider-error" },
+        }]);
+      }
+      // 完整消息是权威来源：用各内容块重建文本/思考，并补上工具卡片。
+      for (const block of contentBlocks(message.content)) {
+        if (block.type === "toolCall") addToolCall(state, block);
+      }
+      const id = state.currentAssistantId ?? `assistant-${randomUUID()}`;
+      const entry: ChatEntry = { id, type: "assistant", text: messageText(message) };
+      const thinking = messageThinking(message);
+      if (thinking !== "") entry.thinking = thinking;
+      if (message.details !== undefined) entry.details = message.details;
+      removeDraft(state, id);
+      state.currentAssistantId = null;
+      // 只有工具调用、没有文本/思考的消息不生成空 assistant 行。
+      if (entry.text !== "" || entry.thinking !== undefined) {
+        state.entries = upsert(state.entries, entry);
+      }
       return;
     }
     case "tool_execution_start":

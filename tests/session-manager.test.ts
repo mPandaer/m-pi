@@ -471,8 +471,8 @@ it("流式事件进入快照草稿并标记运行中", async () => {
       match: "prompt", response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
-        { type: "message_start", messageId: "m1" },
-        { type: "message_update", messageId: "m1", contentIndex: 0, delta: "运行中" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "运行中" } },
       ],
     }],
   } });
@@ -494,9 +494,9 @@ it("message_end 立即用权威内容替换草稿并结束运行态", async () =
       match: "prompt", response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
-        { type: "message_start", messageId: "m1" },
-        { type: "message_update", messageId: "m1", contentIndex: 0, delta: "临时" },
-        { type: "message_end", message: { id: "m1", role: "assistant", content: "最终" } },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "临时" } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "最终" }] } },
         { type: "agent_settled" },
       ],
     }],
@@ -505,13 +505,100 @@ it("message_end 立即用权威内容替换草稿并结束运行态", async () =
     const session = await ctx.manager.create({ projectPath: ctx.projectPath });
     await ctx.manager.prompt(session.id, "开始");
     const snapshot = ctx.manager.getSnapshot(session.id)!;
-    expect(snapshot.entries.find((entry) => entry.id === "m1")?.text).toBe("最终");
+    expect(snapshot.entries.find((entry) => entry.type === "assistant")?.text).toBe("最终");
     expect(snapshot.draft).toEqual([]);
     expect(snapshot.state.status).toBe("completed-read");
   } finally {
     await ctx.manager.shutdown();
   }
 });
+
+it("真实 message_update/message_end 渲染 assistant 文本与思考，reopen 从历史恢复", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-stream-"));
+  const projectPath = join(dir, "project");
+  mkdirSync(projectPath);
+  const sessionFile = join(dir, "s.jsonl");
+  const history = [{
+    id: "a1", parentId: null, type: "message",
+    message: {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "先想完整" },
+        { type: "text", text: "最终回复" },
+      ],
+    },
+  }];
+  const scenarioPath = join(dir, "scenario.json");
+  writeFileSync(scenarioPath, JSON.stringify({
+    version: "1.7.0",
+    state: {
+      sessionFile, leafId: "a1", sessionId: "s1",
+      thinkingLevel: "low", isStreaming: false, isCompacting: false,
+    },
+    entries: [],
+    steps: [{
+      match: "prompt",
+      response: { disposition: "started" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "先想" } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "最终" } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "回复" } },
+        { type: "message_end", message: { role: "assistant", content: history[0]!.message.content } },
+        { type: "agent_settled" },
+      ],
+    }],
+  }));
+  // 第一次进程的 get_entries 返回空（新会话）；reopen 的第二次进程返回历史。
+  const flag = join(dir, "history.flag");
+  const scriptPath = join(dir, "history.mjs");
+  writeFileSync(scriptPath, `
+    import { existsSync, writeFileSync } from "node:fs";
+    const flag = ${JSON.stringify(flag)};
+    const history = ${JSON.stringify(history)};
+    process.stdin.on("data", (chunk) => {
+      for (const line of String(chunk).split("\\n")) {
+        if (line === "") continue;
+        let command;
+        try { command = JSON.parse(line); } catch { continue; }
+        if (command.type !== "get_entries") continue;
+        const entries = existsSync(flag) ? history : [];
+        writeFileSync(flag, "1");
+        process.stdout.write(JSON.stringify({
+          id: command.id, type: "response", command: "get_entries", success: true,
+          data: { entries, leafId: entries.length > 0 ? "a1" : null },
+        }) + "\\n");
+      }
+    });
+    await import(${JSON.stringify(pathToFileURL(fakePi).href)});
+  `);
+  const db = openDatabase(join(dir, "m.db"));
+  insertProject(db, {
+    path: projectPath, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const manager = createSessionManager({
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    launcher: { path: process.execPath, args: [scriptPath, scenarioPath] },
+  });
+  try {
+    const session = await manager.create({ projectPath });
+    await manager.prompt(session.id, "开始");
+    const live = manager.getSnapshot(session.id)!.entries.find((entry) => entry.type === "assistant");
+    expect(live?.text).toBe("最终回复");
+    expect(live?.thinking).toBe("先想完整");
+
+    // create 不读取历史；reopen 前让假 pi 的 get_entries 返回已落盘的 assistant 消息。
+    writeFileSync(flag, "1");
+    await manager.closeSession(session.id);
+    const reopened = await manager.open(session.id);
+    const restored = reopened.entries.find((entry) => entry.type === "assistant");
+    expect(restored?.text).toBe("最终回复");
+    expect(restored?.thinking).toBe("先想完整");
+  } finally {
+    await manager.shutdown();
+  }
+}, 15_000);
 
 it("未结束的流式草稿在 16ms 批处理窗口后进入 entries", async () => {
   const ctx = context({ scenario: {
@@ -520,7 +607,7 @@ it("未结束的流式草稿在 16ms 批处理窗口后进入 entries", async ()
       match: "prompt", response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
-        { type: "message_update", messageId: "m1", contentIndex: 0, delta: "草稿" },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "草稿" } },
       ],
     }],
   } });
@@ -543,7 +630,7 @@ it("草稿期间出现即时事件后仍会在批处理窗口内 flush", async (
     steps: [{
       match: "prompt", response: { disposition: "accepted" },
       events: [
-        { type: "message_update", messageId: "m1", contentIndex: 0, delta: "草稿" },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "草稿" } },
         { type: "agent_start" },
       ],
     }],

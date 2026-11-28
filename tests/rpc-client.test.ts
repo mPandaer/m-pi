@@ -201,7 +201,10 @@ it("假 pi 先输出步骤事件再输出响应，且步骤只消费一次", asy
       steps: [{
         match: "prompt",
         response: { disposition: "handled" },
-        events: [{ type: "agent_start" }, { type: "message_update", delta: "hi" }],
+        events: [
+          { type: "agent_start" },
+          { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hi" } },
+        ],
       }],
       exitAfterEvents: false,
     }));
@@ -216,7 +219,7 @@ it("假 pi 先输出步骤事件再输出响应，且步骤只消费一次", asy
     expect(lines).toEqual([
       { id: 1, type: "response", command: "get_state", success: true, data: state },
       { type: "agent_start" },
-      { type: "message_update", delta: "hi" },
+      { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hi" } },
       { id: 2, type: "response", command: "prompt", success: true, data: { disposition: "handled" } },
       { id: 3, type: "response", command: "get_entries", success: true, data: { entries, leafId: "e3" } },
       { id: 4, type: "response", command: "get_commands", success: true, data: { commands: [] } },

@@ -36,6 +36,13 @@ interface ProbeReport {
   commands: CommandShape[] | null;
   snapshot: { state: SessionState; entries: number } | null;
   export: { path: string | null; exists: boolean } | null;
+  streaming: {
+    prompted: boolean;
+    deltaSeen: boolean;
+    assistantText: string | null;
+    completed: boolean;
+    error: string | null;
+  } | null;
   historyEvidence: boolean;
   missing: string[];
   notes: string[];
@@ -55,6 +62,20 @@ function resolvePiPath(argv: string[]): string {
   }
   const managed = join(homedir(), ".pi", "agent", "bin", "pi");
   return existsSync(managed) ? managed : "pi";
+}
+
+/**
+ * `--prompt [text]` 触发一次真实模型调用，用于验证事件流式渲染。
+ * 未提供时跳过（契约探测默认不发 prompt，避免不必要的模型调用）。
+ */
+function promptArgument(argv: string[]): string | null {
+  const index = argv.indexOf("--prompt");
+  if (index < 0) return null;
+  const value = argv[index + 1];
+  if (value === undefined || value === "" || value.startsWith("--")) {
+    return "Reply with the single word: pong";
+  }
+  return value;
 }
 
 function probeConfig(piPath: string, dbPath: string, logDir: string): Config {
@@ -88,7 +109,7 @@ async function main(): Promise<number> {
     }
     writeReport({
       piPath, piVersion: null, ok: false, modelState: null, commands: null, snapshot: null,
-      export: null, historyEvidence: false, missing: ["pi"], notes: [], error: errorMessage(error),
+      export: null, streaming: null, historyEvidence: false, missing: ["pi"], notes: [], error: errorMessage(error),
     });
     return 1;
   }
@@ -101,6 +122,7 @@ async function main(): Promise<number> {
     commands: null,
     snapshot: null,
     export: null,
+    streaming: null,
     historyEvidence: false,
     missing: [],
     notes: [],
@@ -163,6 +185,63 @@ async function main(): Promise<number> {
     } catch (error) {
       report.notes.push(`exportHtml 失败：${errorMessage(error)}`);
     }
+
+    const promptMessage = promptArgument(process.argv.slice(2));
+    if (promptMessage !== null) {
+      const streaming = {
+        prompted: true,
+        deltaSeen: false,
+        assistantText: null as string | null,
+        completed: false,
+        error: null as string | null,
+      };
+      report.streaming = streaming;
+      const unsubscribe = localManager.subscribe((event) => {
+        if (event.type !== "view" || event.sessionId !== session.id) return;
+        if (event.snapshot.draft.some((entry) => entry.type === "assistant" && entry.text !== "")) {
+          streaming.deltaSeen = true;
+        }
+      });
+      try {
+        await localManager.prompt(session.id, promptMessage);
+        const deadline = Date.now() + 90_000;
+        while (Date.now() < deadline) {
+          const snap = localManager.getSnapshot(session.id);
+          if (snap !== null) {
+            const failure = snap.entries.find((entry) => {
+              const details = entry.details;
+              return entry.type === "system" && entry.temporary === true
+                && typeof details === "object" && details !== null
+                && (details as Record<string, unknown>).kind === "provider-error";
+            });
+            if (failure !== undefined) {
+              streaming.error = failure.text;
+              break;
+            }
+            const assistant = [...snap.entries].reverse().find(
+              (entry) => entry.type === "assistant" && entry.text !== "",
+            );
+            if (assistant !== undefined) {
+              streaming.assistantText = assistant.text;
+              streaming.completed = snap.state.status !== "running";
+              if (streaming.completed) break;
+            }
+            if (snap.state.error !== null) {
+              streaming.error = snap.state.error;
+              break;
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        if (streaming.assistantText === null && streaming.error === null) {
+          streaming.error = "等待 assistant 文本超时（90s）";
+        }
+      } catch (error) {
+        streaming.error = errorMessage(error);
+      } finally {
+        unsubscribe();
+      }
+    }
   } catch (error) {
     report.error = errorMessage(error);
   } finally {
@@ -187,6 +266,7 @@ async function main(): Promise<number> {
   if (report.commands === null) missing.push("commands");
   if (report.snapshot === null) missing.push("snapshot.state");
   if (report.export === null || !report.export.exists) missing.push("export.path");
+  if (report.streaming !== null && report.streaming.assistantText === null) missing.push("streaming");
   if (report.error !== undefined) missing.push("session");
 
   report.ok = missing.length === 0;
@@ -201,8 +281,8 @@ main().then(
   (error: unknown) => {
     writeReport({
       piPath: resolvePiPath(process.argv.slice(2)), piVersion: null, ok: false, modelState: null,
-      commands: null, snapshot: null, export: null, historyEvidence: false,
-      missing: ["probe"], notes: [], error: errorMessage(error),
+      commands: null, snapshot: null, export: null, streaming: null,
+      historyEvidence: false, missing: ["probe"], notes: [], error: errorMessage(error),
     });
     process.exitCode = 1;
   },

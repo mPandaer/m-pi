@@ -60,6 +60,16 @@ function contentText(value: unknown): string {
   return "";
 }
 
+function contentThinking(value: unknown): string {
+  if (!Array.isArray(value)) return "";
+  let thinking = "";
+  for (const part of value) {
+    const item = record(part);
+    if (item !== null && typeof item.thinking === "string") thinking += item.thinking;
+  }
+  return thinking;
+}
+
 function entryText(entry: PiEntry, message: UnknownRecord | null): string {
   const content = message !== null ? message.content : undefined;
   const text = contentText(content);
@@ -74,6 +84,8 @@ function chatEntry(id: string, type: ChatEntryType, text: string, message: Unkno
     if (typeof message.toolCallId === "string") chat.toolCallId = message.toolCallId;
     if (typeof message.toolName === "string") chat.toolName = message.toolName;
     if (message.details !== undefined) chat.details = message.details;
+    const thinking = contentThinking(message.content);
+    if (thinking !== "") chat.thinking = thinking;
   }
   return chat;
 }

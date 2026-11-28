@@ -126,6 +126,24 @@ it("get_entries 返回平面当前分支时按 id 顺序使用", async () => {
   expect(result.cursor).toBe("b");
 });
 
+it("assistant content 块中的 thinking 在 reopen 后保留", () => {
+  const chat = entriesToChat([
+    {
+      id: "a",
+      parentId: null,
+      type: "message",
+      role: "assistant",
+      message: {
+        content: [
+          { type: "thinking", thinking: "先想" },
+          { type: "text", text: "回答" },
+        ],
+      },
+    },
+  ]);
+  expect(chat[0]).toMatchObject({ type: "assistant", text: "回答", thinking: "先想" });
+});
+
 it("role 映射覆盖工具、bash、custom 与 system，系统提示不渲染", () => {
   const chat = entriesToChat([
     { id: "u", parentId: null, type: "message", role: "user", message: { content: "u" } },

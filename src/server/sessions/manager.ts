@@ -400,6 +400,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     )) {
       session.view.sawAgentSettled = true;
       session.view.liveDraftIds.clear();
+      session.view.currentAssistantId = null;
       session.view.error = "pi 进程异常退出";
       if (getSession(db, session.id) !== null) {
         updateSession(db, session.id, {
@@ -421,8 +422,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       sessionArgs,
       logPath: join(config.logDir, `${session.id}.log`),
       onLine: (line) => handleLine(session, line),
-      onRequest: (id, method) => {
-        if (method === "prompt") session.promptRequestId = id;
+      onRequest: (id, type) => {
+        if (type === "prompt") session.promptRequestId = id;
       },
       onExit: (code, signal) => {
         handleExit(session, code, signal);
@@ -471,6 +472,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.view.cursor = history.cursor;
         session.view.draft = [];
         session.view.liveDraftIds.clear();
+        session.view.currentAssistantId = null;
         session.view.pendingExtensions = [];
         session.view.sawAgentStart = false;
         session.view.sawAgentSettled = false;
@@ -545,6 +547,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (session.view.sawAgentStart && !session.view.sawAgentSettled) {
       session.view.sawAgentSettled = true;
       session.view.liveDraftIds.clear();
+      session.view.currentAssistantId = null;
       if (getSession(db, session.id) !== null) {
         updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
       }
@@ -564,6 +567,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         stopFlusher(session);
         session.view.draft = [];
         session.view.liveDraftIds.clear();
+        session.view.currentAssistantId = null;
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: false });
         }

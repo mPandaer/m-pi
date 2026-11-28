@@ -10,8 +10,8 @@ const runningScenario = {
     match: "prompt", response: { disposition: "accepted" },
     events: [
       { type: "agent_start" },
-      { type: "message_start", messageId: "m1" },
-      { type: "message_update", messageId: "m1", contentIndex: 0, delta: "running" },
+      { type: "message_start", message: { role: "assistant", content: [] } },
+      { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "running" } },
     ],
   }],
 };

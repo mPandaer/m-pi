@@ -10,13 +10,19 @@
 
 ## 结论摘要
 
-**当前适配层的 RPC 协议与真实 pi 不兼容，探测无法通过。** 真实 pi 的 RPC 命令/响应使用 `type` 字段分派，而 `src/server/rpc/client.ts` 发送 `method` + `params`、解析 `result`。真实 pi 对应用发出的每条命令都返回：
+### 修正前（历史记录）
+
+**当时适配层的 RPC 协议与真实 pi 不兼容，探测无法通过。** 真实 pi 的 RPC 命令/响应使用 `type` 字段分派，而 `src/server/rpc/client.ts` 发送 `method` + `params`、解析 `result`。真实 pi 对应用发出的每条命令都返回：
 
 ```json
 {"id":1,"type":"response","success":false,"error":"Unknown command: undefined"}
 ```
 
-因此 `createSessionManager().create()` 在 `readState` 阶段即失败，`getModelState`、`get_commands`、`get_entries`、`export_html` 均无法验证。这不是字段级差异，而是协议信封差异，修复会触及 `src/server/rpc/client.ts`、`tests/fixtures/fake-pi.mjs` 及大量依赖假 pi 的测试，超出本任务允许修改的文件范围，需要先做范围决策。
+因此 `createSessionManager().create()` 在 `readState` 阶段即失败，`getModelState`、`get_commands`、`get_entries`、`export_html` 均无法验证。这不是字段级差异，而是协议信封差异。
+
+### 修正后（2026-11-28，commit e656d2f）
+
+`src/server/rpc/client.ts` 已改为真实 pi 的信封：发送 `{id, type, ...fields}`，解析 `{type:"response", command, success, data|error}`；`extension_ui_response` 通过不期待响应的写入发送。在真实 pi 1.7.0 上重跑 `scripts/pi-contract.ts`，结果 `ok: true`、`missing: []`，`get_state` / `get_commands` / `get_available_models` / `get_entries` / `export_html` 均返回预期形状。事件层的 `message_update` 嵌套 `assistantMessageEvent` 也已按真实协议处理（见下文“事件”）。
 
 ## 实测协议形状
 
@@ -140,7 +146,13 @@
 
 ### 事件
 
-真实 pi 事件继承自 `AgentSessionEvent`，事件名（`agent_start`、`agent_settled`、`message_start/update/end`、`tool_execution_*`、`entry_appended`、`session_info_changed`、`compaction_*` 等）与 `src/server/sessions/events.ts` 消费的名称基本一致；`message_update` 内层是 `assistantMessageEvent`，顶层 `text_end`/`thinking_end`/`toolcall_end` 是否存在需在协议修正后实测。事件层暂未发现阻塞性差异。
+真实 pi 事件继承自 `AgentSessionEvent`；事件名（`agent_start`、`agent_settled`、`message_start/update/end`、`tool_execution_*`、`entry_appended`、`session_info_changed`、`compaction_*` 等）与 `src/server/sessions/events.ts` 消费的名称一致，但 `message_*` 的负载形状与最初实现不同：
+
+- `message_start` / `message_end` 只带 `{type, message}`，消息本身没有 `id`；
+- `message_update` 为 `{type, usage, assistantMessageEvent:{type:"text_delta"|"thinking_delta"|"toolcall_*"|"text_end"|"thinking_end"|..., contentIndex, delta|content|toolCall}}`，没有顶层 `messageId` / `contentIndex` / `delta` / `type:"thinking"`；
+- `text_end` / `thinking_end` / `toolcall_end` 是嵌套事件，不是顶层会话事件。
+
+`events.ts` 已为当前 assistant 消息生成合成 id：`message_start` 建立、delta 追加、`message_end.message` 用完整 content 块权威替换；`thinking` 块归入 `ChatEntry.thinking`，reopen 时 `entriesToChat` 也从 content 块恢复。fake pi 与 e2e 场景已同步为嵌套形状，并有回归测试覆盖实时渲染与 reopen。
 
 ## 适配层差异表
 
@@ -162,25 +174,26 @@
    - 缺失/非法字段降级为 `null` / `[]`；
    - 模型 ID 同时接受 `modelId` 与真实 pi 的 `id`；
    - `getModelState` 改为使用它。
-2. `manager.exportHtml` 的返回值兼容 `{path}`、`{content}` 与直接 HTML 字符串；发送参数同时带 `path` 与真实 pi 的 `outputPath`（协议修正后可直接工作）。
+2. `manager.exportHtml` 的返回值兼容 `{path}`、`{content}` 与直接 HTML 字符串；协议修正后发送参数只带真实 pi 的 `outputPath`。
 3. 新增 `tests/pi-contract-shape.test.ts` 作为上述行为的回归基线。
 
-这些改动不改变协议信封，因此不能解除当前阻塞。
+上述为探测当时的字段级适配；当时未改变协议信封。随后在 commit e656d2f 中完成了协议信封修正与事件层修正（嵌套 `assistantMessageEvent`），原阻塞已解除。
 
-## 未验证项
+## 已验证项（修正后）
 
-协议信封不兼容导致以下内容未能在真实 pi 上验证，需在修正客户端后重跑：
+在真实 pi 1.7.0 上重跑 `scripts/pi-contract.ts`（服务器 `/opt/m-pi`），结果 `ok: true`、`missing: []`：
 
-- `getModelState` 的真实取值（model/current/thinkingLevels）；
+- `getModelState` 的真实取值（models/current/thinkingLevels）；
 - `refreshCommands` 的真实命令表与 `argumentHint`；
 - 快照 `state` 与历史 `entries`/`leafId`；
-- `exportHtml` 真实路径。
+- `exportHtml` 真实路径（`data.path`，文件存在）；
+- `--prompt` 模式的真实流式调用：`deltaSeen: true`、`assistantText: "pong"`、`completed: true`（2026-11-28 实测）。若模型不可用，报告会带 `streaming.error` 且 `missing: ["streaming"]`，不会声称通过。
 
-## 后续选项（需决策）
+## 后续选项（历史记录，已执行）
 
-1. **扩大范围重写 RPC 客户端（推荐）**：修改 `src/server/rpc/client.ts` 的命令编码与响应解包，更新 `tests/fixtures/fake-pi.mjs` 与相关测试，再运行本探测与 Task 4 冒烟。影响面较大但路径明确。
-2. **引入兼容层**：在客户端内部同时识别两种信封。真实 pi 仍只接受 `type`，因此最终仍需发送 `type`，兼容层只剩响应侧意义，价值有限。
-3. **更换目标的 pi 构建**：已核对 1.4.0、1.6.0、1.7.0 均使用 `type` 协议，不存在可直接匹配当前 `method` 协议的目标版本。
+1. **扩大范围重写 RPC 客户端（已采用）**：已修改客户端编码/解包、fake pi 与相关测试，并重跑探测。
+2. **引入兼容层（未采用）**：真实 pi 只接受 `type`，兼容层价值有限。
+3. **更换 pi 构建（未采用）**：1.4.0、1.6.0、1.7.0 均使用 `type` 协议。
 
 ## 临时文件与清理
 

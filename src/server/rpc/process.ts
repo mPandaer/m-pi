@@ -23,7 +23,7 @@ export interface SpawnPiOptions {
   sessionArgs: string[];
   logPath: string;
   onLine: (line: string) => void;
-  onRequest?: (id: number, method: string) => void;
+  onRequest?: (id: number, type: string) => void;
   onExit: (code: number | null, signal: NodeJS.Signals | null) => void;
 }
 

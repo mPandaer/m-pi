@@ -10,15 +10,15 @@ it("handled 系统行不进入运行态，随后 agent_start 进入运行态", (
   expect(state.sawAgentStart).toBe(true);
 });
 
-it("按 contentIndex 合并 delta，end 事件用权威内容替换", () => {
+it("真实 message_update 增量合并，message_end 用权威内容替换", () => {
   const state = createViewState();
-  reducePiLine(state, { kind: "event", name: "message_start", data: { messageId: "m1" } });
-  reducePiLine(state, { kind: "event", name: "message_update", data: { messageId: "m1", contentIndex: 0, delta: "你" } });
-  reducePiLine(state, { kind: "event", name: "message_update", data: { messageId: "m1", contentIndex: 0, delta: "好" } });
+  reducePiLine(state, { kind: "event", name: "message_start", data: { message: { role: "assistant", content: [] } } });
+  reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "你" } } });
+  reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "好" } } });
   expect(state.draft[0]!.text).toBe("你好");
-  reducePiLine(state, { kind: "event", name: "message_end", data: { message: { id: "m1", role: "assistant", content: "你好！" } } });
+  reducePiLine(state, { kind: "event", name: "message_end", data: { message: { role: "assistant", content: [{ type: "text", text: "你好！" }] } } });
   flushDraft(state);
-  expect(state.entries.find((e) => e.id === "m1")!.text).toBe("你好！");
+  expect(state.entries.find((e) => e.type === "assistant")!.text).toBe("你好！");
   expect(state.draft).toEqual([]);
 });
 
@@ -85,28 +85,39 @@ it("agent_settled 结束运行态", () => {
   expect(state.sawAgentSettled).toBe(true);
 });
 
-it("text_end 用权威内容替换草稿并写入 entries", () => {
+it("嵌套 text_end 用权威内容替换草稿", () => {
   const state = createViewState();
-  reducePiLine(state, { kind: "event", name: "message_update", data: { messageId: "m1", contentIndex: 0, delta: "草" } });
-  reducePiLine(state, { kind: "event", name: "text_end", data: { messageId: "m1", contentIndex: 0, content: "草稿正文" } });
-  expect(state.entries.find((entry) => entry.id === "m1")?.text).toBe("草稿正文");
+  reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "草" } } });
+  reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_end", contentIndex: 0, content: "草稿正文" } } });
+  flushDraft(state);
+  expect(state.entries.find((entry) => entry.type === "assistant")?.text).toBe("草稿正文");
   expect(state.draft).toEqual([]);
 });
 
-it("thinking delta 按 contentIndex 进入 thinking 字段，thinking_end 用权威内容替换", () => {
+it("嵌套 thinking_delta 进入 thinking 字段，thinking_end 用权威内容替换", () => {
   const state = createViewState();
-  reducePiLine(state, { kind: "event", name: "message_update", data: { messageId: "m1", contentIndex: 1, type: "thinking", delta: "思考" } });
-  expect(state.draft[0]).toMatchObject({ contentIndex: 1, thinking: "思考" });
-  reducePiLine(state, { kind: "event", name: "thinking_end", data: { messageId: "m1", contentIndex: 1, content: "完整思考" } });
-  expect(state.entries.find((entry) => entry.id === "m1#1")?.thinking).toBe("完整思考");
+  reducePiLine(state, { kind: "event", name: "message_update", data: {
+    assistantMessageEvent: { type: "thinking_delta", contentIndex: 1, delta: "思考" },
+  } });
+  expect(state.draft[0]).toMatchObject({ thinking: "思考" });
+  reducePiLine(state, { kind: "event", name: "message_update", data: {
+    assistantMessageEvent: { type: "thinking_end", contentIndex: 1, content: "完整思考" },
+  } });
+  flushDraft(state);
+  expect(state.entries.find((entry) => entry.thinking === "完整思考")).toBeDefined();
 });
 
-it("toolcall delta 与 toolcall_end 生成工具卡片", () => {
+it("嵌套 toolcall_end 生成工具卡片", () => {
   const state = createViewState();
-  reducePiLine(state, { kind: "event", name: "message_update", data: { messageId: "m1", contentIndex: 2, type: "toolcall", delta: "bash" } });
-  reducePiLine(state, { kind: "event", name: "toolcall_end", data: {
-    messageId: "m1", contentIndex: 2,
-    toolCall: { id: "t2", name: "bash", arguments: { command: "ls" } },
+  reducePiLine(state, { kind: "event", name: "message_update", data: {
+    assistantMessageEvent: { type: "toolcall_start", contentIndex: 2 },
+  } });
+  reducePiLine(state, { kind: "event", name: "message_update", data: {
+    assistantMessageEvent: {
+      type: "toolcall_end",
+      contentIndex: 2,
+      toolCall: { id: "t2", name: "bash", arguments: { command: "ls" } },
+    },
   } });
   expect(state.entries.find((entry) => entry.toolCallId === "t2")).toMatchObject({ toolName: "bash" });
 });
@@ -143,11 +154,33 @@ it("flushDraft 按 id 覆盖同 id 条目且不重复", () => {
   expect(state.draft).toEqual([]);
 });
 
-it("message_end 覆盖同 id 的旧条目", () => {
+it("message_end 用权威内容替换流式草稿且不产生重复条目", () => {
   const state = createViewState();
-  state.entries = [{ id: "m1", type: "assistant", text: "旧内容" }];
-  reducePiLine(state, { kind: "event", name: "message_end", data: { message: { id: "m1", role: "assistant", content: "新内容" } } });
-  expect(state.entries.find((entry) => entry.id === "m1")?.text).toBe("新内容");
+  reducePiLine(state, { kind: "event", name: "message_start", data: { message: { role: "assistant", content: [] } } });
+  reducePiLine(state, { kind: "event", name: "message_update", data: {
+    assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "旧内容" },
+  } });
+  expect(state.draft[0]?.text).toBe("旧内容");
+  reducePiLine(state, { kind: "event", name: "message_end", data: {
+    message: { role: "assistant", content: [{ type: "text", text: "新内容" }] },
+  } });
+  expect(state.entries.find((entry) => entry.type === "assistant")?.text).toBe("新内容");
+  expect(state.entries.filter((entry) => entry.type === "assistant")).toHaveLength(1);
+  expect(state.draft).toEqual([]);
+});
+
+it("assistant 错误消息生成临时系统行并记录错误", () => {
+  const state = createViewState();
+  reducePiLine(state, { kind: "event", name: "message_end", data: {
+    message: {
+      role: "assistant", content: [], stopReason: "error",
+      errorMessage: "auth_unavailable: Invalid API key",
+    },
+  } });
+  expect(state.error).toBe("auth_unavailable: Invalid API key");
+  expect(state.entries.find((entry) => entry.type === "system")?.text)
+    .toBe("模型调用失败：auth_unavailable: Invalid API key");
+  expect(state.entries.some((entry) => entry.type === "assistant")).toBe(false);
 });
 
 it("未知事件与解析错误不改变视图", () => {
@@ -159,26 +192,34 @@ it("未知事件与解析错误不改变视图", () => {
   expect(state.pendingExtensions).toEqual([]);
 });
 
-it("text_end 从嵌套 message 中取权威内容", () => {
+it("message_end 从 content 块重建 assistant 文本与思考", () => {
   const state = createViewState();
+  reducePiLine(state, { kind: "event", name: "message_start", data: { message: { role: "assistant", content: [] } } });
   reducePiLine(state, { kind: "event", name: "message_update", data: {
-    messageId: "m2", contentIndex: 0, content: { type: "text", text: "片段" },
+    assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "片段" },
   } });
-  expect(state.draft[0]?.text).toBe("片段");
-  reducePiLine(state, { kind: "event", name: "text_end", data: {
-    messageId: "m2", contentIndex: 0, message: { content: "完整内容" },
+  reducePiLine(state, { kind: "event", name: "message_update", data: {
+    assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "先想" },
   } });
-  expect(state.entries.find((entry) => entry.id === "m2")?.text).toBe("完整内容");
+  reducePiLine(state, { kind: "event", name: "message_end", data: {
+    message: { role: "assistant", content: [
+      { type: "thinking", thinking: "先想完整" },
+      { type: "text", text: "完整内容" },
+    ] },
+  } });
+  const entry = state.entries.find((item) => item.type === "assistant")!;
+  expect(entry.text).toBe("完整内容");
+  expect(entry.thinking).toBe("先想完整");
 });
 
 it("跨两次 flush 的 delta 累积到同一条目", () => {
   const state = createViewState();
-  reducePiLine(state, { kind: "event", name: "message_update", data: { messageId: "m3", contentIndex: 0, delta: "你" } });
+  reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "你" } } });
   flushDraft(state);
-  expect(state.entries.find((entry) => entry.id === "m3")?.text).toBe("你");
-  reducePiLine(state, { kind: "event", name: "message_update", data: { messageId: "m3", contentIndex: 0, delta: "好" } });
+  expect(state.entries.find((entry) => entry.type === "assistant")?.text).toBe("你");
+  reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "好" } } });
   expect(state.draft[0]?.text).toBe("你好");
   flushDraft(state);
-  expect(state.entries.filter((entry) => entry.id === "m3")).toHaveLength(1);
-  expect(state.entries.find((entry) => entry.id === "m3")?.text).toBe("你好");
+  expect(state.entries.filter((entry) => entry.type === "assistant")).toHaveLength(1);
+  expect(state.entries.find((entry) => entry.type === "assistant")?.text).toBe("你好");
 });

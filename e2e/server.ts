@@ -77,13 +77,13 @@ const scenario = {
       response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
-        { type: "message_start", messageId: "slow-1" },
-        { type: "message_update", messageId: "slow-1", contentIndex: 0, delta: "后台" },
-        { type: "message_update", messageId: "slow-1", contentIndex: 0, delta: "运行" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "后台" } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "运行" } },
       ],
       delayMs: 1500,
       delayedEvents: [
-        { type: "message_end", message: { id: "slow-1", role: "assistant", content: "后台运行完成" } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "后台运行完成" }] } },
         { type: "agent_settled" },
       ],
     },
@@ -93,8 +93,8 @@ const scenario = {
       response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
-        { type: "message_start", messageId: "ext-1" },
-        { type: "message_update", messageId: "ext-1", contentIndex: 0, delta: "等待确认" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "等待确认" } },
         {
           type: "extension_ui_request",
           id: "ext-1",
@@ -110,7 +110,7 @@ const scenario = {
       response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
-        { type: "message_end", message: { id: "deploy-1", role: "assistant", content: "部署命令已收到" } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "部署命令已收到" }] } },
         { type: "agent_settled" },
       ],
     },
@@ -119,10 +119,10 @@ const scenario = {
       response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
-        { type: "message_start", messageId: "hello-1" },
-        { type: "message_update", messageId: "hello-1", contentIndex: 0, delta: "流式" },
-        { type: "message_update", messageId: "hello-1", contentIndex: 0, delta: "回复" },
-        { type: "message_end", message: { id: "hello-1", role: "assistant", content: "流式回复" } },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "流式" } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "回复" } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "流式回复" }] } },
         { type: "tool_execution_start", toolCallId: "bash-1", toolName: "bash" },
         {
           type: "tool_execution_end",
@@ -144,7 +144,7 @@ const scenario = {
       match: "extension_ui_response",
       response: {},
       events: [
-        { type: "message_end", message: { id: "ext-1", role: "assistant", content: "等待确认" } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "等待确认" }] } },
         { type: "notify", message: "扩展已确认" },
         { type: "agent_settled" },
       ],
