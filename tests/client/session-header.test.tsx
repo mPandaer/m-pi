@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import type { ModelState } from "../../src/shared/session.js";
 import { ModelPicker } from "../../client/src/components/ModelPicker.js";
 import { SessionHeader } from "../../client/src/components/SessionHeader.js";
+import { useSessionStore } from "../../client/src/store/session.js";
 
 function renderHeader(overrides: Partial<Parameters<typeof SessionHeader>[0]> = {}) {
   const handlers = {
@@ -58,16 +59,42 @@ it("菜单里的重命名、关闭进程与导出调用对应 handler", () => {
 
   fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
+  expect(handlers.onRename).not.toHaveBeenCalled();
+  fireEvent.click(within(screen.getByRole("dialog", { name: "重命名会话" })).getByRole("button", { name: "重命名" }));
   expect(handlers.onRename).toHaveBeenCalledTimes(1);
 
   fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "关闭进程" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "关闭进程" })).getByRole("button", { name: "关闭进程" }));
   expect(handlers.onCloseProcess).toHaveBeenCalledTimes(1);
 
   fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "导出" }));
   expect(handlers.onExport).toHaveBeenCalledTimes(1);
 });
+
+it("重命名取消时不调用 onRename", () => {
+  const handlers = renderHeader({ status: "completed-read", error: null });
+
+  fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "重命名" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "重命名会话" })).getByRole("button", { name: "取消" }));
+
+  expect(handlers.onRename).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("非运行会话关闭进程前也要确认，取消则不调用", () => {
+  const handlers = renderHeader({ status: "completed-read", error: null });
+
+  fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "关闭进程" }));
+
+  const dialog = screen.getByRole("dialog", { name: "关闭进程" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+  expect(handlers.onCloseProcess).not.toHaveBeenCalled();
+});
+
 
 it("从列表移除先确认，再调用 onRemove", () => {
   const handlers = renderHeader({ status: "completed-read", error: null });
@@ -130,11 +157,42 @@ it("模型选择器加载模型列表，选择后发送 setModel/setThinkingLeve
 
   fireEvent.change(modelSelect, { target: { value: "1" } });
   expect(onSetModel).toHaveBeenCalledWith("anthropic", "claude");
+  await waitFor(() => expect(modelSelect).toHaveValue("1"));
 
   const levelSelect = screen.getByRole("combobox", { name: "思考级别" });
   expect(levelSelect).toHaveValue("high");
   fireEvent.change(levelSelect, { target: { value: "low" } });
   expect(onSetThinkingLevel).toHaveBeenCalledWith("low");
+  await waitFor(() => expect(levelSelect).toHaveValue("low"));
+});
+
+it("默认写入使用组件自身的 sessionId", async () => {
+  const original = useSessionStore.getState();
+  const setModel = vi.fn();
+  const setThinkingLevel = vi.fn();
+  useSessionStore.setState({ setModel, setThinkingLevel, activeSessionId: "other-session" });
+
+  try {
+    render(
+      <ModelPicker
+        sessionId="s1"
+        loadModelState={vi.fn().mockResolvedValue(MODEL_STATE)}
+      />,
+    );
+
+    const modelSelect = await screen.findByRole("combobox", { name: "模型" });
+    fireEvent.change(modelSelect, { target: { value: "1" } });
+    expect(setModel).toHaveBeenCalledWith("s1", "anthropic", "claude");
+
+    fireEvent.change(screen.getByRole("combobox", { name: "思考级别" }), { target: { value: "low" } });
+    expect(setThinkingLevel).toHaveBeenCalledWith("s1", "low");
+  } finally {
+    useSessionStore.setState({
+      setModel: original.setModel,
+      setThinkingLevel: original.setThinkingLevel,
+      activeSessionId: null,
+    });
+  }
 });
 
 it("模型状态加载失败时显示错误", async () => {
@@ -166,4 +224,6 @@ it("切换失败时显示错误", async () => {
   await waitFor(() => {
     expect(screen.getByRole("alert")).toHaveTextContent("切换模型失败");
   });
+  // 失败时保留原来的当前值。
+  expect(modelSelect).toHaveValue("0");
 });

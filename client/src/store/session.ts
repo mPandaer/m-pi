@@ -20,8 +20,8 @@ export interface SessionStore {
   subscribe(sessionId: string): void;
   sendMessage(text: string): void;
   abort(): void;
-  setModel(provider: string, modelId: string): void;
-  setThinkingLevel(level: string): void;
+  setModel(sessionId: string, provider: string, modelId: string): void;
+  setThinkingLevel(sessionId: string, level: string): void;
   reconnect(): void;
   disconnect(): void;
   clearError(): void;
@@ -194,15 +194,11 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         getSocket().send({ type: "abort", sessionId });
       },
 
-      setModel(provider, modelId) {
-        const sessionId = get().activeSessionId ?? get().snapshot?.sessionId ?? null;
-        if (sessionId === null) return;
+      setModel(sessionId, provider, modelId) {
         getSocket().send({ type: "setModel", sessionId, provider, modelId });
       },
 
-      setThinkingLevel(level) {
-        const sessionId = get().activeSessionId ?? get().snapshot?.sessionId ?? null;
-        if (sessionId === null) return;
+      setThinkingLevel(sessionId, level) {
         getSocket().send({ type: "setThinkingLevel", sessionId, level });
       },
 

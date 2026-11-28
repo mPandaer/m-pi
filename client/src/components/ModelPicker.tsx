@@ -82,19 +82,20 @@ export function ModelPicker({
   function changeModel(value: string): void {
     const model = state?.models[Number(value)];
     if (model === undefined) return;
-    void applyChange(() => {
-      if (onSetModel !== undefined) return onSetModel(model.provider, model.modelId);
-      useSessionStore.getState().setModel(model.provider, model.modelId);
-      return undefined;
+    void applyChange(async () => {
+      if (onSetModel !== undefined) await onSetModel(model.provider, model.modelId);
+      else useSessionStore.getState().setModel(sessionId, model.provider, model.modelId);
+      // 成功后本地推进当前值，避免受控下拉框回弹到旧选择。
+      setState((previous) => previous === null ? previous : { ...previous, current: model });
     });
   }
 
   function changeThinkingLevel(value: string): void {
     if (value === "") return;
-    void applyChange(() => {
-      if (onSetThinkingLevel !== undefined) return onSetThinkingLevel(value);
-      useSessionStore.getState().setThinkingLevel(value);
-      return undefined;
+    void applyChange(async () => {
+      if (onSetThinkingLevel !== undefined) await onSetThinkingLevel(value);
+      else useSessionStore.getState().setThinkingLevel(sessionId, value);
+      setState((previous) => previous === null ? previous : { ...previous, currentThinkingLevel: value });
     });
   }
 

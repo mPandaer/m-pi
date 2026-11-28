@@ -17,7 +17,7 @@ export interface SessionHeaderProps {
   onExport?(): void;
 }
 
-type PendingAction = "close" | "remove";
+type PendingAction = "rename" | "close" | "remove";
 
 export function SessionHeader({
   title,
@@ -58,7 +58,8 @@ export function SessionHeader({
   function confirmPending(): void {
     const action = pending;
     setPending(null);
-    if (action === "close") onCloseProcess?.();
+    if (action === "rename") onRename?.();
+    else if (action === "close") onCloseProcess?.();
     else if (action === "remove") onRemove?.();
   }
 
@@ -113,7 +114,7 @@ export function SessionHeader({
               type="button"
               role="menuitem"
               className="block w-full px-3 py-1.5 text-left hover:bg-neutral-800"
-              onClick={() => choose(() => onRename?.())}
+              onClick={() => choose(() => setPending("rename"))}
             >
               重命名
             </button>
@@ -121,10 +122,7 @@ export function SessionHeader({
               type="button"
               role="menuitem"
               className="block w-full px-3 py-1.5 text-left hover:bg-neutral-800"
-              onClick={() => choose(() => {
-                if (running) setPending("close");
-                else onCloseProcess?.();
-              })}
+              onClick={() => choose(() => setPending("close"))}
             >
               关闭进程
             </button>
@@ -147,6 +145,16 @@ export function SessionHeader({
           </div>
         ) : null}
       </div>
+
+      {pending === "rename" ? (
+        <ConfirmDialog
+          title="重命名会话"
+          message={`确定重命名会话“${title}”？`}
+          confirmLabel="重命名"
+          onConfirm={confirmPending}
+          onCancel={() => setPending(null)}
+        />
+      ) : null}
 
       {pending === "close" ? (
         <ConfirmDialog
