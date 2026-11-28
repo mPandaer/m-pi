@@ -1,0 +1,55 @@
+import { mkdirSync } from "node:fs";
+import { expect, it } from "vitest";
+import { insertProject } from "../src/server/repositories/projects.js";
+import { login, makeTestContext } from "./helpers/app.js";
+import { listenForWs, nextMessage, nextOfType, openWs } from "./helpers/ws.js";
+
+async function setupSubscribed() {
+  const ctx = makeTestContext();
+  const project = `${ctx.dir}/project`;
+  mkdirSync(project);
+  insertProject(ctx.db, { path: project, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const session = await ctx.manager.create({ projectPath: project });
+  const cookie = await login(ctx.app);
+  const server = await listenForWs(ctx);
+  const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
+  await nextMessage(socket); // sessionsChanged
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  await nextOfType(socket, "snapshot");
+  return { ctx, server, socket, session };
+}
+
+it("prompt 经 WebSocket 发送并推送事件", async () => {
+  const { ctx, server, socket, session } = await setupSubscribed();
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "hi" }));
+  const event = await nextOfType(socket, "event");
+  expect(event).toMatchObject({ sessionId: session.id, event: { type: "view" } });
+  expect(ctx.manager.getSnapshot(session.id)!.entries.some((e) => e.type === "user" && e.text === "hi")).toBe(true);
+  await server.close();
+  await ctx.close();
+});
+
+it("畸形消息返回 error 帧且连接仍可用", async () => {
+  const { ctx, server, socket, session } = await setupSubscribed();
+  for (const raw of ["not json", JSON.stringify({ type: "nope" }), JSON.stringify({ type: "prompt" })]) {
+    socket.send(raw);
+    const error = await nextMessage(socket);
+    expect(error).toMatchObject({ type: "error", code: "invalid-message" });
+  }
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  await expect(nextOfType(socket, "snapshot")).resolves.toMatchObject({ sessionId: session.id });
+  await server.close();
+  await ctx.close();
+});
+
+it("reconnectSession 重新打开已关闭会话并返回新快照", async () => {
+  const { ctx, server, socket, session } = await setupSubscribed();
+  await ctx.manager.prompt(session.id, "hi");
+  await ctx.manager.abort(session.id);
+  socket.send(JSON.stringify({ type: "reconnectSession", sessionId: session.id }));
+  const snapshot = await nextOfType(socket, "snapshot");
+  expect(snapshot).toMatchObject({ sessionId: session.id });
+  expect(snapshot.state.status).not.toBe("running");
+  await server.close();
+  await ctx.close();
+});

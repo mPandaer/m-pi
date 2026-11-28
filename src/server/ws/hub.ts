@@ -81,6 +81,54 @@ export function createWsHub(deps: AppDeps): WsHub {
     }
   }
 
+  function sendInvalid(state: ConnectionState): void {
+    send(state, { type: "error", code: "invalid-message", message: "无法识别的消息" });
+  }
+
+  async function handlePrompt(state: ConnectionState, sessionId: string, text: string): Promise<void> {
+    try {
+      await manager.prompt(sessionId, text);
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
+    }
+  }
+
+  async function handleAbort(state: ConnectionState, sessionId: string): Promise<void> {
+    try {
+      await manager.abort(sessionId);
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
+    }
+  }
+
+  async function handleReconnect(state: ConnectionState, sessionId: string): Promise<void> {
+    let snapshot: SessionSnapshot;
+    try {
+      snapshot = await manager.open(sessionId);
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "error", sessionId, code: "session-not-found", message: errorMessage(error) });
+      return;
+    }
+    if (active !== state) return;
+    // 重连不改变订阅关系，只回一份最新快照。
+    send(state, { type: "snapshot", ...snapshot });
+  }
+
+  async function handleCloseSession(state: ConnectionState, sessionId: string): Promise<void> {
+    try {
+      await manager.closeSession(sessionId);
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
+      return;
+    }
+    if (active !== state) return;
+    if (state.subscribedId === sessionId) cleanup(state);
+  }
+
   async function handleSubscribe(state: ConnectionState, sessionId: string): Promise<void> {
     if (active !== state) return;
     // 切换会话时先退订旧会话，避免旧会话的事件继续下发。
@@ -96,7 +144,7 @@ export function createWsHub(deps: AppDeps): WsHub {
           type: "error",
           sessionId,
           code: "session-not-found",
-          message: error instanceof Error ? error.message : String(error),
+          message: errorMessage(error),
         });
       }
       return;
@@ -149,17 +197,67 @@ export function createWsHub(deps: AppDeps): WsHub {
       try {
         value = JSON.parse(rawToString(raw));
       } catch {
-        // 畸形消息的 error 帧由后续协议任务补充。
+        sendInvalid(state);
         return;
       }
-      if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        sendInvalid(state);
+        return;
+      }
       const message = value as Record<string, unknown>;
-      if (message.type === "subscribe" && typeof message.sessionId === "string") {
-        void handleSubscribe(state, message.sessionId).catch((error: unknown) => {
-          console.error("WebSocket 订阅处理失败", error);
-        });
-      } else if (message.type === "unsubscribe") {
-        cleanup(state);
+      if (typeof message.type !== "string") {
+        sendInvalid(state);
+        return;
+      }
+      // 未订阅时也按 sessionId 执行 prompt/abort：前端可能在切换会话的间隙发送。
+      switch (message.type) {
+        case "subscribe": {
+          if (typeof message.sessionId !== "string") {
+            sendInvalid(state);
+            return;
+          }
+          void handleSubscribe(state, message.sessionId).catch((error: unknown) => {
+            console.error("WebSocket 订阅处理失败", error);
+          });
+          return;
+        }
+        case "unsubscribe":
+          cleanup(state);
+          return;
+        case "prompt": {
+          if (typeof message.sessionId !== "string" || typeof message.text !== "string") {
+            sendInvalid(state);
+            return;
+          }
+          void handlePrompt(state, message.sessionId, message.text);
+          return;
+        }
+        case "abort": {
+          if (typeof message.sessionId !== "string") {
+            sendInvalid(state);
+            return;
+          }
+          void handleAbort(state, message.sessionId);
+          return;
+        }
+        case "reconnectSession": {
+          if (typeof message.sessionId !== "string") {
+            sendInvalid(state);
+            return;
+          }
+          void handleReconnect(state, message.sessionId);
+          return;
+        }
+        case "closeSession": {
+          if (typeof message.sessionId !== "string") {
+            sendInvalid(state);
+            return;
+          }
+          void handleCloseSession(state, message.sessionId);
+          return;
+        }
+        default:
+          sendInvalid(state);
       }
     });
     socket.on("close", () => {
@@ -181,6 +279,10 @@ export function createWsHub(deps: AppDeps): WsHub {
       }
     },
   };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function rawToString(raw: RawData): string {
