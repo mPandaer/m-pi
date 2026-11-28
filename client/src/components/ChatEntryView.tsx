@@ -33,7 +33,7 @@ export function ChatEntryView({ entry, onOpenPath }: ChatEntryViewProps) {
               </div>
             </details>
           ) : null}
-          {entry.text !== "" ? <Markdown text={entry.text} /> : null}
+          {entry.text !== "" ? <Markdown text={entry.text} onOpenPath={onOpenPath} /> : null}
           <div className="absolute right-1 top-1 opacity-0 transition group-hover:opacity-100">
             <CopyButton text={entry.text} label="复制消息" />
           </div>

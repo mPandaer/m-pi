@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { ChatEntryView } from "../../client/src/components/ChatEntryView.js";
+import { ChatView } from "../../client/src/components/ChatView.js";
 
 it("助手 Markdown 渲染表格与代码高亮，思考默认折叠", async () => {
   render(<ChatEntryView entry={{ id: "a", type: "assistant", text: "|a|b|\n|-|-|\n|1|2|", thinking: "先想" }} />);
@@ -20,4 +21,37 @@ it("Markdown 不渲染原始 HTML，javascript: 链接被拒绝", () => {
   render(<ChatEntryView entry={{ id: "h", type: "assistant", text: '<script>alert(1)</script>[x](javascript:alert(1))' }} />);
   expect(screen.queryByText("alert(1)")).not.toBeInTheDocument();
   expect(screen.queryByRole("link")).not.toBeInTheDocument();
+});
+
+it("快照会话与期望会话不一致时不渲染旧条目", () => {
+  render(
+    <ChatView
+      sessionId="old-session"
+      expectedSessionId="new-session"
+      entries={[{ id: "u", type: "user", text: "旧会话消息" }]}
+    />,
+  );
+  expect(screen.queryByText("旧会话消息")).not.toBeInTheDocument();
+});
+
+it("助手正文中的绝对路径可点击，代码片段中的路径不转换", () => {
+  render(
+    <ChatView
+      sessionId="s1"
+      expectedSessionId="s1"
+      entries={[{
+        id: "a",
+        type: "assistant",
+        text: "请查看 /home/me/projects/x 目录，命令是 `cat /etc/passwd`。",
+      }]}
+    />,
+  );
+
+  expect(screen.getByText("cat /etc/passwd")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "/etc/passwd" })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "/home/me/projects/x" }));
+
+  const dialog = screen.getByRole("dialog", { name: "路径信息" });
+  expect(within(dialog).getByText("/home/me/projects/x")).toBeInTheDocument();
 });

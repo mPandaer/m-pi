@@ -4,6 +4,10 @@ import { ChatEntryView } from "./ChatEntryView.js";
 import { PathFloat } from "./PathFloat.js";
 
 export interface ChatViewProps {
+  /** 当前 entries/draft 所属的会话 id。 */
+  sessionId: string;
+  /** 期望显示的会话 id（通常来自选中会话）；不一致时拒绝渲染旧快照。 */
+  expectedSessionId: string | null;
   entries: ChatEntry[];
   draft?: ChatEntry[];
   error?: string | null;
@@ -11,8 +15,21 @@ export interface ChatViewProps {
   onOpenPath?: (path: string) => void;
 }
 
-export function ChatView({ entries, draft = [], error = null, onReconnect, onOpenPath }: ChatViewProps) {
+export function ChatView({
+  sessionId,
+  expectedSessionId,
+  entries,
+  draft = [],
+  error = null,
+  onReconnect,
+  onOpenPath,
+}: ChatViewProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
+
+  // 切换会话的提交与快照更新之间可能有一帧错配：宁可先不渲染，
+  // 也不要把旧快照挂到新会话头下面。hooks 必须始终调用，故在声明后返回。
+  if (expectedSessionId !== null && sessionId !== expectedSessionId) return null;
+
   const all = [...entries, ...draft];
 
   function handleOpenPath(path: string): void {

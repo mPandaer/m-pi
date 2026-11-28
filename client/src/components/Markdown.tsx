@@ -1,7 +1,47 @@
-import type { ReactNode } from "react";
+import { Children, createContext, Fragment, useContext, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CodeBlock } from "./CodeBlock.js";
+import { PathLink } from "./PathFloat.js";
+
+type OpenPath = (path: string) => void;
+
+const PathOpenContext = createContext<OpenPath | undefined>(undefined);
+
+// 绝对 POSIX 路径；排除紧跟在 URL/单词后的斜杠，避免把 https://host/a 当成路径。
+// 末段不允许以点结尾，避免把句号吞进路径。
+const ABSOLUTE_PATH = /(?<![\w:/])\/(?:[\w.@%+~-]+\/)*[\w.@%+~-]*[\w@%+~-]/g;
+
+function linkifyText(text: string, onOpenPath: OpenPath): ReactNode {
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(ABSOLUTE_PATH)) {
+    const start = match.index ?? 0;
+    if (start > cursor) parts.push(text.slice(cursor, start));
+    parts.push(<PathLink key={`path-${start}`} path={match[0]} onOpen={onOpenPath} />);
+    cursor = start + match[0].length;
+  }
+  if (parts.length === 0) return text;
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts;
+}
+
+/**
+ * 只处理块级元素直接包含的文本节点。代码（inline code / code block）、
+ * 链接等元素子节点原样返回，因此不会把代码片段里的路径变成链接。
+ */
+function linkifyChildren(children: ReactNode, onOpenPath: OpenPath): ReactNode {
+  return Children.map(children, (child, index) => {
+    if (typeof child !== "string") return child;
+    const linked = linkifyText(child, onOpenPath);
+    return Array.isArray(linked) ? <Fragment key={index}>{linked}</Fragment> : linked;
+  });
+}
+
+function useLinkifiedChildren(children: ReactNode): ReactNode {
+  const onOpenPath = useContext(PathOpenContext);
+  return onOpenPath === undefined ? children : linkifyChildren(children, onOpenPath);
+}
 
 /** 只允许 http/https 链接；其余协议（javascript:、data: 等）一律拒绝。 */
 export function safeHref(href: string | undefined): string | null {
@@ -57,16 +97,16 @@ const components: Components = {
     return <CodeBlock code={String(children ?? "").replace(/\n$/, "")} language={match?.[1]} />;
   },
   p({ children }) {
-    return <p className="my-2 leading-relaxed">{children}</p>;
+    return <p className="my-2 leading-relaxed">{useLinkifiedChildren(children)}</p>;
   },
   h1({ children }) {
-    return <h1 className="mb-2 mt-4 text-lg font-semibold text-neutral-50">{children}</h1>;
+    return <h1 className="mb-2 mt-4 text-lg font-semibold text-neutral-50">{useLinkifiedChildren(children)}</h1>;
   },
   h2({ children }) {
-    return <h2 className="mb-2 mt-4 text-base font-semibold text-neutral-50">{children}</h2>;
+    return <h2 className="mb-2 mt-4 text-base font-semibold text-neutral-50">{useLinkifiedChildren(children)}</h2>;
   },
   h3({ children }) {
-    return <h3 className="mb-1 mt-3 text-sm font-semibold text-neutral-100">{children}</h3>;
+    return <h3 className="mb-1 mt-3 text-sm font-semibold text-neutral-100">{useLinkifiedChildren(children)}</h3>;
   },
   ul({ children }) {
     return <ul className="my-2 list-disc space-y-1 pl-5">{children}</ul>;
@@ -75,12 +115,12 @@ const components: Components = {
     return <ol className="my-2 list-decimal space-y-1 pl-5">{children}</ol>;
   },
   li({ children }) {
-    return <li className="leading-relaxed">{children}</li>;
+    return <li className="leading-relaxed">{useLinkifiedChildren(children)}</li>;
   },
   blockquote({ children }) {
     return (
       <blockquote className="my-2 border-l-2 border-neutral-700 pl-3 text-neutral-400">
-        {children}
+        {useLinkifiedChildren(children)}
       </blockquote>
     );
   },
@@ -97,25 +137,28 @@ const components: Components = {
   th({ children }) {
     return (
       <th className="border border-neutral-700 bg-neutral-800/70 px-2 py-1 text-left font-medium text-neutral-200">
-        {children}
+        {useLinkifiedChildren(children)}
       </th>
     );
   },
   td({ children }) {
-    return <td className="border border-neutral-800 px-2 py-1 align-top">{children}</td>;
+    return <td className="border border-neutral-800 px-2 py-1 align-top">{useLinkifiedChildren(children)}</td>;
   },
 };
 
 export interface MarkdownProps {
   text: string;
+  onOpenPath?: (path: string) => void;
 }
 
-export function Markdown({ text }: MarkdownProps) {
+export function Markdown({ text, onOpenPath }: MarkdownProps) {
   return (
-    <div className="markdown text-sm text-neutral-200">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-        {text}
-      </ReactMarkdown>
-    </div>
+    <PathOpenContext.Provider value={onOpenPath}>
+      <div className="markdown text-sm text-neutral-200">
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+          {text}
+        </ReactMarkdown>
+      </div>
+    </PathOpenContext.Provider>
   );
 }
