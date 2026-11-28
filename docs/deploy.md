@@ -94,7 +94,7 @@ npm run set-password
 
 ## 5. systemd
 
-单元模板在 `deploy/m-pi.service`，使用 `<USER>`、`<HOME>`、`<NODE>`、`<PI_PATH>` 占位。复制前替换为实际值：
+单元模板在 `deploy/m-pi.service`，使用 `<USER>`、`<HOME>`、`<NODE>`、`<NODE_BIN>`、`<PI_PATH>` 占位。复制前替换为实际值（`<NODE_BIN>` 是 node 可执行文件所在目录，通常是 `dirname "$(command -v node)"`）：
 
 ```bash
 cd /opt/m-pi
@@ -107,24 +107,24 @@ sudo sed \
   -e 's|<USER>|lwh|g' \
   -e 's|<HOME>|/home/lwh|g' \
   -e 's|<NODE>|/home/lwh/.nvm/versions/node/v24.21.0/bin/node|g' \
+  -e 's|<NODE_BIN>|/home/lwh/.nvm/versions/node/v24.21.0/bin|g' \
   -e 's|<PI_PATH>|/home/lwh/.pi/agent/bin/pi|g' \
   deploy/m-pi.service | sudo tee /etc/systemd/system/m-pi.service >/dev/null
 ```
 
-### pi 的 node 依赖（nvm 用户必看）
+### PATH 与 pi 的 node 依赖
 
-`pi` 的 shebang 是 `#!/usr/bin/env node`，systemd 启动的服务默认 `PATH` 不含 nvm 的 bin 目录，pi 会因找不到 node 而无法启动（服务本身仍能起，但创建会话会失败）。用 drop-in 补 `PATH`：
+单元里的 `Environment=PATH=<NODE_BIN>:/usr/local/bin:/usr/bin:/bin` 是必需的：`pi` 的 shebang 是 `#!/usr/bin/env node`，而 systemd 默认 `PATH` 不含 nvm 的 bin 目录。缺少这一行时服务本身能启动，但每次创建会话都会因找不到 node 而失败。
+
+- nvm 安装：`<NODE_BIN>` 填 `dirname "$(command -v node)"`，例如 `/home/lwh/.nvm/versions/node/v24.21.0/bin`。
+- 系统目录安装（如 `/usr/bin/node`）：`<NODE_BIN>` 填 `/usr/bin`（若已在默认 PATH 中，仍保留该行即可，重复无副作用）。
+
+替换完成后确认单元中的 PATH 指向 `pi` 实际使用的 node：
 
 ```bash
-sudo mkdir -p /etc/systemd/system/m-pi.service.d
-NODE_BIN="$(dirname "$(command -v node)")"
-sudo tee /etc/systemd/system/m-pi.service.d/path.conf >/dev/null <<EOF
-[Service]
-Environment=PATH=${NODE_BIN}:/usr/local/bin:/usr/bin:/bin
-EOF
+grep '^Environment=PATH=' /etc/systemd/system/m-pi.service
+head -1 "$(command -v pi)"   # 应为 #!/usr/bin/env node
 ```
-
-如果你把 node 装在 `/usr/bin/node` 等系统目录，可跳过这一步。
 
 ### 启停
 
@@ -143,7 +143,8 @@ journalctl -u m-pi --since today
 - `Restart=on-failure`、`RestartSec=3`：异常退出自动拉起。
 - `After=network.target`：等待网络就绪。
 - `Environment=HOME=<HOME>`：显式设置 HOME，保证 `~/.pi`、配置文件与数据目录定位正确。
-- 修改单元或 drop-in 后都要 `sudo systemctl daemon-reload` 再重启。
+- `Environment=PATH=<NODE_BIN>:...`：把 node 所在目录带进服务环境，保证 `pi` 的 `#!/usr/bin/env node` 能解析（nvm 场景必需）。
+- 修改单元后都要 `sudo systemctl daemon-reload` 再重启。
 
 ## 6. 反向代理与 TLS
 
@@ -201,7 +202,7 @@ npm run smoke:pi:model    # 需要已配置 provider，验证文本与工具调�
 | --- | --- |
 | 服务起不来 | `journalctl -u m-pi -n 100`；配置文件是否为合法 JSON、权限 600 |
 | 页面是占位页 | `dist/client` 是否缺失，重跑 `npm run build` |
-| 创建会话报找不到 pi | `piPath` 是否为绝对路径；drop-in 的 `PATH` 是否包含 node |
+| 创建会话报找不到 pi | `piPath` 是否为绝对路径；单元里的 `PATH` 是否包含 node 所在目录 |
 | 登录后立刻掉线 | 启用 `secureCookie: true` 但通过 HTTP 访问；改回 false 或改用 HTTPS |
 | `better-sqlite3` 报 ABI 错误 | `npm rebuild better-sqlite3` |
 | 8787 端口无法访问 | 是否绑定到 VPN 地址；VPN 路由/防火墙是否放行 |

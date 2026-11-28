@@ -8,6 +8,7 @@ it("systemd 单元按普通用户运行并结束整个进程组", () => {
   expect(unit).toContain("Environment=HOME=<HOME>");
   expect(unit).toContain("WorkingDirectory=/opt/m-pi");
   expect(unit).toContain("ExecStart=<NODE> dist/server/index.js");
+  expect(unit).toContain("Environment=PATH=<NODE_BIN>:/usr/local/bin:/usr/bin:/bin");
   expect(unit).toContain("Restart=on-failure");
   expect(unit).toContain("KillMode=control-group");
   expect(unit).toContain("After=network.target");

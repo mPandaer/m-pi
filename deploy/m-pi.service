@@ -10,12 +10,13 @@ ExecStart=<NODE> dist/server/index.js
 Environment=NODE_ENV=production
 Environment=HOME=<HOME>
 Environment=M_PI_CONFIG=<HOME>/.config/m-pi/config.json
+Environment=PATH=<NODE_BIN>:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
 RestartSec=3
 KillMode=control-group
 TimeoutStopSec=10
 # pi 的绝对路径不写在单元里：请把 config.json 的 piPath 设为 <PI_PATH>。
-# pi 的 shebang 依赖 PATH 上的 node；若 node 来自 nvm，请按 docs/deploy.md 添加 PATH drop-in。
+# PATH 必须包含 node 所在目录：pi 的 shebang 是 `#!/usr/bin/env node`。
 
 [Install]
 WantedBy=multi-user.target
