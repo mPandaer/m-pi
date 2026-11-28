@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { isIPv6 } from "node:net";
 import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
@@ -27,6 +27,11 @@ function displayUrl(address: { address: string; port: number }): string {
   return `http://${host}:${address.port}`;
 }
 
+/** 有前端构建产物时直接托管 dist/client，否则回落到临时静态目录 public。 */
+export function resolveStaticRoot(distClient: string, fallback: string): string {
+  return existsSync(distClient) ? distClient : fallback;
+}
+
 export async function startServer(options: StartOptions = {}): Promise<RunningServer> {
   assertNodeVersion();
 
@@ -47,7 +52,10 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
       config,
       db,
       now: () => Date.now(),
-      staticRoot: fileURLToPath(new URL("../../public", import.meta.url)),
+      staticRoot: resolveStaticRoot(
+        fileURLToPath(new URL("../../dist/client", import.meta.url)),
+        fileURLToPath(new URL("../../public", import.meta.url)),
+      ),
       manager,
     });
     await app.listen({ host: options.host ?? config.host, port: options.port ?? config.port });

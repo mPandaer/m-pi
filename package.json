@@ -3,12 +3,21 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.19.0" },
-  "bin": { "m-pi": "dist/server/cli/index.js" },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "m-pi": "dist/server/cli/index.js"
+  },
   "scripts": {
-    "build": "tsc -p tsconfig.json && chmod +x dist/server/cli/index.js",
+    "dev:server": "tsx src/server/index.ts",
+    "dev:client": "vite",
+    "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:client\"",
+    "build:server": "tsc -p tsconfig.json && chmod +x dist/server/cli/index.js",
+    "build:client": "tsc -p tsconfig.client.json && vite build",
+    "build": "npm run build:server && npm run build:client",
     "test": "vitest run",
-    "dev": "tsx src/server/index.ts",
+    "test:e2e": "playwright test",
     "start": "node dist/server/index.js",
     "set-password": "tsx src/server/cli/index.ts set-password"
   },
@@ -16,15 +25,35 @@
     "@fastify/cookie": "^11.1.5",
     "@fastify/static": "^11.0.0",
     "@fastify/websocket": "^11.3.7",
+    "@tanstack/react-virtual": "^3.14.28",
     "better-sqlite3": "^13.2.0",
-    "fastify": "^5.12.8"
+    "diff": "^9.0.0",
+    "fastify": "^5.12.8",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "shiki": "^4.6.0",
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.13",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.3.0",
+    "concurrently": "^10.0.7",
+    "jsdom": "^31.0.1",
+    "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
+    "vite": "^8.4.0",
     "vitest": "^5.1.2",
     "ws": "^8.23.1"
   }
