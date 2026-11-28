@@ -73,8 +73,15 @@ function draftId(messageId: string, contentIndex: number): string {
 
 function ensureDraft(state: SessionViewState, messageId: string, contentIndex: number, type: ChatEntryType): ChatEntry {
   const id = draftId(messageId, contentIndex);
-  const existing = state.draft.find((entry) => entry.id === id);
-  if (existing !== undefined) return existing;
+  const existingIndex = state.draft.findIndex((entry) => entry.id === id);
+  if (existingIndex !== -1) return state.draft[existingIndex]!;
+  const completed = state.entries.find((entry) => entry.id === id);
+  if (completed !== undefined) {
+    // 上一批 flush 已把草稿写入 entries；后续 delta 必须在此基础上继续累积。
+    const draft = { ...completed };
+    state.draft.push(draft);
+    return draft;
+  }
   const entry: ChatEntry = { id, type, text: "" };
   if (contentIndex !== 0) entry.contentIndex = contentIndex;
   state.draft.push(entry);
@@ -292,6 +299,6 @@ export function reducePiLine(state: SessionViewState, line: PiLine): void {
 
 export function flushDraft(state: SessionViewState): void {
   if (state.draft.length === 0) return;
-  state.entries = mergeEntries(state.entries, state.draft);
+  for (const entry of state.draft) state.entries = upsert(state.entries, entry);
   state.draft = [];
 }

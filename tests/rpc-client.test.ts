@@ -29,6 +29,20 @@ async function runFakePi(
   return lines;
 }
 
+it("onRequest 在发送时回调方法名与请求 id", async () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const seen: Array<{ id: number; method: string }> = [];
+  const client = new RpcClient(
+    { stdin, stdout },
+    { onRequest: (id, method) => { seen.push({ id, method }); } },
+  );
+  const pending = client.send("prompt", { message: "hi" });
+  expect(seen).toEqual([{ id: 1, method: "prompt" }]);
+  stdout.write(encodeJsonl({ id: 1, result: {} }));
+  await pending;
+});
+
 it("响应按 id 关联，不按到达顺序", async () => {
   const stdin = new PassThrough();
   const stdout = new PassThrough();

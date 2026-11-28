@@ -103,12 +103,12 @@ it("compaction 事件生成压缩分隔行", () => {
   expect(state.entries.some((entry) => entry.type === "compaction" && entry.text === "上下文已压缩")).toBe(true);
 });
 
-it("flushDraft 合并草稿时按 id 去重", () => {
+it("flushDraft 按 id 覆盖同 id 条目且不重复", () => {
   const state = createViewState();
-  state.entries = [{ id: "m1", type: "assistant", text: "权威内容" }];
-  state.draft = [{ id: "m1", type: "assistant", text: "草稿内容" }];
+  state.entries = [{ id: "m1", type: "assistant", text: "旧内容" }];
+  state.draft = [{ id: "m1", type: "assistant", text: "累积内容" }];
   flushDraft(state);
-  expect(state.entries).toEqual([{ id: "m1", type: "assistant", text: "权威内容" }]);
+  expect(state.entries).toEqual([{ id: "m1", type: "assistant", text: "累积内容" }]);
   expect(state.draft).toEqual([]);
 });
 
@@ -138,4 +138,16 @@ it("text_end 从嵌套 message 中取权威内容", () => {
     messageId: "m2", contentIndex: 0, message: { content: "完整内容" },
   } });
   expect(state.entries.find((entry) => entry.id === "m2")?.text).toBe("完整内容");
+});
+
+it("跨两次 flush 的 delta 累积到同一条目", () => {
+  const state = createViewState();
+  reducePiLine(state, { kind: "event", name: "message_update", data: { messageId: "m3", contentIndex: 0, delta: "你" } });
+  flushDraft(state);
+  expect(state.entries.find((entry) => entry.id === "m3")?.text).toBe("你");
+  reducePiLine(state, { kind: "event", name: "message_update", data: { messageId: "m3", contentIndex: 0, delta: "好" } });
+  expect(state.draft[0]?.text).toBe("你好");
+  flushDraft(state);
+  expect(state.entries.filter((entry) => entry.id === "m3")).toHaveLength(1);
+  expect(state.entries.find((entry) => entry.id === "m3")?.text).toBe("你好");
 });

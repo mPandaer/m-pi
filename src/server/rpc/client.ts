@@ -42,6 +42,7 @@ export interface RpcTransport {
 export interface RpcClientOptions {
   commandTimeoutMs?: number;
   onEvent?: (line: PiLine) => void;
+  onRequest?: (id: number, method: string) => void;
 }
 
 interface PendingCommand {
@@ -55,6 +56,7 @@ export class RpcClient {
   private readonly stdout: NodeJS.ReadableStream;
   private readonly commandTimeoutMs: number;
   private readonly onEvent?: (line: PiLine) => void;
+  private readonly onRequest?: (id: number, method: string) => void;
   private readonly onData: (chunk: Buffer | string) => void;
   private readonly pending = new Map<number, PendingCommand>();
   private nextId = 1;
@@ -65,6 +67,7 @@ export class RpcClient {
     this.stdout = transport.stdout;
     this.commandTimeoutMs = options.commandTimeoutMs ?? 10000;
     this.onEvent = options.onEvent;
+    this.onRequest = options.onRequest;
     const decode = createJsonlDecoder((line) => this.consumeLine(line));
     this.onData = (chunk: Buffer | string) => decode(chunk);
     this.stdout.on("data", this.onData);
@@ -73,6 +76,7 @@ export class RpcClient {
   async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
     if (this.closed) throw new Error("RPC 客户端已关闭");
     const id = this.nextId++;
+    this.onRequest?.(id, method);
     const payload = encodeJsonl({ id, method, ...(params === undefined ? {} : { params }) });
 
     return new Promise<T>((resolve, reject) => {

@@ -12,7 +12,9 @@ import { helperExtensionPath } from "../src/server/rpc/process.js";
 const fakePi = fileURLToPath(new URL("./fixtures/fake-pi.mjs", import.meta.url));
 const NOW = Date.parse("2026-01-01T00:00:00.000Z");
 
-function context(options: { trustProject?: boolean; scenario?: unknown } = {}) {
+function context(options: {
+  trustProject?: boolean; scenario?: unknown; scriptPath?: string;
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-mgr-"));
   const projectPath = join(dir, "project");
   mkdirSync(projectPath);
@@ -31,7 +33,7 @@ function context(options: { trustProject?: boolean; scenario?: unknown } = {}) {
   const config: any = { piPath: "pi", logDir: join(dir, "logs"), dbPath: join(dir, "m.db") };
   const manager = createSessionManager({
     config, db, now: () => NOW,
-    launcher: { path: process.execPath, args: [fakePi, scenarioPath] },
+    launcher: { path: process.execPath, args: [options.scriptPath ?? fakePi, scenarioPath] },
   });
   return { dir, projectPath, db, manager };
 }
@@ -580,6 +582,54 @@ it("多个扩展弹窗按到达顺序排队并可逐个回答", async () => {
     await ctx.manager.shutdown();
   }
 });
+
+it("prompt 的 handled 响应按 RPC id 关联，忽略其他响应", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-id-"));
+  const scriptPath = join(dir, "interleaved.mjs");
+  writeFileSync(scriptPath, `
+    import { readFileSync } from "node:fs";
+    const scenario = JSON.parse(readFileSync(process.argv[2], "utf8"));
+    if (process.argv.includes("--version")) {
+      process.stdout.write("1.6.0\\n");
+      process.exit(0);
+    }
+    const write = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+    let pending = Buffer.alloc(0);
+    process.stdin.on("data", (chunk) => {
+      pending = pending.length === 0 ? Buffer.from(chunk) : Buffer.concat([pending, chunk]);
+      for (;;) {
+        const lf = pending.indexOf(0x0a);
+        if (lf < 0) return;
+        const line = pending.subarray(0, lf).toString("utf8");
+        pending = pending.subarray(lf + 1);
+        let command;
+        try { command = JSON.parse(line); } catch { continue; }
+        if (command.method === "prompt") {
+          write({ id: command.id + 100, result: { commands: [] } });
+          setTimeout(() => write({ id: command.id, result: { disposition: "handled" } }), 40);
+        } else if (command.method === "get_state") {
+          write({ id: command.id, result: scenario.state });
+        } else if (command.method === "get_entries") {
+          write({ id: command.id, result: { entries: scenario.entries, leafId: null } });
+        } else if (command.method === "get_commands") {
+          write({ id: command.id, result: { commands: [] } });
+        } else {
+          write({ id: command.id, result: {} });
+        }
+      }
+    });
+  `);
+  const ctx = context({ scriptPath });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    expect(ctx.manager.getSnapshot(session.id)!.entries
+      .filter((entry) => entry.type === "system").map((entry) => entry.text))
+      .toEqual(["命令已处理"]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+}, 15_000);
 
 function list(ctx: ReturnType<typeof context>) {
   return ctx.db.prepare("SELECT * FROM sessions").all() as Array<Record<string, unknown>>;

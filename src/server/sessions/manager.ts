@@ -64,6 +64,7 @@ interface RpcSession {
   flushTimer?: ReturnType<typeof setInterval>;
   draftDirty: boolean;
   awaitingPromptResponse: boolean;
+  promptRequestId?: number;
   promptResponse?: PiLine;
 }
 
@@ -218,9 +219,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
     const decoded = classifyRpcLine(value);
     if (decoded.kind === "response") {
-      // 只有 prompt 自己的响应会生成系统行；其余命令响应直接忽略。
-      if (session.awaitingPromptResponse && session.promptResponse === undefined) {
+      // 只接受 prompt 自己的请求 id，其他命令的响应不能占用系统行。
+      if (
+        session.awaitingPromptResponse
+        && session.promptRequestId !== undefined
+        && decoded.id === session.promptRequestId
+      ) {
         session.promptResponse = decoded;
+        session.promptRequestId = undefined;
       }
       return;
     }
@@ -296,6 +302,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       sessionArgs,
       logPath: join(config.logDir, `${session.id}.log`),
       onLine: (line) => handleLine(session, line),
+      onRequest: (id, method) => {
+        if (method === "prompt") session.promptRequestId = id;
+      },
       onExit: (code, signal) => {
         handleExit(session, code, signal);
         if (!session.closing && session.proc === proc) session.proc = undefined;
@@ -496,6 +505,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           await proc.client.send("prompt", { message: text });
         } catch (error) {
           session.awaitingPromptResponse = false;
+          session.promptRequestId = undefined;
           session.promptResponse = undefined;
           session.view.error = errorMessage(error);
           notify(session);
@@ -503,6 +513,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         }
         session.awaitingPromptResponse = false;
         const response = session.promptResponse;
+        session.promptRequestId = undefined;
         session.promptResponse = undefined;
         if (response !== undefined) {
           reducePiLine(session.view, response);

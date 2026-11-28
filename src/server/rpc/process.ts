@@ -21,6 +21,7 @@ export interface SpawnPiOptions {
   sessionArgs: string[];
   logPath: string;
   onLine: (line: string) => void;
+  onRequest?: (id: number, method: string) => void;
   onExit: (code: number | null, signal: NodeJS.Signals | null) => void;
 }
 
@@ -52,7 +53,10 @@ export function spawnPi(options: SpawnPiOptions): PiProcess {
 
   const proc: PiProcess = {
     child,
-    client: new RpcClient({ stdin: child.stdin, stdout: child.stdout }),
+    client: new RpcClient(
+      { stdin: child.stdin, stdout: child.stdout },
+      { onRequest: options.onRequest },
+    ),
     exited: false,
   };
 
