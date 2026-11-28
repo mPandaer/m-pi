@@ -2,3 +2,9 @@
 /.superpowers/brainstorm/.last-port
 /.superpowers/brainstorm/.last-token
 /.superpowers/brainstorm/*/state/
+
+node_modules/
+dist/
+*.db
+*.db-wal
+*.db-shm
