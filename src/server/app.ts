@@ -8,6 +8,7 @@ import { HttpError, sendError } from "./http-errors.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerFsRoutes } from "./routes/fs.js";
 import { registerProjectRoutes } from "./routes/projects.js";
+import { registerSessionRoutes } from "./routes/sessions.js";
 
 export interface AppDeps {
   config: Config;
@@ -100,6 +101,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerAuthRoutes(app, deps);
   registerFsRoutes(app, deps);
   registerProjectRoutes(app, deps);
+  registerSessionRoutes(app, deps);
 
   return app;
 }
