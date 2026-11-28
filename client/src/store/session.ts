@@ -96,7 +96,14 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             const active = get().activeSessionId;
             if (active !== null && active !== incoming.sessionId) return;
             const current = get().snapshot;
-            if (current !== null && incoming.seq <= current.seq) return;
+            // 只对同一会话的帧做 seq 比较，绝不跨会话比较。
+            if (
+              current !== null &&
+              current.sessionId === incoming.sessionId &&
+              incoming.seq <= current.seq
+            ) {
+              return;
+            }
             clearPendingPrompt();
             set({ snapshot: incoming, activeSessionId: incoming.sessionId });
             return;
@@ -157,7 +164,13 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       subscribe(sessionId) {
         const previous = get().activeSessionId;
         const client = getSocket();
-        set({ activeSessionId: sessionId });
+        // 切换会话时立即丢弃旧快照，避免新快照到达前（或订阅失败时）
+        // 把旧会话内容显示在新会话下。单次 set 保证不会出现瞬时错配。
+        set(
+          previous === sessionId
+            ? { activeSessionId: sessionId }
+            : { activeSessionId: sessionId, snapshot: null },
+        );
         if (get().connection !== "taken-over") client.connect();
         if (previous !== null && previous !== sessionId) client.unsubscribe();
         client.subscribe(sessionId);

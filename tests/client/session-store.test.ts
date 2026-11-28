@@ -190,3 +190,22 @@ it("disconnect 关闭 socket、重置连接状态，下一次 connect 使用新 
   expect(created).toBe(2);
   expect(connects).toBe(2);
 });
+
+it("切换到不同会话时立即清空旧快照，避免旧内容显示在新会话下", () => {
+  const fake: SessionSocket = {
+    connect: () => {},
+    close: () => {},
+    send: () => {},
+    subscribe: () => {},
+    unsubscribe: () => {},
+  };
+  const store = createSessionStore({ createSocket: () => fake });
+
+  store.getState().handleMessage({ type: "snapshot", ...makeSnapshot(5) });
+  expect(store.getState().snapshot?.sessionId).toBe("s1");
+
+  store.getState().subscribe("s2");
+
+  expect(store.getState().activeSessionId).toBe("s2");
+  expect(store.getState().snapshot).toBeNull();
+});
