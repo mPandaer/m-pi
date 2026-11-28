@@ -1,0 +1,137 @@
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createWriteStream } from "node:fs";
+import { finished } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { RpcClient } from "./client.js";
+import { createJsonlDecoder } from "./jsonl.js";
+
+const EXIT_GRACE_MS = 5000;
+const execFileAsync = promisify(execFile);
+
+export interface PiLauncher {
+  path: string;
+  args: string[];
+}
+
+export interface SpawnPiOptions {
+  launcher: PiLauncher;
+  cwd: string;
+  sessionArgs: string[];
+  logPath: string;
+  onLine: (line: string) => void;
+  onExit: (code: number | null, signal: NodeJS.Signals | null) => void;
+}
+
+export interface PiProcess {
+  child: ChildProcessWithoutNullStreams;
+  client: RpcClient;
+  exited: boolean;
+}
+
+const logs = new WeakMap<PiProcess, ReturnType<typeof createWriteStream>>();
+
+export class UnsupportedPiError extends Error {
+  readonly found: string;
+
+  constructor(found: string) {
+    super(`pi 版本 ${found} 不受支持，需要至少 1.6.0`);
+    this.name = "UnsupportedPiError";
+    this.found = found;
+  }
+}
+
+export function spawnPi(options: SpawnPiOptions): PiProcess {
+  const child = spawn(
+    options.launcher.path,
+    [...options.launcher.args, ...options.sessionArgs],
+    { cwd: options.cwd, stdio: ["pipe", "pipe", "pipe"], detached: true },
+  );
+
+  const logStream = createWriteStream(options.logPath, { flags: "a" });
+  logStream.on("error", (error: Error) => {
+    process.stderr.write(`pi 会话日志写入失败（${options.logPath}）：${error.message}\n`);
+  });
+  child.stderr.pipe(logStream);
+
+  const decode = createJsonlDecoder(options.onLine);
+  const onData = (chunk: Buffer | string) => decode(chunk);
+  child.stdout.on("data", onData);
+
+  const proc: PiProcess = {
+    child,
+    client: new RpcClient({ stdin: child.stdin, stdout: child.stdout }),
+    exited: false,
+  };
+  logs.set(proc, logStream);
+  child.once("exit", (code, signal) => {
+    proc.exited = true;
+    options.onExit(code, signal);
+  });
+  return proc;
+}
+
+function waitForExit(proc: PiProcess, timeoutMs: number): Promise<void> {
+  if (proc.exited) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onExit = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      proc.child.off("exit", onExit);
+      resolve();
+    }, timeoutMs);
+    proc.child.once("exit", onExit);
+  });
+}
+
+function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+export async function closePi(proc: PiProcess, abortCommand?: () => Promise<void>): Promise<void> {
+  if (abortCommand !== undefined) await abortCommand();
+  await proc.client.close();
+
+  if (!proc.exited) {
+    if (proc.child.stdin.writable) proc.child.stdin.end();
+    await waitForExit(proc, EXIT_GRACE_MS);
+    if (!proc.exited) {
+      killProcessGroup(proc.child.pid, "SIGTERM");
+      await waitForExit(proc, EXIT_GRACE_MS);
+      if (!proc.exited) {
+        killProcessGroup(proc.child.pid, "SIGKILL");
+        await waitForExit(proc, EXIT_GRACE_MS);
+      }
+    }
+  }
+
+  const logStream = logs.get(proc);
+  if (logStream !== undefined) await finished(logStream);
+  logs.delete(proc);
+}
+
+export function helperExtensionPath(): string {
+  return fileURLToPath(new URL("../../../extensions/m-pi-helper.js", import.meta.url));
+}
+
+function firstVersion(text: string): string | null {
+  return text.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ?? null;
+}
+
+export async function assertPiVersion(launcher: PiLauncher): Promise<string> {
+  const { stdout } = await execFileAsync(launcher.path, [...launcher.args, "--version"]);
+  const found = firstVersion(stdout);
+  if (found === null) throw new Error(`无法解析 pi 版本：${stdout.trim()}`);
+  const [major, minor] = found.split(".").map(Number);
+  if ((major ?? 0) < 1 || ((major ?? 0) === 1 && (minor ?? 0) < 6)) {
+    throw new UnsupportedPiError(found);
+  }
+  return found;
+}
