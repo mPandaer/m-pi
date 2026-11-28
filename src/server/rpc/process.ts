@@ -13,6 +13,8 @@ const execFileAsync = promisify(execFile);
 export interface PiLauncher {
   path: string;
   args: string[];
+  // 仅供测试注入：让假 pi 能在虚拟项目路径下启动；生产环境始终使用项目目录。
+  cwd?: string;
 }
 
 export interface SpawnPiOptions {

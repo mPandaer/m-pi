@@ -286,9 +286,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       updateSession(db, session.id, { running: false });
     }
     if (!session.closing && (code !== 0 || signal !== null)) {
+      // 进程已死不会再发 agent_settled：结束运行态，否则快照会永远停在 running。
+      session.view.sawAgentSettled = true;
+      session.view.liveDraftIds.clear();
       session.view.error = "pi 进程异常退出";
       if (getSession(db, session.id) !== null) {
-        updateSession(db, session.id, { lastCompletedAt: timestamp(), running: false });
+        updateSession(db, session.id, {
+          lastCompletedAt: timestamp(), running: false, lastError: "pi 进程异常退出",
+        });
       }
       notify(session);
     }
@@ -299,7 +304,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     startFlusher(session);
     const proc = spawnPi({
       launcher,
-      cwd: session.projectPath,
+      cwd: launcher.cwd ?? session.projectPath,
       sessionArgs,
       logPath: join(config.logDir, `${session.id}.log`),
       onLine: (line) => handleLine(session, line),
@@ -352,6 +357,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.view.entries = entriesToChat(history.entries);
         session.view.cursor = history.cursor;
         session.view.draft = [];
+        session.view.liveDraftIds.clear();
         session.view.pendingExtensions = [];
         session.view.sawAgentStart = false;
         session.view.sawAgentSettled = false;
@@ -436,6 +442,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.closing = false;
         stopFlusher(session);
         session.view.draft = [];
+        session.view.liveDraftIds.clear();
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: false });
         }

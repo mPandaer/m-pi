@@ -48,9 +48,12 @@ export function makeTestContext(options: { scenario?: unknown } = {}): {
     steps: [],
   };
   writeFileSync(scenarioPath, JSON.stringify(scenario));
+  // 注入场景的测试常用虚拟项目路径（如 /srv/a），假 pi 无法 chdir 到那里；
+  // 没有场景的测试保持按项目目录启动，以覆盖真实的 cwd 语义。
+  const launcherCwd = options.scenario === undefined ? undefined : dir;
   const manager = createSessionManager({
     config, db, now: () => nowMs,
-    launcher: { path: process.execPath, args: [fakePiScript, scenarioPath] },
+    launcher: { path: process.execPath, args: [fakePiScript, scenarioPath], cwd: launcherCwd },
   });
   const app = buildApp({ config, db, now: () => nowMs, staticRoot, manager });
 

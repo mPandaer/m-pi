@@ -17,6 +17,8 @@ export interface SessionViewState {
   sawAgentSettled: boolean;
   error: string | null;
   cursor: string | null;
+  // 已收到 message_start 的草稿 id：整条消息在 message_end 前保留在 draft，不进批处理窗口。
+  liveDraftIds: Set<string>;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -25,6 +27,7 @@ export function createViewState(): SessionViewState {
   return {
     entries: [], draft: [], pendingExtensions: [], commands: [],
     sawAgentStart: false, sawAgentSettled: false, error: null, cursor: null,
+    liveDraftIds: new Set(),
   };
 }
 
@@ -92,10 +95,14 @@ function removeDraft(state: SessionViewState, messageId: string): void {
   state.draft = state.draft.filter(
     (entry) => entry.id !== messageId && !entry.id.startsWith(`${messageId}#`),
   );
+  for (const id of state.liveDraftIds) {
+    if (id === messageId || id.startsWith(`${messageId}#`)) state.liveDraftIds.delete(id);
+  }
 }
 
 function removeDraftBlock(state: SessionViewState, id: string): void {
   state.draft = state.draft.filter((entry) => entry.id !== id);
+  state.liveDraftIds.delete(id);
 }
 
 function finalizeDraftBlock(
@@ -138,10 +145,14 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
       return;
     case "agent_settled":
       state.sawAgentSettled = true;
+      state.liveDraftIds.clear();
       return;
     case "message_start": {
       const messageId = text(data.messageId ?? data.id);
-      if (messageId !== "") ensureDraft(state, messageId, 0, "assistant");
+      if (messageId !== "") {
+        ensureDraft(state, messageId, 0, "assistant");
+        state.liveDraftIds.add(draftId(messageId, 0));
+      }
       return;
     }
     case "message_update": {
@@ -298,7 +309,12 @@ export function reducePiLine(state: SessionViewState, line: PiLine): void {
 }
 
 export function flushDraft(state: SessionViewState): void {
-  if (state.draft.length === 0) return;
-  for (const entry of state.draft) state.entries = upsert(state.entries, entry);
-  state.draft = [];
+  const flushed = new Set<string>();
+  for (const entry of state.draft) {
+    // 整条流式消息（message_start → message_end）由 message_end 权威替换，批处理窗口不动它。
+    if (state.liveDraftIds.has(entry.id)) continue;
+    state.entries = upsert(state.entries, entry);
+    flushed.add(entry.id);
+  }
+  if (flushed.size > 0) state.draft = state.draft.filter((entry) => !flushed.has(entry.id));
 }

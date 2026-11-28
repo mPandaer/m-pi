@@ -48,7 +48,9 @@ function handleCommand(command) {
   if (typeof error === "string") writeLine({ id: command.id, error });
   else writeLine({ id: command.id, result });
 
-  if (exitAfterEvents) {
+  // 只在带事件的步骤（如 prompt 崩溃场景）后退出；普通的 get_state 等仍正常响应。
+  const events = step?.events ?? [];
+  if (exitAfterEvents && events.length > 0) {
     process.stdout.write("", () => process.exit(1));
   }
 }
