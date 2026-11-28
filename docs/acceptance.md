@@ -16,13 +16,13 @@
 | pi | `/home/lwh/.pi/agent/bin/pi`（1.7.0，已完成 provider 配置） |
 | 部署目录 | `/opt/m-pi`（非 git 仓库，由 rsync 同步） |
 | 配置 | `/home/lwh/.config/m-pi/config.json`（权限 600） |
-| 监听 | `127.0.0.1:8787`（验收期通过 `ssh -L 18787:127.0.0.1:8787` 隧道访问；生产改为 VPN 地址） |
+| 监听 | 验收期 `127.0.0.1:8787`（通过 `ssh -L 18787:127.0.0.1:8787` 隧道访问）；验收后改为 `0.0.0.0:8787` |
 | 数据 | `/home/lwh/.local/state/m-pi/m-pi.db`（SQLite/WAL） |
-| 验收项目 | `/home/lwh/m-pi-accept-alpha`（信任，含验收扩展与模板）、`/home/lwh/m-pi-accept-beta` |
+| 验收项目 | `/home/lwh/m-pi-accept-alpha`（信任，含验收扩展与模板）、`/home/lwh/m-pi-accept-beta`（验收后已删除） |
 
 验收使用一次性的普通口令（由部署者保存在私有记录中，不写入本文）。
 
-**验收残留物与切换前清理**：服务器上仍保留验收项目 `m-pi-accept-alpha`、`m-pi-accept-beta`，其中的验收扩展与模板 fixture、pi 会话文件，以及一次性验收口令。切换 VPN 正式上线前请：删除两个验收项目及其会话元数据、清理 alpha 下的 `.pi` 验收 fixture 与 `~/.pi/agent/sessions` 中的验收会话、重新运行 `npm run set-password` 轮换口令，并把 `host` 从 `127.0.0.1` 改为 VPN 地址。
+**验收残留物清理（已完成）**：验收结束后已删除两个验收项目及其 4 条会话元数据、项目目录、alpha 下的 `.pi` 验收 fixture，以及 `~/.pi/agent/sessions` 中对应的验收会话目录与 `--tmp-m-pi-contract-*` 探针残留；数据库项目/会话计数为 0。`host` 已从 `127.0.0.1` 改为 `0.0.0.0`，启动日志会提示“口令是唯一防线”（未启用 TLS，也没有 VPN 绑定作为边界）。验收口令按部署者决定保留，未轮换。
 
 ## 1. 结果总览
 
