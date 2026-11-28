@@ -1,0 +1,4 @@
+# Superpowers brainstorm runtime files (keep prototype content).
+/.superpowers/brainstorm/.last-port
+/.superpowers/brainstorm/.last-token
+/.superpowers/brainstorm/*/state/

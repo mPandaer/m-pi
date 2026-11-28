@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>m-pi · UI 原型</title>
+<link rel="stylesheet" href="/files/ui-prototypes.css">
+</head>
+<body>
+  <div class="proto-bar">
+    <div class="proto-brand">m-pi <span>UI 原型 · 3 个方向</span></div>
+    <div class="proto-tabs">
+      <button data-variant="A" class="active"><b>A</b> 紧凑指挥台</button>
+      <button data-variant="B"><b>B</b> 浅色工作台</button>
+      <button data-variant="C"><b>C</b> 运行时间线</button>
+    </div>
+    <div class="proto-note">点会话切换 · 展开工具卡片 · Enter 发送 · Shift+Enter 换行</div>
+    <div class="proto-actions">
+      <button data-proto="demo">弹窗演示</button>
+      <button data-proto="reset">重置</button>
+    </div>
+  </div>
+  <div class="stage">
+    <section class="variant vA active" id="vA"></section>
+    <section class="variant vB" id="vB"></section>
+    <section class="variant vC" id="vC"></section>
+  </div>
+  <script src="/files/ui-prototypes.js"></script>
+  <script src="/files/ui-prototypes-interactions.js"></script>
+</body>
+</html>
