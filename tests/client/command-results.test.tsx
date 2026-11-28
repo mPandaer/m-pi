@@ -175,10 +175,8 @@ it("/copy 把最近回复写入剪贴板并提示成功", async () => {
 });
 
 it("/new 刷新列表并选中新会话", async () => {
-  const newSession: SessionSummary = { ...SESSION, id: "s-new", title: "新会话" };
-  act(() => {
-    useAppStore.setState({ sessions: [SESSION, newSession] });
-  });
+  const newSession: SessionSummary = { ...SESSION, id: "s-new", title: "新会话", sessionFile: null };
+  // 空会话尚未落库，loadLists 不会返回它；/new 必须根据命令结果乐观加入列表。
   const socket = renderShell();
 
   deliverResult(socket, "/new", { ok: true, data: { session: newSession } });

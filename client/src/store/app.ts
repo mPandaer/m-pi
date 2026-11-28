@@ -23,6 +23,8 @@ export interface AppStore {
   /** 会话是否有待回答的扩展弹窗；来自 WebSocket，仅存在内存里，不新增会话状态。 */
   needsAction: Record<string, boolean>;
   loadLists(): Promise<void>;
+  /** 空会话首次 prompt 前不落库，创建后先乐观加入列表。 */
+  addSession(session: SessionSummary): void;
   patchSession(id: string, patch: Partial<Omit<SessionSummary, "id">>): void;
   setNeedsAction(id: string, value: boolean): void;
   markRead(id: string): Promise<void>;
@@ -73,6 +75,12 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       sessions,
       selectedProjectPath: selected?.projectPath ?? get().selectedProjectPath,
     });
+  },
+
+  addSession(session) {
+    set((state) => state.sessions.some((item) => item.id === session.id)
+      ? state
+      : { sessions: [...state.sessions, session] });
   },
 
   patchSession(id, patch) {
@@ -134,6 +142,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   async createSession(projectPath) {
     const { session } = await api<{ session: SessionSummary }>("POST", "/api/sessions", { projectPath });
     await get().loadLists();
+    // 空会话在首次 prompt 前不落库，loadLists 不会包含它；先乐观加入列表，
+    // 否则新建后没有可渲染的会话，用户根本发不出第一条消息。
+    get().addSession(session);
     get().selectSession(session.id);
     return session;
   },

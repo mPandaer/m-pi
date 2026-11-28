@@ -1,0 +1,75 @@
+import { realpathSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+const PASSWORD = "correct horse battery";
+const PROJECT_PATH = "/tmp/m-pi-e2e-project";
+const PROJECT_NAME = "m-pi-e2e-project";
+
+async function login(page: Page): Promise<void> {
+  await page.goto("/");
+  await page.getByLabel("口令").fill(PASSWORD);
+  await page.getByRole("button", { name: "登录" }).click();
+  await expect(page.getByRole("navigation", { name: "项目与会话" })).toBeVisible();
+}
+
+async function ensureProject(page: Page): Promise<void> {
+  const projectRealPath = realpathSync(PROJECT_PATH);
+  const response = await page.request.get("/api/projects");
+  const { projects } = (await response.json()) as { projects: Array<{ path: string }> };
+  if (!projects.some((project) => project.path === projectRealPath)) {
+    const nav = page.getByRole("navigation", { name: "项目与会话" });
+    await nav.getByRole("button", { name: /添加项目/ }).click();
+    await page.getByLabel("项目路径").fill(PROJECT_PATH);
+    const form = page.locator("form").filter({ has: page.getByLabel("项目路径") });
+    await form.getByRole("button", { name: "添加项目" }).click();
+  }
+  await expect(page.getByText(PROJECT_NAME, { exact: true })).toBeVisible();
+}
+
+async function newSession(page: Page): Promise<void> {
+  await page.getByRole("button", { name: `在 ${PROJECT_NAME} 中新建会话` }).click();
+  await expect(page.getByLabel("输入消息")).toBeVisible();
+}
+
+test("命令面板、模型选择器、终端命令提示与扩展确认", async ({ page }) => {
+  await login(page);
+  await ensureProject(page);
+  await newSession(page);
+
+  const composer = page.getByLabel("输入消息");
+  const palette = page.getByRole("listbox", { name: "命令面板" });
+
+  // 输入 `/` 打开命令面板，应用命令和扩展命令都在。
+  await composer.fill("/");
+  await expect(palette).toBeVisible();
+  await expect(palette.getByRole("option", { name: /\/model/ })).toBeVisible();
+  await expect(palette.getByRole("option", { name: /\/deploy/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(palette).toBeHidden();
+
+  // `/model` 打开模型与思考级别选择器。
+  await composer.fill("/model");
+  await page.keyboard.press("Escape");
+  await expect(palette).toBeHidden();
+  await page.keyboard.press("Enter");
+  const modelDialog = page.getByRole("dialog", { name: "模型与思考级别" });
+  await expect(modelDialog).toBeVisible();
+  await expect(modelDialog.getByRole("combobox", { name: "模型" })).toHaveValue("0");
+  await modelDialog.getByRole("button", { name: "关闭模型选择器" }).click();
+  await expect(modelDialog).toBeHidden();
+
+  // `/settings` 是 TUI 独有命令，Web 端明确提示不支持。
+  await composer.fill("/settings");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText(/Web 端暂不支持/)).toBeVisible();
+
+  // 扩展 confirm 弹窗：回答后假 pi 继续输出。
+  await composer.fill("触发扩展");
+  await page.keyboard.press("Enter");
+  const extensionDialog = page.getByRole("dialog", { name: "需要确认" });
+  await expect(extensionDialog).toBeVisible();
+  await expect(extensionDialog.getByText("请确认扩展操作")).toBeVisible();
+  await extensionDialog.getByRole("button", { name: "确认" }).click();
+  await expect(page.getByText("扩展已确认")).toBeVisible({ timeout: 10_000 });
+});

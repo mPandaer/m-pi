@@ -50,11 +50,15 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-function newSessionIdFrom(data: unknown): string | null {
+function newSessionFrom(data: unknown): SessionSummary | null {
   const record = asRecord(data);
   const session = record === null ? null : asRecord(record.session);
-  const id = session?.id;
-  return typeof id === "string" && id !== "" ? id : null;
+  if (session === null) return null;
+  return typeof session.id === "string"
+    && typeof session.projectPath === "string"
+    && typeof session.title === "string"
+    ? session as unknown as SessionSummary
+    : null;
 }
 
 function exportUrlFrom(data: unknown): string | null {
@@ -119,6 +123,7 @@ export function AppShell() {
   const selectedSessionId = useAppStore((state) => state.selectedSessionId);
   const selectSession = useAppStore((state) => state.selectSession);
   const loadLists = useAppStore((state) => state.loadLists);
+  const addSession = useAppStore((state) => state.addSession);
   const createProject = useAppStore((state) => state.createProject);
   const updateProject = useAppStore((state) => state.updateProject);
   const removeProject = useAppStore((state) => state.removeProject);
@@ -233,8 +238,11 @@ export function AppShell() {
             setCommandNotice(messageOf(err));
             return;
           }
-          const sessionId = newSessionIdFrom(result.data);
-          if (sessionId !== null) selectSession(sessionId);
+          const session = newSessionFrom(result.data);
+          if (session !== null) {
+            addSession(session);
+            selectSession(session.id);
+          }
           setCommandNotice("已新建会话");
           return;
         }
@@ -275,7 +283,7 @@ export function AppShell() {
           return;
       }
     })();
-  }, [commandResult, clearCommandResult, loadLists, selectSession]);
+  }, [commandResult, clearCommandResult, loadLists, addSession, selectSession]);
 
   useEffect(() => {
     return () => resizeCleanup.current?.();

@@ -63,9 +63,16 @@ function defaultResult(method) {
   return {};
 }
 
+function matchesStep(step, command) {
+  if (step.consumed || step.match !== command.method) return false;
+  if (step.matchMessage === undefined) return true;
+  const message = command.params?.message;
+  return typeof message === "string" && message.includes(step.matchMessage);
+}
+
 function handleCommand(command) {
   recordCall(command);
-  const step = steps.find((candidate) => !candidate.consumed && candidate.match === command.method);
+  const step = steps.find((candidate) => matchesStep(candidate, command));
   if (step !== undefined) step.consumed = true;
   for (const raw of step?.rawLines ?? []) process.stdout.write(`${raw}\n`);
   for (const event of step?.events ?? []) writeLine(event);
@@ -78,6 +85,16 @@ function handleCommand(command) {
   const events = step?.events ?? [];
   if (exitAfterEvents && events.length > 0) {
     process.stdout.write("", () => process.exit(exitCodeAfterEvents));
+  }
+
+  // 可选延迟事件：用于「会话在后台继续运行后完成」这类端到端场景。
+  const delayed = step?.delayedEvents ?? [];
+  if (delayed.length > 0) {
+    const delayMs = typeof step.delayMs === "number" ? step.delayMs : 0;
+    setTimeout(() => {
+      for (const event of delayed) writeLine(event);
+      if (exitAfterEvents) process.stdout.write("", () => process.exit(exitCodeAfterEvents));
+    }, delayMs);
   }
 }
 

@@ -56,7 +56,10 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
 
   app.get("/api/sessions/:id/model-state", async (request) => {
     const id = sessionId(request.params);
-    if (getSession(deps.db, id) === null) throw new HttpError(404, "not-found", "会话不存在");
+    // 空会话在首次 prompt 前只存在于内存中，也允许读取模型状态。
+    if (getSession(deps.db, id) === null && deps.manager.getSnapshot(id) === null) {
+      throw new HttpError(404, "not-found", "会话不存在");
+    }
     return deps.manager.getModelState(id);
   });
 

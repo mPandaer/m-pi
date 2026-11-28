@@ -10,7 +10,7 @@ m-pi 是一个跑在 Linux 服务器上的**单用户 Web 控制台**：以本�
 
 ## 当前状态
 
-已有服务端基础实现：配置、认证、SQLite 元数据、项目/会话元数据 HTTP API、目录浏览、pi RPC 会话管理，以及 WebSocket 会话协议（`/ws`：鉴权、单连接接管、订阅快照、实时事件、应用命令与扩展弹窗）。尚无前端。
+已有完整 V1 前端与对应服务端：登录、项目与会话侧栏、聊天流（Markdown/思考/工具/diff/bash）、输入区与 `/` 命令面板、模型与思考级别、扩展弹窗、未读与系统通知、断线重连与单连接接管、响应式布局；服务端提供配置、认证、SQLite 元数据、项目/会话 HTTP API、目录浏览、pi RPC 会话管理与 WebSocket 会话协议（`/ws`）。`npm run build` 产出 `dist/client` 并由 Fastify 直接托管；`npm run test:e2e` 用假 pi 覆盖主要用户路径。
 
 先读这两份，它们是最新且权威的：
 
@@ -24,10 +24,12 @@ m-pi 是一个跑在 Linux 服务器上的**单用户 Web 控制台**：以本�
 ```bash
 npm ci                 # 安装依赖（better-sqlite3 优先用预编译二进制）
 npm run set-password   # 首次部署设置口令，写入 ~/.config/m-pi/config.json
-npm run dev            # tsx 直接运行服务端
-npm run build          # 编译到 dist/
+npm run dev            # 同时启动服务端与 Vite 开发服务器
+npm run build          # 编译服务端到 dist/ 并构建前端到 dist/client
+npm run build:client   # 只构建前端
 npm start              # 运行编译产物
 npm test               # Vitest 全量测试
+npm run test:e2e       # Playwright 端到端测试（自动构建前端并启动假 pi 服务）
 ```
 
 新增命令时同步更新本节。
@@ -37,7 +39,9 @@ npm test               # Vitest 全量测试
 ```
 docs/superpowers/specs/        设计与 spec（权威来源）
 .superpowers/brainstorm/       UI 原型（HTML/CSS/JS），仅作视觉参考
-public/                        临时静态页，前端由后续计划提供
+client/                        前端源码（React + Vite）
+e2e/                           Playwright 端到端测试与 e2e 测试服务
+public/                        回退静态页（无 dist/client 时使用）
 src/server/                    服务端源码
 src/shared/                    前后端共享类型
 tests/                         单元与集成测试
@@ -61,7 +65,7 @@ AGENTS.md                      本文件
 
 ## 规划的技术栈
 
-服务端基础已按此落地，后续模块继续保持：
+前后端均已按此落地，后续模块继续保持：
 
 - 服务端：Node ≥ 22.19 + TypeScript；Fastify + `@fastify/websocket`；元数据用 `better-sqlite3`（WAL）。
 - 前端：React 19 + TypeScript + Vite + Tailwind CSS + Zustand；长列表用轻量虚拟滚动。

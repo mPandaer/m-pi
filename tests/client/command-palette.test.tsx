@@ -292,5 +292,5 @@ it("未知 / 文本按普通消息发送，TUI 独有命令不发送", () => {
   fireEvent.change(textarea, { target: { value: "/settings" } });
   fireEvent.keyDown(textarea, { key: "Enter" });
   expect(onSend).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole("status").textContent).toContain("仅支持终端");
+  expect(screen.getByRole("status").textContent).toContain("Web 端暂不支持");
 });

@@ -86,6 +86,34 @@ it("getModelState 对缺失的模型/思考级别字段返回 null 与空列表"
   }
 });
 
+it("GET /api/sessions/:id/model-state 对尚未落库的新会话也返回模型状态", async () => {
+  const ctx = makeTestContext({
+    scenario: scenario({
+      model: { provider: "openai", modelId: "gpt-5" },
+      thinkingLevel: "high",
+    }),
+  });
+  try {
+    insertProject(ctx.db, {
+      path: "/srv/new", name: "new", trustProject: false,
+      addedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const session = await ctx.manager.create({ projectPath: "/srv/new" });
+    const cookie = await login(ctx.app);
+
+    const res = await ctx.app.inject({
+      method: "GET",
+      url: `/api/sessions/${session.id}/model-state`,
+      headers: { cookie },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual(EXPECTED_WITH_SELECTION);
+  } finally {
+    await ctx.close();
+  }
+});
+
 it("GET /api/sessions/:id/model-state 返回当前模型状态", async () => {
   const ctx = makeTestContext({
     scenario: scenario({

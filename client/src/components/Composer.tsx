@@ -62,12 +62,16 @@ export function Composer({
   const [notice, setNotice] = useState<string | null>(null);
   const composingRef = useRef(false);
   const pendingCaretRef = useRef<number | null>(null);
+  // Escape 关闭面板后，浏览器可能补发同一位置的 select 事件；记录被关闭的位置，
+  // 值或光标不变时不再重新打开。
+  const dismissedRef = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const running = status === "running";
 
   // 切换会话时恢复该会话的草稿，并丢弃上一个会话的组合/面板状态。
   useEffect(() => {
     composingRef.current = false;
+    dismissedRef.current = null;
     setText(readDraft(sessionId));
     setPaletteOpen(false);
     setNotice(null);
@@ -94,6 +98,7 @@ export function Composer({
   function updateText(value: string): void {
     setText(value);
     writeDraft(sessionId, value);
+    dismissedRef.current = null;
     setNotice(null);
   }
 
@@ -102,6 +107,18 @@ export function Composer({
     if (element === null) return;
     element.focus();
     element.setSelectionRange(element.value.length, element.value.length);
+  }
+
+  function caretSignature(value: string, caret: number): string {
+    return `${value}\u0000${caret}`;
+  }
+
+  function closePalette(): void {
+    const element = textareaRef.current;
+    dismissedRef.current = element === null
+      ? caretSignature(text, text.length)
+      : caretSignature(element.value, element.selectionStart ?? element.value.length);
+    setPaletteOpen(false);
   }
 
   function syncPalette(value: string, caret: number): void {
@@ -177,7 +194,7 @@ export function Composer({
         sent = true;
       },
       unsupported: (name) => {
-        setNotice(`命令 ${name} 仅支持终端，未发送`);
+        setNotice(`命令 ${name} 在 Web 端暂不支持`);
       },
     });
 
@@ -231,7 +248,7 @@ export function Composer({
             commands={commands}
             query={paletteQuery}
             onPick={handlePick}
-            onClose={() => setPaletteOpen(false)}
+            onClose={closePalette}
           />
         ) : null}
         <textarea
@@ -250,7 +267,10 @@ export function Composer({
           onSelect={(event) => {
             if (composingRef.current) return;
             const element = event.currentTarget;
-            syncPalette(element.value, element.selectionStart ?? element.value.length);
+            const caret = element.selectionStart ?? element.value.length;
+            // 面板刚被 Escape 关闭时，浏览器会补发同位置的 select；不要立刻弹回。
+            if (dismissedRef.current === caretSignature(element.value, caret)) return;
+            syncPalette(element.value, caret);
           }}
           onCompositionStart={() => {
             composingRef.current = true;
