@@ -6,7 +6,7 @@
   "engines": { "node": ">=22.19.0" },
   "bin": { "m-pi": "dist/server/cli/index.js" },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && chmod +x dist/server/cli/index.js",
     "test": "vitest run",
     "dev": "tsx src/server/index.ts",
     "start": "node dist/server/index.js",

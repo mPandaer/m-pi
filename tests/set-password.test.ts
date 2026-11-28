@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -96,6 +96,15 @@ it("TTY 下两次输入不一致时报错且不写配置", async () => {
 });
 
 const cliPath = fileURLToPath(new URL("../src/server/cli/index.ts", import.meta.url));
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const builtCli = join(repoRoot, "dist", "server", "cli", "index.js");
+
+let built = false;
+function buildCli(): void {
+  if (built) return;
+  execFileSync("npm", ["run", "build"], { cwd: repoRoot, stdio: "pipe" });
+  built = true;
+}
 
 it("CLI 从环境变量读取口令并写入默认配置路径", () => {
   const file = newConfigPath();
@@ -110,4 +119,23 @@ it("未知命令打印用法并返回退出码 1", () => {
   const result = spawnSync(process.execPath, ["--import", "tsx", cliPath, "bogus"], { encoding: "utf8" });
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("用法：m-pi set-password");
+});
+
+it("构建产物带 shebang 且可执行", () => {
+  buildCli();
+  expect(readFileSync(builtCli, "utf8").startsWith("#!/usr/bin/env node\n")).toBe(true);
+  expect(statSync(builtCli).mode & 0o111).not.toBe(0);
+});
+
+it("通过 bin 符号链接运行 set-password", () => {
+  buildCli();
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-bin-"));
+  const link = join(dir, "m-pi");
+  symlinkSync(builtCli, link);
+  const file = newConfigPath();
+  execFileSync(link, ["set-password"], {
+    env: { ...process.env, M_PI_CONFIG: file, M_PI_PASSWORD: "correct horse" },
+    stdio: "pipe",
+  });
+  expect(verifyPassword("correct horse", loadConfig(file).password)).toBe(true);
 });

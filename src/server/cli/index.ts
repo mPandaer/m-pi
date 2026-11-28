@@ -1,5 +1,6 @@
+#!/usr/bin/env node
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { defaultConfig, defaultConfigPath, loadConfig, saveConfig, type ConfigFile } from "../config.js";
 import { hashPassword, MIN_PASSWORD_LENGTH, PasswordTooShortError } from "../password.js";
@@ -118,6 +119,6 @@ async function main(argv: string[]): Promise<number> {
   return 1;
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
   process.exitCode = await main(process.argv.slice(2));
 }
