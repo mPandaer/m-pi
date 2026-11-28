@@ -88,6 +88,18 @@ describe("loadConfig", () => {
     expect(cfg.logDir).toBe("/home/me/.local/state/m-pi/logs");
   });
 
+  it("绝对路径配置在 HOME 未设置时仍可加载", () => {
+    const file = writeConfig({
+      password,
+      cookieSecret: "s",
+      dbPath: "/var/lib/m-pi/m-pi.db",
+      logDir: "/var/log/m-pi",
+    });
+    const cfg = loadConfig(undefined, { env: { M_PI_CONFIG: file } });
+    expect(cfg.dbPath).toBe("/var/lib/m-pi/m-pi.db");
+    expect(cfg.logDir).toBe("/var/log/m-pi");
+  });
+
   it("拒绝相对 dbPath、相对 logDir 和越界端口", () => {
     const rel = writeConfig({ password, cookieSecret: "s", dbPath: "state/m-pi.db" });
     expect(() => loadConfig(rel)).toThrow(ConfigError);

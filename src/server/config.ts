@@ -54,15 +54,24 @@ export function defaultConfigPath(env: NodeJS.ProcessEnv = process.env): string 
   return join(homeDir(env), ".config", "m-pi", "config.json");
 }
 
-export function defaultConfig(env: NodeJS.ProcessEnv = process.env): ConfigFile {
+function baseConfig(): ConfigFile {
   return {
     host: "127.0.0.1",
     port: 8787,
     piPath: "pi",
-    dbPath: expandHome("~/.local/state/m-pi/m-pi.db", env),
-    logDir: expandHome("~/.local/state/m-pi/logs", env),
+    dbPath: "~/.local/state/m-pi/m-pi.db",
+    logDir: "~/.local/state/m-pi/logs",
     cookieSecret: randomBytes(32).toString("base64url"),
     secureCookie: false,
+  };
+}
+
+export function defaultConfig(env: NodeJS.ProcessEnv = process.env): ConfigFile {
+  const defaults = baseConfig();
+  return {
+    ...defaults,
+    dbPath: expandHome(defaults.dbPath, env),
+    logDir: expandHome(defaults.logDir, env),
   };
 }
 
@@ -106,7 +115,7 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
   }
   if (!isRecord(parsed)) throw invalid(path, "顶层必须是 JSON 对象");
 
-  const defaults = defaultConfig(env);
+  const defaults = baseConfig();
   const host = stringField(parsed, "host", defaults.host, path);
   const piPath = stringField(parsed, "piPath", defaults.piPath, path);
   const dbPath = expandHome(stringField(parsed, "dbPath", defaults.dbPath, path), env);
