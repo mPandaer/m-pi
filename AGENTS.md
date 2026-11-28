@@ -1,0 +1,99 @@
+# AGENTS.md
+
+给在本仓库工作的 agent 的项目说明。**先读这份，再读 spec。**
+
+## 项目是什么
+
+m-pi 是一个跑在 Linux 服务器上的**单用户 Web 控制台**：以本机安装的 `pi` 为内核，从浏览器管理跨项目的多个 pi 会话，用原生聊天界面替代终端 TUI。
+
+一句话边界：**pi 是内核，Web 只做交互层。** 不重写 agent 循环、模型接入、工具系统、扩展系统和会话格式。
+
+## 当前状态
+
+已有服务端基础实现：配置、认证、SQLite 元数据、项目/会话元数据 HTTP API、目录浏览。尚无 pi RPC、WebSocket、前端。
+
+先读这两份，它们是最新且权威的：
+
+- [docs/superpowers/specs/2026-11-22-m-pi-goals.md](docs/superpowers/specs/2026-11-22-m-pi-goals.md) —— 长期目标、设计原则、RPC/扩展/SDK 边界、能力版图（V1 / V2 / 不做 / 待定）。
+- [docs/superpowers/specs/2026-11-22-m-pi-v1-spec.md](docs/superpowers/specs/2026-11-22-m-pi-v1-spec.md) —— V1 范围、产品设计、技术设计（含 SQLite schema、HTTP/WS 协议）、测试与验收。
+
+参考、不再维护：[docs/superpowers/specs/2026-11-22-m-pi-web-console-design.md](docs/superpowers/specs/2026-11-22-m-pi-web-console-design.md)。
+
+## 命令
+
+```bash
+npm ci                 # 安装依赖（better-sqlite3 优先用预编译二进制）
+npm run set-password   # 首次部署设置口令，写入 ~/.config/m-pi/config.json
+npm run dev            # tsx 直接运行服务端
+npm run build          # 编译到 dist/
+npm start              # 运行编译产物
+npm test               # Vitest 全量测试
+```
+
+新增命令时同步更新本节。
+
+## 目录
+
+```
+docs/superpowers/specs/        设计与 spec（权威来源）
+.superpowers/brainstorm/       UI 原型（HTML/CSS/JS），仅作视觉参考
+public/                        临时静态页，前端由后续计划提供
+src/server/                    服务端源码
+src/shared/                    前后端共享类型
+tests/                         单元与集成测试
+AGENTS.md                      本文件
+```
+
+`.superpowers/brainstorm/` 下的 `.last-port`、`.last-token` 和各目录的 `state/` 是运行时产物，已在 `.gitignore` 中忽略；原型内容保留。
+
+## 不可退让的约束
+
+来自 goals 第 5 节，任何改动都不能违反：
+
+1. **pi 是内核。** 不重写 agent 循环、模型接入、工具系统、扩展、技能、会话格式。
+2. **会话是一等对象。** 会话属于一个项目目录；可同时运行多个；切换会话、关闭浏览器都不中断。
+3. **对话正文的唯一事实是 pi 的 JSONL 会话文件。** 应用只存项目、标题、已读位置等元数据，**不复制消息内容**。
+4. **不改变 pi 的安全模型。** 不在 Web 层再加工具权限审批；pi 以普通服务账户运行；不提供交互式 sudo。
+5. **功能对齐，不要求交互对齐。** 用浏览器原生方式实现同等功能；不复刻键位、主题、自动补全、TUI 自定义组件。
+6. **活动会话只由 RPC 子进程拥有。** 同一会话文件不允许双写；SDK 不驱动活动会话；进程内能力通过 helper 扩展补充。
+7. **明确边界，不静默缺失。** 做不到或不做的事写进能力版图并标注版本，不能假装支持。
+8. **不做 IDE / 终端模拟器。** 不做文件树、文件编辑器、git 面板、内置浏览器、浏览器内 shell。
+
+## 规划的技术栈
+
+服务端基础已按此落地，后续模块继续保持：
+
+- 服务端：Node ≥ 22.19 + TypeScript；Fastify + `@fastify/websocket`；元数据用 `better-sqlite3`（WAL）。
+- 前端：React 19 + TypeScript + Vite + Tailwind CSS + Zustand；长列表用轻量虚拟滚动。
+- 共享：事件归约、快照类型、命令表类型放在 `shared/`，前后端共用同一套类型与归约函数。
+- 运行时：单个 systemd 单元 → 一个 Node 服务进程 + 每个活动会话一个 `pi --mode rpc` 子进程。
+- 依赖下限：pi ≥ 1.6，且服务器上已完成 provider / 模型配置。
+
+## 实现时的关键不变量
+
+- **RPC 分帧**：严格 JSONL，只用 `\n` 分帧，行尾可选 `\r` 去掉；**不要用 Node `readline`**（会在 U+2028 / U+2029 处错误切分）。
+- **单一写入者**：每个活动会话一个 RPC 子进程，它是会话文件的唯一写入者。
+- **单连接**：V1 只接受一个活动 WebSocket 连接；新连接建立时服务端关闭旧连接，旧页面收到 `taken-over` 后不再自动重连。
+- **快照与事件**：订阅后第一帧是完整 `snapshot`，之后是带单调递增 `seq` 的 `event`；同一事件循环内生成快照并登记订阅者，保证不丢帧。
+- **数据库**：只存元数据，不写流式 token；启动执行 `PRAGMA integrity_check`，失败拒绝启动并保留文件。
+- **认证**：单用户单口令；scrypt 哈希 + 恒定时间比较；所有写操作校验 `Origin`/`Referer`；以 VPN 为访问边界，不内置 TLS。
+
+## 文档约定
+
+- 文档用中文；spec 文件名以日期开头（`YYYY-MM-DD-`）。
+- **长期目标（goals）尽量稳定**；V1 spec 只写 V1，不要把 V2 功能塞进去。
+- 新增功能先判断是否属于 V1；不属于就记入 goals 第 7 节能力版图，不直接塞进 V1 spec。
+- 每次升级 pi，对照 TUI 的 slash commands、keybindings 和能力版图检查，避免功能悄悄退步。
+- V1 spec 第 7 节“留给实现者的决定”是待定项；实现时逐条定下并把结论回写到 spec，不要只在代码里决定。
+
+## 验收依据
+
+- V1 交付标准：V1 spec 第 2.3 节。
+- 测试策略：V1 spec 第 5.12 节（单元 / 集成 / 端到端 / 真实 pi 冒烟）。集成测试使用**假 pi RPC 脚本**（Node）实现 prompt、abort、get_state、get_entries、get_commands、compact、get_session_stats、`extension_ui_request` 和预置事件流。
+- 端到端验收清单：V1 spec 第 5.12 节末尾的编号条目。
+
+## 工作方式
+
+- 动手前读 goals + V1 spec；改动若触及某项不可退让约束，先停下来说明冲突，不要自行放宽。
+- 不确定是否在范围内时，查 goals 第 7 节能力版图；标为 V2 / 不做 / 待定的项不进入 V1。
+- 修改代码后同步更新相关 spec 与测试；不要留下“文档说支持、代码没实现”的状态。

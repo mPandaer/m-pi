@@ -1,0 +1,82 @@
+import { mkdirSync } from "node:fs";
+import { isIPv6 } from "node:net";
+import { fileURLToPath } from "node:url";
+import type { FastifyInstance } from "fastify";
+import { buildApp } from "./app.js";
+import { ConfigError, defaultConfigPath, loadConfig, type Config } from "./config.js";
+import { openDatabase } from "./db.js";
+import { assertNodeVersion } from "./version.js";
+
+export interface StartOptions {
+  configPath?: string;
+  env?: NodeJS.ProcessEnv;
+  host?: string;
+  port?: number;
+}
+
+export interface RunningServer {
+  app: FastifyInstance;
+  url: string;
+  close(): Promise<void>;
+}
+
+function displayUrl(address: { address: string; port: number }): string {
+  const raw = address.address;
+  const host = raw === "0.0.0.0" || raw === "::" ? "127.0.0.1" : isIPv6(raw) ? `[${raw}]` : raw;
+  return `http://${host}:${address.port}`;
+}
+
+export async function startServer(options: StartOptions = {}): Promise<RunningServer> {
+  assertNodeVersion();
+
+  const env = options.env ?? process.env;
+  const configPath = options.configPath ?? defaultConfigPath(env);
+  const loaded = loadConfig(configPath, { env });
+  if (!loaded.password) throw new ConfigError("invalid", configPath, "缺少口令，请运行 m-pi set-password");
+  const config: Config = { ...loaded, password: loaded.password };
+
+  mkdirSync(config.logDir, { recursive: true });
+  const db = openDatabase(config.dbPath);
+  let app: FastifyInstance | undefined;
+  try {
+    app = buildApp({
+      config,
+      db,
+      now: () => Date.now(),
+      staticRoot: fileURLToPath(new URL("../../public", import.meta.url)),
+    });
+    await app.listen({ host: options.host ?? config.host, port: options.port ?? config.port });
+
+    const address = app.server.address();
+    if (!address || typeof address === "string") throw new Error("无法确定服务监听地址");
+
+    const startedApp = app;
+    let closing: Promise<void> | undefined;
+    return {
+      app: startedApp,
+      url: displayUrl(address),
+      close(): Promise<void> {
+        closing ??= (async () => {
+          try {
+            await startedApp.close();
+          } finally {
+            db.close();
+          }
+        })();
+        return closing;
+      },
+    };
+  } catch (error) {
+    try {
+      await app?.close();
+    } catch {
+      // 保留原始启动错误。
+    }
+    try {
+      db.close();
+    } catch {
+      // 保留原始启动错误。
+    }
+    throw error;
+  }
+}
