@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { ApiError, login, logout, me } from "../lib/api.js";
+import { useSessionStore } from "./session.js";
 
 export type AuthStatus = "loading" | "authenticated" | "anonymous";
 
@@ -34,6 +35,11 @@ export async function signIn(password: string): Promise<void> {
 }
 
 export async function signOut(): Promise<void> {
-  await logout();
-  setStatus("anonymous");
+  try {
+    await logout();
+  } finally {
+    // 无论服务端是否成功响应，都先释放活动连接，避免单连接泄漏。
+    useSessionStore.getState().disconnect();
+    setStatus("anonymous");
+  }
 }

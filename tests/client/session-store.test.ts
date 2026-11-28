@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionSnapshot } from "@shared/session.js";
 import type { SessionSummary } from "@shared/types.js";
 import { useAppStore } from "../../client/src/store/app.js";
-import { useSessionStore } from "../../client/src/store/session.js";
+import { createSessionStore, useSessionStore } from "../../client/src/store/session.js";
+import type { SessionSocket } from "../../client/src/lib/socket.js";
 
 function makeSnapshot(seq: number, title = "标题"): SessionSnapshot {
   return {
@@ -149,4 +150,43 @@ it("sessionsChanged 触发 loadLists", () => {
   useSessionStore.getState().handleMessage({ type: "sessionsChanged" });
 
   expect(loadLists).toHaveBeenCalledTimes(1);
+});
+
+it("disconnect 关闭 socket、重置连接状态，下一次 connect 使用新 socket", () => {
+  let connects = 0;
+  let closes = 0;
+  let unsubscribes = 0;
+  let created = 0;
+  const fake: SessionSocket = {
+    connect: () => { connects += 1; },
+    close: () => { closes += 1; },
+    send: () => {},
+    subscribe: () => {},
+    unsubscribe: () => { unsubscribes += 1; },
+  };
+  const store = createSessionStore({
+    createSocket: () => {
+      created += 1;
+      return fake;
+    },
+  });
+
+  store.getState().connect();
+  expect(connects).toBe(1);
+
+  store.getState().disconnect();
+  expect(closes).toBe(1);
+  expect(unsubscribes).toBe(1);
+  expect(store.getState()).toMatchObject({
+    connection: "closed",
+    snapshot: null,
+    activeSessionId: null,
+    error: null,
+    pendingPromptUnknown: false,
+  });
+  expect(connects).toBe(1);
+
+  store.getState().connect();
+  expect(created).toBe(2);
+  expect(connects).toBe(2);
 });

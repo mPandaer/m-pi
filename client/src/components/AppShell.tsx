@@ -35,6 +35,7 @@ export function AppShell() {
   const pendingPromptUnknown = useSessionStore((state) => state.pendingPromptUnknown);
   const connectSession = useSessionStore((state) => state.connect);
   const subscribeSession = useSessionStore((state) => state.subscribe);
+  const disconnectSession = useSessionStore((state) => state.disconnect);
   const clearSessionError = useSessionStore((state) => state.clearError);
 
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
@@ -47,7 +48,9 @@ export function AppShell() {
 
   useEffect(() => {
     connectSession();
-  }, [connectSession]);
+    // 页面卸载（如退出登录）时释放单连接，避免留下无人查看的活动连接。
+    return () => disconnectSession();
+  }, [connectSession, disconnectSession]);
 
   useEffect(() => {
     if (selectedSessionId === null) return;

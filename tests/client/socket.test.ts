@@ -153,3 +153,17 @@ it("订阅在连接建立前设置，open 后补发；非 JSON 帧被忽略", ()
   FakeWebSocket.instances[0]?.emitRaw("not json");
   expect(messages).toEqual([]);
 });
+
+it("close() 后状态为 closed 且停止重连", () => {
+  const { socket, statuses } = createFakeSocket();
+
+  socket.connect();
+  FakeWebSocket.instances[0]?.emitOpen();
+  socket.close();
+  expect(statuses.at(-1)).toBe("closed");
+
+  // 关闭旧连接触发的 close 事件不应再安排重连。
+  FakeWebSocket.instances[0]?.emitClose();
+  vi.advanceTimersByTime(60_000);
+  expect(FakeWebSocket.instances).toHaveLength(1);
+});
