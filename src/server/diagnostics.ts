@@ -7,10 +7,17 @@ const execFileAsync = promisify(execFile);
 const MIN_PI_MAJOR = 1;
 const MIN_PI_MINOR = 6;
 
+/** 版本探测上限：卡死的 piPath 不能阻塞服务启动。 */
+export const DEFAULT_PI_CHECK_TIMEOUT_MS = 5000;
+
 export interface PiStatus {
   ok: boolean;
   version?: string;
   message?: string;
+}
+
+export interface CheckPiOptions {
+  timeoutMs?: number;
 }
 
 export interface StartupContext {
@@ -31,11 +38,16 @@ function isSupported(version: string): boolean {
 }
 
 /** 检测 pi 可执行文件是否可用且版本不低于 1.6；失败只返回状态，不抛错。 */
-export async function checkPi(launcher: PiLauncher): Promise<PiStatus> {
+export async function checkPi(launcher: PiLauncher, options: CheckPiOptions = {}): Promise<PiStatus> {
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync(launcher.path, [...launcher.args, "--version"]));
-  } catch {
+    ({ stdout } = await execFileAsync(launcher.path, [...launcher.args, "--version"], {
+      timeout: options.timeoutMs ?? DEFAULT_PI_CHECK_TIMEOUT_MS,
+    }));
+  } catch (error) {
+    if ((error as { killed?: boolean }).killed === true) {
+      return { ok: false, message: `pi 版本检查超时：${launcher.path}；请检查 piPath` };
+    }
     return { ok: false, message: `未找到 pi：${launcher.path}；请安装或在配置中设置 piPath` };
   }
 

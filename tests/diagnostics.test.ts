@@ -36,3 +36,15 @@ it("checkPi 解析假 pi 的版本并拒绝 1.4.0", async () => {
   expect(status).toMatchObject({ ok: false, version: "1.4.0" });
   expect(status.message).toContain("1.6");
 });
+
+it("checkPi 在超时后返回超时提示，不阻塞启动", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-diag-"));
+  const script = join(dir, "hanging-pi.mjs");
+  writeFileSync(script, "setInterval(() => {}, 1000);\n");
+  const started = Date.now();
+  const status = await checkPi({ path: process.execPath, args: [script] }, { timeoutMs: 50 });
+  expect(Date.now() - started).toBeLessThan(5000);
+  expect(status.ok).toBe(false);
+  expect(status.message).toContain("pi 版本检查超时");
+  expect(status.message).toContain("piPath");
+});
