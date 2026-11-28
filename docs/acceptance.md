@@ -33,7 +33,7 @@
 | 3 | 点开未读变已读，刷新后仍已读 | PASS |
 | 4 | 运行中关闭浏览器再打开，会话继续且看到最新进度 | PASS |
 | 5 | 运行中重启服务：标记“上次运行被中断”，对话完整，不自动重发 | PASS（修复后） |
-| 6 | 扩展 confirm 模态出现，选择后 pi 继续 | PASS |
+| 6 | 扩展 confirm 模态出现，选择后 pi 继续 | PASS（confirm 真机；select/input/editor 单测） |
 | 7 | 切换模型和思考级别：下一轮生效，重开会话后保持 | PASS |
 | 8 | 终端 `pi --resume` 能看到控制台会话，服务停止后可在终端继续 | PASS |
 | 9 | 被 `handled` 的扩展命令：不进入运行中，出现系统行 | PASS |
@@ -57,7 +57,7 @@
 - **预期**：四个会话可同时进入运行中，全部完成后各有完成时间；左栏按项目分组，状态点正确（运行中蓝、已完成未读黄、已完成已读灰）。
 - **实际结果**：PASS。2026-11-28 15:25（UTC）四个会话同时处于 `running=true`，随后全部完成并写入 `lastCompletedAt`；每条会话都能读到非空助手回复。浏览器左栏显示 `m-pi-accept-alpha`、`m-pi-accept-beta` 各两个会话，状态标识可读。
 - **证据/命令**：
-  - `node acceptance-ws.mjs concurrent`（临时 HTTP+WS 驱动）：`PASS 四个会话同时进入运行中 :: a1=true a2=true b1=true b2=true`。
+  - 临时 WS 驱动 concurrent（未入库，HTTP + `/ws`）：`PASS 四个会话同时进入运行中 :: a1=true a2=true b1=true b2=true`。
   - `curl -b cookie http://127.0.0.1:8787/api/sessions`。
   - Playwright（经 SSH 隧道）：`PASS 项目 m-pi-accept-alpha 有 2 个会话`、`PASS 项目 m-pi-accept-beta 有 2 个会话`。
 
@@ -67,7 +67,7 @@
 - **操作**：让 beta 的 B2 运行一个较长的计数任务，立即切回 A1，等待 B2 在后台完成。
 - **预期**：B2 行状态点变黄（已完成未读），标题加粗；页面标题出现 `(N) m-pi`；beta 项目组显示未读数。
 - **实际结果**：PASS。B2 完成时状态为 `completed-unread`；标题计算字重 600（`font-semibold`）；`document.title` 为 `(3) m-pi`；beta 组出现未读徽标。
-- **证据/命令**：Playwright（经隧道）：`PASS 后台完成后左栏显示已完成未读`、`PASS 未读标题加粗 :: 600`、`PASS 页面标题出现未读数 :: (3) m-pi`、`PASS 项目组显示未读数`；协议层 `node acceptance-ws.mjs unread`。
+- **证据/命令**：Playwright（经隧道）：`PASS 后台完成后左栏显示已完成未读`、`PASS 未读标题加粗 :: 600`、`PASS 页面标题出现未读数 :: (3) m-pi`、`PASS 项目组显示未读数`；协议层 `临时 WS 驱动（未入库） unread`。
 
 ### 条目 3：点开未读变已读，刷新后仍已读
 
@@ -75,7 +75,7 @@
 - **操作**：点击 B2 行，等待约 1–2 秒；刷新浏览器；重新选中 B2 后检查状态。
 - **预期**：点击并渲染后状态点变灰（已完成已读）；刷新后仍为已读。
 - **实际结果**：PASS。点击后状态变为 `已完成已读`；刷新后（选中状态由 localStorage 恢复）仍为 `已完成已读`；服务端 `lastReadAt >= lastCompletedAt`。
-- **证据/命令**：Playwright：`PASS 点开后变为已完成已读`、`PASS 刷新浏览器后仍为已读`；`node acceptance-ws.mjs unread` 中 `PASS 标记已读后 lastReadAt 推进`。
+- **证据/命令**：Playwright：`PASS 点开后变为已完成已读`、`PASS 刷新浏览器后仍为已读`；`临时 WS 驱动（未入库） unread` 中 `PASS 标记已读后 lastReadAt 推进`。
 
 ### 条目 4：运行中关闭浏览器再打开
 
@@ -83,7 +83,7 @@
 - **操作**：选中 B1，发送“请回复：浏览器重开测试完成”，立即关闭浏览器页面；等待 3 秒后在同一浏览器上下文重新打开首页并回到 B1。
 - **预期**：pi 进程不因浏览器关闭而中断；重新连接后快照包含最新进度/回复。
 - **实际结果**：PASS。关闭页面后 pi 继续运行；新页面重连并订阅 B1 后看到助手回复“浏览器重开测试完成”。协议层也验证了：关闭 WebSocket 后会话继续，重连快照 `entries=4` 且包含最新回复。
-- **证据/命令**：Playwright：`PASS 重新打开浏览器后看到运行中/已完成的回复`；`node acceptance-ws.mjs reconnect`：`PASS 关闭连接后 pi 继续运行，重连快照包含最新回复`。
+- **证据/命令**：Playwright：`PASS 重新打开浏览器后看到运行中/已完成的回复`；`临时 WS 驱动（未入库） reconnect`：`PASS 关闭连接后 pi 继续运行，重连快照包含最新回复`。
 
 ### 条目 5：运行中重启服务
 
@@ -91,7 +91,7 @@
 - **操作**：向 A2 发送长任务，确认状态为运行中；立即执行 `sudo systemctl restart m-pi`；服务恢复后登录并重新打开 A2。
 - **预期**：重启后 A2 标记“上次运行被中断”（已完成未读），对话完整，不自动重发 prompt。
 - **实际结果**：PASS（修复后）。重启后 A2 为 `running=false`、`lastError="上次运行被中断"`、`lastCompletedAt` 有值；重新打开后 `entries=12`，原用户消息仍在，快照携带中断错误，没有自动重发。
-- **证据/命令**：`node acceptance-ws.mjs interrupt`：
+- **证据/命令**：`临时 WS 驱动（未入库） interrupt`：
   - `PASS 服务重启后重新可访问`
   - `PASS 运行中的会话被标记为上次运行被中断`
   - `PASS 重启后对话完整，用户消息仍在 :: entries=12`
@@ -103,8 +103,8 @@
 - **前置条件**：alpha 项目信任并加载项目扩展（`accept:confirm`）。
 - **操作**：在 A1 输入 `/accept:confirm` 发送；在模态中点“确认”。
 - **预期**：出现“需要确认”模态，显示扩展消息；回答后 pi 继续，扩展收到 confirmed。
-- **实际结果**：PASS。模态出现，标题 `m-pi 验收`、正文“确认继续？”；点击确认后模态关闭，对话出现 `confirmed` 系统行（扩展 notify）。
-- **证据/命令**：Playwright：`PASS 扩展 confirm 模态出现`、`PASS 确认后 pi 继续并显示 confirmed，模态关闭`；`node acceptance-ws.mjs extension` 中 `PASS 扩展 confirm 弹窗到达`。
+- **实际结果**：PASS（confirm 部分）。模态出现，标题 `m-pi 验收`、正文“确认继续？”；点击确认后模态关闭，对话出现 `confirmed` 系统行（扩展 notify）。本次真实 pi 只演练了 confirm；select / input / editor 与取消没有在真实服务器上逐一点击，改由单元测试按 pi 1.7 的 `extension_ui_response` wire shape 覆盖。
+- **证据/命令**：Playwright：`PASS 扩展 confirm 模态出现`、`PASS 确认后 pi 继续并显示 confirmed，模态关闭`；临时 WS 驱动 extension（未入库）中 `PASS 扩展 confirm 弹窗到达`；`tests/extension-responses.test.ts` 用假 pi 断言 confirm/select/input/editor 分别发出 `{type:"extension_ui_response",id,confirmed}` / `{value}`，取消发出 `{cancelled:true}`（单测覆盖 wire shape，非真实 pi 演练）。
 
 ### 条目 7：模型与思考级别
 
@@ -112,7 +112,7 @@
 - **操作**：打开“模型与思考级别”，切换思考级别与模型；关闭后继续一轮对话；刷新浏览器并重新打开选择器；再关闭进程重开会话检查 `GET /api/sessions/:id/model-state`。
 - **预期**：切换在下一轮生效；重新打开会话后保持。
 - **实际结果**：PASS。浏览器中 `medium → low`、模型索引切换后刷新仍保持；协议层在 `cliproxyapi/deepseek-flash` 与 `deepseek-flash(high)` 之间切换，关闭进程并重新 `subscribe` 后 `current` 与 `currentThinkingLevel` 均保持。
-- **证据/命令**：Playwright：`PASS 切换思考级别`、`PASS 切换模型`、`PASS 刷新后思考级别保持`、`PASS 刷新后模型保持`；`node acceptance-ws.mjs models`：`PASS 重新打开会话后模型保持`、`PASS 重新打开会话后思考级别保持`。
+- **证据/命令**：Playwright：`PASS 切换思考级别`、`PASS 切换模型`、`PASS 刷新后思考级别保持`、`PASS 刷新后模型保持`；`临时 WS 驱动（未入库） models`：`PASS 重新打开会话后模型保持`、`PASS 重新打开会话后思考级别保持`。
 
 ### 条目 8：终端 `pi --resume` 与停止服务后继续
 
@@ -124,7 +124,7 @@
   4. 重新启动服务，在控制台重新打开 B1。
 - **预期**：`--resume` 列表包含控制台创建的会话；服务停止后终端能继续同一会话；控制台重新打开后能看到终端追加的对话。
 - **实际结果**：PASS。PTY 抓取到 `只回复：B1 短任务完成`；终端输出 `终端继续成功`；控制台重新打开 B1 后看到该轮对话（JSONL 为唯一事实）。
-- **证据/命令**：`node acceptance-ws.mjs terminal`：
+- **证据/命令**：`临时 WS 驱动（未入库） terminal`：
   - `PASS 终端 pi --resume 能列出控制台创建的会话`
   - `PASS 服务停止后可在终端继续同一会话 :: pi --session <file> -p`
   - `PASS 控制台重新打开后看到终端追加的对话（JSONL 为唯一事实）`
@@ -135,7 +135,7 @@
 - **操作**：在 A1 发送 `/accept:handled`。
 - **预期**：pi 以 `disposition: "handled"` 返回；不进入运行中；对话出现系统行；该文本不写入用户消息。
 - **实际结果**：PASS。`entries 6 → 8` 出现“命令已处理”系统行；会话保持已完成（`running=false`）；没有 `/accept:handled` 用户消息。
-- **证据/命令**：`node acceptance-ws.mjs handled`：`PASS handled 命令产生系统行`、`PASS handled 命令不进入运行中`、`PASS handled 命令未作为用户消息写入`。
+- **证据/命令**：`临时 WS 驱动（未入库） handled`：`PASS handled 命令产生系统行`、`PASS handled 命令不进入运行中`、`PASS handled 命令未作为用户消息写入`。
 
 ### 条目 10：未登录访问
 
@@ -159,7 +159,7 @@
 - **操作**：新增 `.pi/prompts/acceptance-two.md`；在 Web 端执行 `/reload`；在运行中再尝试 `/reload`。
 - **预期**：空闲 `/reload` 成功后新命令出现在命令表/面板；运行中 `/reload` 置灰并被拒绝。
 - **实际结果**：PARTIAL。`/reload` 返回成功，命令表出现 `/acceptance-two`；运行中快照中 `/reload` 带 `disabledReason="运行中无法重载"`，直接提交返回“会话运行中，无法重载”。浏览器中运行态输入框只读、按钮变为“停止”，因此**无法在运行中从浏览器再次打开面板观察置灰**；该禁用状态已由协议层覆盖，但浏览器子项记为 PARTIAL，不把条目 12 标为完全通过。
-- **证据/命令**：`node acceptance-ws.mjs reload`：
+- **证据/命令**：`临时 WS 驱动（未入库） reload`：
   - `PASS 空闲时 /reload 执行成功`
   - `PASS /reload 后新模板出现在命令表 :: /acceptance-two`
   - `PASS 运行中 /reload 置灰 :: 运行中无法重载`
@@ -172,7 +172,7 @@
 - **操作**：输入 `/settings` 并发送。
 - **预期**：提示“Web 端暂不支持”，不进入运行中，模型没有收到该文本。
 - **实际结果**：PASS。前端显示“命令 /settings 在 Web 端暂不支持”；会话保持已完成；`entries` 数量不增加，对话中没有 `/settings`。协议层也验证了服务端 `unsupported-command` 拦截（双层防护）。
-- **证据/命令**：Playwright：`PASS /settings 显示 Web 端暂不支持`、`PASS /settings 未进入运行中`；`node acceptance-ws.mjs settings`：`PASS /settings 被拦截 :: Web 端暂不支持`、`PASS /settings 未写入对话，模型没有收到`。
+- **证据/命令**：Playwright：`PASS /settings 显示 Web 端暂不支持`、`PASS /settings 未进入运行中`；`临时 WS 驱动（未入库） settings`：`PASS /settings 被拦截 :: Web 端暂不支持`、`PASS /settings 未写入对话，模型没有收到`。
 
 ### 条目 14：删除 helper 扩展后重开会话
 
@@ -185,7 +185,7 @@
 - **预期**：会话仍能打开和对话；`/reload` 置灰并提示“关闭并重新打开会话”；其他应用/扩展命令与聊天正常。
 - **实际结果**：PASS（字面步骤）。helper 文件缺失时服务启动会话**不再传 `-e`**，pi 正常启动；A1 打开后 `entries=8`；`/reload` 的 `disabledReason="helper 未加载，请关闭并重新打开会话"`；`/accept:handled` 扩展命令与 `/model` 应用命令仍在命令表；聊天返回“helper 删除后聊天正常”。恢复 helper 后服务可用。
 - **证据/命令**：
-  - `node acceptance-ws.mjs helper`：
+  - `临时 WS 驱动（未入库） helper`：
     - `PASS helper 文件缺失时仍能打开会话 :: entries=8`
     - `PASS helper 文件缺失时 /reload 置灰 :: helper 未加载，请关闭并重新打开会话`
     - `PASS 其他扩展命令仍在命令表中`
@@ -245,7 +245,7 @@ ssh -N -L 18787:127.0.0.1:8787 lwh@server.local.com
 # 本地 Playwright 指向 http://127.0.0.1:18787
 ```
 
-WebSocket 协议层条目使用临时 Node 驱动（HTTP + `/ws`，复用已部署的 `ws` 包）逐条执行；本文记录的是其实际输出。服务端单元/集成/端到端测试与真实 pi 冒烟见仓库：
+WebSocket 协议层条目使用临时 Node 驱动（HTTP + `/ws`，复用已部署的 `ws` 包）逐条执行；该驱动未提交入库，本文的 `PASS` 行是其当次实际输出，可重复路径是上面的手工步骤与仓库测试。服务端单元/集成/端到端测试与真实 pi 冒烟见仓库：
 
 ```bash
 npm test
