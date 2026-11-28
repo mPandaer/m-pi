@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import type { SessionStatus } from "@shared/session.js";
+import type { CommandInfo, SessionStatus } from "@shared/session.js";
+import { APP_COMMANDS } from "@shared/commands.js";
+import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
+import { CommandPalette } from "./CommandPalette.js";
 
 const DRAFT_PREFIX = "m-pi:draft:";
 const MAX_TEXTAREA_HEIGHT = 208;
@@ -26,18 +29,48 @@ export interface ComposerProps {
   status: SessionStatus;
   onSend(text: string): void;
   onStop(): void;
+  /** 快照里合并后的命令；缺省只提供应用命令。 */
+  commands?: CommandInfo[];
+  /** 执行应用/扩展命令；未提供时只给出提示，不把命令当普通消息发送。 */
+  onRunCommand?(name: string, args: string): void;
+  /** Task 8 接入：打开模型选择器。 */
+  onOpenModel?(): void;
+  /** Task 8 接入：打开思考级别选择器。 */
+  onOpenThinking?(): void;
 }
 
-export function Composer({ sessionId, status, onSend, onStop }: ComposerProps) {
+function firstToken(value: string): string {
+  const trimmed = value.replace(/^\s+/, "");
+  let end = 0;
+  while (end < trimmed.length && !/\s/.test(trimmed[end])) end += 1;
+  return trimmed.slice(0, end);
+}
+
+export function Composer({
+  sessionId,
+  status,
+  onSend,
+  onStop,
+  commands = APP_COMMANDS,
+  onRunCommand,
+  onOpenModel,
+  onOpenThinking,
+}: ComposerProps) {
   const [text, setText] = useState(() => readDraft(sessionId));
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
   const composingRef = useRef(false);
+  const pendingCaretRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const running = status === "running";
 
-  // 切换会话时恢复该会话的草稿，并丢弃上一个会话的组合状态。
+  // 切换会话时恢复该会话的草稿，并丢弃上一个会话的组合/面板状态。
   useEffect(() => {
     composingRef.current = false;
     setText(readDraft(sessionId));
+    setPaletteOpen(false);
+    setNotice(null);
   }, [sessionId]);
 
   // auto-grow：先归零再按内容高度撑开，超过上限后由 overflow-y 滚动。
@@ -48,18 +81,120 @@ export function Composer({ sessionId, status, onSend, onStop }: ComposerProps) {
     element.style.height = `${Math.min(element.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
   }, [text]);
 
+  // 插入命令后把光标放到末尾（等 DOM 值更新后再设置选区）。
+  useLayoutEffect(() => {
+    const element = textareaRef.current;
+    const caret = pendingCaretRef.current;
+    if (element === null || caret === null) return;
+    pendingCaretRef.current = null;
+    element.focus();
+    element.setSelectionRange(caret, caret);
+  }, [text]);
+
   function updateText(value: string): void {
     setText(value);
     writeDraft(sessionId, value);
+    setNotice(null);
+  }
+
+  function focusAtEnd(): void {
+    const element = textareaRef.current;
+    if (element === null) return;
+    element.focus();
+    element.setSelectionRange(element.value.length, element.value.length);
+  }
+
+  function syncPalette(value: string, caret: number): void {
+    const result = commandQuery(value, caret);
+    if (result === null) {
+      setPaletteOpen(false);
+      return;
+    }
+    setPaletteQuery(result.query);
+    setPaletteOpen(true);
+  }
+
+  function insertCommand(name: string): void {
+    const value = name.endsWith(" ") ? name : `${name} `;
+    updateText(value);
+    pendingCaretRef.current = value.length;
+    setPaletteOpen(false);
+  }
+
+  function finishSend(): void {
+    updateText("");
+    setPaletteOpen(false);
+    focusAtEnd();
   }
 
   function send(): void {
     if (running) return;
     if (text.trim() === "") return;
-    const value = text;
-    onSend(value);
+
+    const token = firstToken(text);
+    if (token === "/model" && onOpenModel !== undefined) {
+      onOpenModel();
+      finishSend();
+      return;
+    }
+    if (token === "/thinking" && onOpenThinking !== undefined) {
+      onOpenThinking();
+      finishSend();
+      return;
+    }
+
+    let sent = false;
+    routeInput(text, commands, {
+      runApp: (name, args) => {
+        recordRecentCommand(name);
+        if (onRunCommand === undefined) {
+          setNotice(`命令 ${name} 尚未接入`);
+          return;
+        }
+        onRunCommand(name, args);
+        sent = true;
+      },
+      sendPrompt: (promptText) => {
+        onSend(promptText);
+        sent = true;
+      },
+      unsupported: (name) => {
+        setNotice(`命令 ${name} 仅支持终端，未发送`);
+      },
+    });
+
+    if (sent) finishSend();
+    else setPaletteOpen(false);
+  }
+
+  function handlePick(command: CommandInfo): void {
+    if (command.disabledReason !== undefined) return;
+
+    if (command.action === "model" || command.action === "thinking") {
+      const open = command.action === "model" ? onOpenModel : onOpenThinking;
+      if (open === undefined) {
+        insertCommand(command.name);
+        return;
+      }
+      updateText("");
+      setPaletteOpen(false);
+      open();
+      return;
+    }
+
+    if (command.argumentHint !== undefined) {
+      insertCommand(command.name);
+      return;
+    }
+
+    recordRecentCommand(command.name);
+    setPaletteOpen(false);
+    if (onRunCommand === undefined) {
+      setNotice(`命令 ${command.name} 尚未接入`);
+      return;
+    }
     updateText("");
-    textareaRef.current?.focus();
+    onRunCommand(command.name, "");
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>): void {
@@ -72,7 +207,15 @@ export function Composer({ sessionId, status, onSend, onStop }: ComposerProps) {
 
   return (
     <div className="border-t border-neutral-800 bg-neutral-950/80 p-3">
-      <div className="rounded-lg border border-neutral-700 bg-neutral-900 transition focus-within:border-neutral-500">
+      <div className="relative rounded-lg border border-neutral-700 bg-neutral-900 transition focus-within:border-neutral-500">
+        {paletteOpen ? (
+          <CommandPalette
+            commands={commands}
+            query={paletteQuery}
+            onPick={handlePick}
+            onClose={() => setPaletteOpen(false)}
+          />
+        ) : null}
         <textarea
           ref={textareaRef}
           value={text}
@@ -80,16 +223,35 @@ export function Composer({ sessionId, status, onSend, onStop }: ComposerProps) {
           readOnly={running}
           aria-label="输入消息"
           placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"
-          onChange={(event) => updateText(event.target.value)}
+          onChange={(event) => {
+            const value = event.target.value;
+            updateText(value);
+            if (composingRef.current) return;
+            syncPalette(value, event.target.selectionStart ?? value.length);
+          }}
+          onSelect={(event) => {
+            if (composingRef.current) return;
+            const element = event.currentTarget;
+            syncPalette(element.value, element.selectionStart ?? element.value.length);
+          }}
           onCompositionStart={() => {
             composingRef.current = true;
+            // 组合期间收起面板，避免 Enter 被面板拦截。
+            setPaletteOpen(false);
           }}
-          onCompositionEnd={() => {
+          onCompositionEnd={(event) => {
             composingRef.current = false;
+            const element = event.currentTarget;
+            syncPalette(element.value, element.selectionStart ?? element.value.length);
           }}
           onKeyDown={handleKeyDown}
           className="block max-h-52 w-full resize-none overflow-y-auto bg-transparent px-3 py-2 text-sm text-neutral-100 outline-none placeholder:text-neutral-600 read-only:text-neutral-400"
         />
+        {notice === null ? null : (
+          <div role="status" className="px-3 pb-1 text-xs text-amber-400">
+            {notice}
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2 px-2 pb-2">
           <span className="truncate text-xs text-neutral-600">Enter 发送 · Shift+Enter 换行</span>
           <div className="flex shrink-0 items-center gap-2">
