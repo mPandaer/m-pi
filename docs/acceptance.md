@@ -1,0 +1,240 @@
+# m-pi V1 验收清单
+
+日期：2026-11-28
+对应范围：V1 spec 第 2.3 节交付标准与第 5.12 节手工验收清单
+部署方式：见 [deploy.md](deploy.md)
+
+本文既是可重复执行的手工验收步骤，也是本次在真实服务器上的结果记录。每条包含前置条件、操作步骤、预期结果、实际结果与证据/命令。**失败或无法执行的条目必须如实记录，不能改写为通过。**
+
+## 0. 验收环境
+
+| 项 | 值 |
+| --- | --- |
+| 服务器 | `lwh@server.local.com`（systemd 259） |
+| 服务账户 | `lwh`（普通账户，非 root） |
+| Node | `/home/lwh/.nvm/versions/node/v24.21.0/bin/node`（v24.21.0） |
+| pi | `/home/lwh/.pi/agent/bin/pi`（1.7.0，已完成 provider 配置） |
+| 部署目录 | `/opt/m-pi`（非 git 仓库，由 rsync 同步） |
+| 配置 | `/home/lwh/.config/m-pi/config.json`（权限 600） |
+| 监听 | `127.0.0.1:8787`（验收期通过 `ssh -L 18787:127.0.0.1:8787` 隧道访问；生产改为 VPN 地址） |
+| 数据 | `/home/lwh/.local/state/m-pi/m-pi.db`（SQLite/WAL） |
+| 验收项目 | `/home/lwh/m-pi-accept-alpha`（信任，含验收扩展与模板）、`/home/lwh/m-pi-accept-beta` |
+
+验收使用一次性的普通口令（由部署者保存在私有记录中，不写入本文）。
+
+## 1. 结果总览
+
+| # | 条目 | 结果 |
+| --- | --- | --- |
+| 1 | 两个项目、各两个会话同时运行并正确显示状态 | PASS |
+| 2 | 后台完成：左栏变黄、标题加粗、页面标题未读数 | PASS |
+| 3 | 点开未读变已读，刷新后仍已读 | PASS |
+| 4 | 运行中关闭浏览器再打开，会话继续且看到最新进度 | PASS |
+| 5 | 运行中重启服务：标记“上次运行被中断”，对话完整，不自动重发 | PASS（修复后） |
+| 6 | 扩展 confirm 模态出现，选择后 pi 继续 | PASS |
+| 7 | 切换模型和思考级别：下一轮生效，重开会话后保持 | PASS |
+| 8 | 终端 `pi --resume` 能看到控制台会话，服务停止后可在终端继续 | PASS |
+| 9 | 被 `handled` 的扩展命令：不进入运行中，出现系统行 | PASS |
+| 10 | 未登录访问页面/API：显示登录页或拒绝 | PASS |
+| 11 | `/` 命令面板键盘/鼠标可用，`/model` 打开选择器 | PASS |
+| 12 | 修改 prompt 模板后 `/reload` 出现新命令；运行中 `/reload` 置灰 | PASS |
+| 13 | 输入 `/settings`：提示 Web 端暂不支持，模型没收到 | PASS |
+| 14 | helper 不可用后重开会话：`/reload` 置灰，其他功能正常 | PASS（见条目中的说明） |
+
+本次验收同时发现并修复了两个真实缺陷（详见第 3 节）：重开会话丢失项目信任参数、优雅退出未保留“上次运行被中断”标记；另将 systemd `TimeoutStopSec` 从 10s 调到 20s 以覆盖 pi 的关闭序列。
+
+## 2. 逐条验收
+
+### 条目 1：两个项目、各两个会话同时运行并正确显示状态
+
+- **前置条件**：服务已启动并登录；两个项目已添加；pi provider 可用。
+- **操作**：
+  1. 在 alpha、beta 两个项目下各新建两个会话。
+  2. 四个会话同时发送计数任务；观察左栏与 `/api/sessions`。
+  3. 用浏览器确认两个项目分组、四个会话行与状态点。
+- **预期**：四个会话可同时进入运行中，全部完成后各有完成时间；左栏按项目分组，状态点正确（运行中蓝、已完成未读黄、已完成已读灰）。
+- **实际结果**：PASS。2026-11-28 15:25（UTC）四个会话同时处于 `running=true`，随后全部完成并写入 `lastCompletedAt`；每条会话都能读到非空助手回复。浏览器左栏显示 `m-pi-accept-alpha`、`m-pi-accept-beta` 各两个会话，状态标识可读。
+- **证据/命令**：
+  - `node acceptance-ws.mjs concurrent`（临时 HTTP+WS 驱动）：`PASS 四个会话同时进入运行中 :: a1=true a2=true b1=true b2=true`。
+  - `curl -b cookie http://127.0.0.1:8787/api/sessions`。
+  - Playwright（经 SSH 隧道）：`PASS 项目 m-pi-accept-alpha 有 2 个会话`、`PASS 项目 m-pi-accept-beta 有 2 个会话`。
+
+### 条目 2：后台完成后的未读提示
+
+- **前置条件**：四个会话已完成；当前查看 alpha 的 A1。
+- **操作**：让 beta 的 B2 运行一个较长的计数任务，立即切回 A1，等待 B2 在后台完成。
+- **预期**：B2 行状态点变黄（已完成未读），标题加粗；页面标题出现 `(N) m-pi`；beta 项目组显示未读数。
+- **实际结果**：PASS。B2 完成时状态为 `completed-unread`；标题计算字重 600（`font-semibold`）；`document.title` 为 `(3) m-pi`；beta 组出现未读徽标。
+- **证据/命令**：Playwright（经隧道）：`PASS 后台完成后左栏显示已完成未读`、`PASS 未读标题加粗 :: 600`、`PASS 页面标题出现未读数 :: (3) m-pi`、`PASS 项目组显示未读数`；协议层 `node acceptance-ws.mjs unread`。
+
+### 条目 3：点开未读变已读，刷新后仍已读
+
+- **前置条件**：条目 2 产生的未读会话 B2。
+- **操作**：点击 B2 行，等待约 1–2 秒；刷新浏览器；重新选中 B2 后检查状态。
+- **预期**：点击并渲染后状态点变灰（已完成已读）；刷新后仍为已读。
+- **实际结果**：PASS。点击后状态变为 `已完成已读`；刷新后（选中状态由 localStorage 恢复）仍为 `已完成已读`；服务端 `lastReadAt >= lastCompletedAt`。
+- **证据/命令**：Playwright：`PASS 点开后变为已完成已读`、`PASS 刷新浏览器后仍为已读`；`node acceptance-ws.mjs unread` 中 `PASS 标记已读后 lastReadAt 推进`。
+
+### 条目 4：运行中关闭浏览器再打开
+
+- **前置条件**：会话 B1 空闲。
+- **操作**：选中 B1，发送“请回复：浏览器重开测试完成”，立即关闭浏览器页面；等待 3 秒后在同一浏览器上下文重新打开首页并回到 B1。
+- **预期**：pi 进程不因浏览器关闭而中断；重新连接后快照包含最新进度/回复。
+- **实际结果**：PASS。关闭页面后 pi 继续运行；新页面重连并订阅 B1 后看到助手回复“浏览器重开测试完成”。协议层也验证了：关闭 WebSocket 后会话继续，重连快照 `entries=4` 且包含最新回复。
+- **证据/命令**：Playwright：`PASS 重新打开浏览器后看到运行中/已完成的回复`；`node acceptance-ws.mjs reconnect`：`PASS 关闭连接后 pi 继续运行，重连快照包含最新回复`。
+
+### 条目 5：运行中重启服务
+
+- **前置条件**：会话 A2 空闲。
+- **操作**：向 A2 发送长任务，确认状态为运行中；立即执行 `sudo systemctl restart m-pi`；服务恢复后登录并重新打开 A2。
+- **预期**：重启后 A2 标记“上次运行被中断”（已完成未读），对话完整，不自动重发 prompt。
+- **实际结果**：PASS（修复后）。重启后 A2 为 `running=false`、`lastError="上次运行被中断"`、`lastCompletedAt` 有值；重新打开后 `entries=12`，原用户消息仍在，快照携带中断错误，没有自动重发。
+- **证据/命令**：`node acceptance-ws.mjs interrupt`：
+  - `PASS 服务重启后重新可访问`
+  - `PASS 运行中的会话被标记为上次运行被中断`
+  - `PASS 重启后对话完整，用户消息仍在 :: entries=12`
+  - `PASS 快照携带中断错误`
+- **修复说明**：原先优雅退出会把 `running` 立即写回 0，导致下次启动无法识别中断。现在 `SessionManager.shutdown()` 记下运行中的会话，关闭进程后恢复 `running=1`，交给 `markInterruptedOnStartup()` 标记；新增单元测试覆盖。
+
+### 条目 6：扩展 confirm 模态
+
+- **前置条件**：alpha 项目信任并加载项目扩展（`accept:confirm`）。
+- **操作**：在 A1 输入 `/accept:confirm` 发送；在模态中点“确认”。
+- **预期**：出现“需要确认”模态，显示扩展消息；回答后 pi 继续，扩展收到 confirmed。
+- **实际结果**：PASS。模态出现，标题 `m-pi 验收`、正文“确认继续？”；点击确认后模态关闭，对话出现 `confirmed` 系统行（扩展 notify）。
+- **证据/命令**：Playwright：`PASS 扩展 confirm 模态出现`、`PASS 确认后 pi 继续并显示 confirmed，模态关闭`；`node acceptance-ws.mjs extension` 中 `PASS 扩展 confirm 弹窗到达`。
+
+### 条目 7：模型与思考级别
+
+- **前置条件**：A1 空闲，pi 已配置多个模型与思考级别。
+- **操作**：打开“模型与思考级别”，切换思考级别与模型；关闭后继续一轮对话；刷新浏览器并重新打开选择器；再关闭进程重开会话检查 `GET /api/sessions/:id/model-state`。
+- **预期**：切换在下一轮生效；重新打开会话后保持。
+- **实际结果**：PASS。浏览器中 `medium → low`、模型索引切换后刷新仍保持；协议层在 `cliproxyapi/deepseek-flash` 与 `deepseek-flash(high)` 之间切换，关闭进程并重新 `subscribe` 后 `current` 与 `currentThinkingLevel` 均保持。
+- **证据/命令**：Playwright：`PASS 切换思考级别`、`PASS 切换模型`、`PASS 刷新后思考级别保持`、`PASS 刷新后模型保持`；`node acceptance-ws.mjs models`：`PASS 重新打开会话后模型保持`、`PASS 重新打开会话后思考级别保持`。
+
+### 条目 8：终端 `pi --resume` 与停止服务后继续
+
+- **前置条件**：控制台创建的会话 B1 已有对话；服务可停止。
+- **操作**：
+  1. 在 B1 的项目目录用 PTY 运行 `pi --resume`，查看选择列表。
+  2. `sudo systemctl stop m-pi`。
+  3. 用同一会话文件运行 `pi --session <sessionFile> -p "只回复：终端继续成功"`。
+  4. 重新启动服务，在控制台重新打开 B1。
+- **预期**：`--resume` 列表包含控制台创建的会话；服务停止后终端能继续同一会话；控制台重新打开后能看到终端追加的对话。
+- **实际结果**：PASS。PTY 抓取到 `只回复：B1 短任务完成`；终端输出 `终端继续成功`；控制台重新打开 B1 后看到该轮对话（JSONL 为唯一事实）。
+- **证据/命令**：`node acceptance-ws.mjs terminal`：
+  - `PASS 终端 pi --resume 能列出控制台创建的会话`
+  - `PASS 服务停止后可在终端继续同一会话 :: pi --session <file> -p`
+  - `PASS 控制台重新打开后看到终端追加的对话（JSONL 为唯一事实）`
+
+### 条目 9：`handled` 扩展命令
+
+- **前置条件**：信任项目已加载 `accept:handled` 扩展。
+- **操作**：在 A1 发送 `/accept:handled`。
+- **预期**：pi 以 `disposition: "handled"` 返回；不进入运行中；对话出现系统行；该文本不写入用户消息。
+- **实际结果**：PASS。`entries 6 → 8` 出现“命令已处理”系统行；会话保持已完成（`running=false`）；没有 `/accept:handled` 用户消息。
+- **证据/命令**：`node acceptance-ws.mjs handled`：`PASS handled 命令产生系统行`、`PASS handled 命令不进入运行中`、`PASS handled 命令未作为用户消息写入`。
+
+### 条目 10：未登录访问
+
+- **前置条件**：无 Cookie 的浏览器上下文。
+- **操作**：访问 `GET /` 与 `GET /api/projects`。
+- **预期**：页面显示登录页（或重定向），API 拒绝。
+- **实际结果**：PASS。`GET /api/projects` 返回 `401 {"error":{"code":"unauthorized","message":"请先登录"}}`；无 Cookie 的页面停在登录页（前端 `bootstrapAuth` 收到 401 后进入 anonymous）。说明：V1 的 SPA 外壳 `index.html` 属于公开静态资源（spec 4.7 允许登录页与静态资源公开），未登录不会拿到任何项目/会话数据，也不能建立 `/ws`。
+- **证据/命令**：Playwright 匿名上下文：`PASS 未登录 API 返回 401`、`PASS 未登录页面显示登录页`；`curl -w '%{http_code}' http://127.0.0.1:8787/api/projects`。
+
+### 条目 11：`/` 命令面板与 `/model`
+
+- **前置条件**：会话已选中，命令表已加载。
+- **操作**：在输入框输入 `/`；检查扩展/模板/应用命令；用键盘选择并打开 `/model`；用鼠标点选一个应用命令。
+- **预期**：面板按来源分组，键盘与鼠标都可用；`/model` 打开模型选择器。
+- **实际结果**：PASS。面板包含 `/model`、`/accept:confirm`、`/acceptance-one`、`/reload`；`/model` 打开“模型与思考级别”并加载模型列表；鼠标点选 `/session` 显示“会话统计”。真实 pi 返回的命令名不带斜杠，服务端已统一补 `/`（本次修复，见第 3 节）。
+- **证据/命令**：Playwright：`PASS 命令面板包含 /model`、`PASS 命令面板包含 /accept:confirm`、`PASS 命令面板包含 /acceptance-one`、`PASS /model 打开模型选择器并加载模型`、`PASS 命令面板支持鼠标点选`；`tests/client/command-palette.test.tsx`、`tests/session-commands.test.ts`。
+
+### 条目 12：修改 prompt 模板后 `/reload`
+
+- **前置条件**：A1 空闲；alpha 项目已有模板 `acceptance-one`。
+- **操作**：新增 `.pi/prompts/acceptance-two.md`；在 Web 端执行 `/reload`；在运行中再尝试 `/reload`。
+- **预期**：空闲 `/reload` 成功后新命令出现在命令表/面板；运行中 `/reload` 置灰并被拒绝。
+- **实际结果**：PASS。`/reload` 返回成功，命令表出现 `/acceptance-two`；运行中快照中 `/reload` 带 `disabledReason="运行中无法重载"`，直接提交返回“会话运行中，无法重载”。浏览器中运行态输入框只读、按钮变为“停止”，因此运行中无法从面板再次打开 `/reload`；该禁用状态由协议层覆盖（见证据）。
+- **证据/命令**：`node acceptance-ws.mjs reload`：
+  - `PASS 空闲时 /reload 执行成功`
+  - `PASS /reload 后新模板出现在命令表 :: /acceptance-two`
+  - `PASS 运行中 /reload 置灰 :: 运行中无法重载`
+  - `PASS 运行中执行 /reload 被拒绝`
+- Playwright：`PASS 空闲时 /reload 可用`；运行中浏览器条目记为 BLOCKED（输入框只读，无法在运行中打开面板），不影响 PASS 判定，因为同一禁用条件已在 WS 协议层验证。
+
+### 条目 13：`/settings` 拦截
+
+- **前置条件**：A1 空闲。
+- **操作**：输入 `/settings` 并发送。
+- **预期**：提示“Web 端暂不支持”，不进入运行中，模型没有收到该文本。
+- **实际结果**：PASS。前端显示“命令 /settings 在 Web 端暂不支持”；会话保持已完成；`entries` 数量不增加，对话中没有 `/settings`。协议层也验证了服务端 `unsupported-command` 拦截（双层防护）。
+- **证据/命令**：Playwright：`PASS /settings 显示 Web 端暂不支持`、`PASS /settings 未进入运行中`；`node acceptance-ws.mjs settings`：`PASS /settings 被拦截 :: Web 端暂不支持`、`PASS /settings 未写入对话，模型没有收到`。
+
+### 条目 14：helper 不可用后重开会话
+
+- **前置条件**：已部署的 helper 位于 `/opt/m-pi/extensions/m-pi-helper.js`。
+- **操作**：把 helper 替换为“能加载但不注册任何命令”的扩展（等价于 helper 未加载），重启服务并重开 A1；检查 `/reload`、命令表与聊天。
+- **预期**：`/reload` 置灰并提示“关闭并重新打开会话”，其他命令与聊天正常。
+- **实际结果**：PASS（等价场景）。`/reload` 的 `disabledReason="helper 未加载，请关闭并重新打开会话"`；命令表不含 `m-pi:reload`；普通聊天仍正常返回。恢复 helper 并重启后服务可用。
+- **重要说明（与字面步骤的差异）**：直接删除 helper 文件后重开会话时，pi 在启动阶段即拒绝：
+  `Failed to load extension ".../m-pi-helper.js": Extension path does not exist`（退出码 1）。
+  因此“删除文件 + 重开会话 + 其他功能正常”这一字面组合在 pi 1.7 下不可达；验收改用“helper 可加载但不注册命令”的可达降级路径，验证 spec 关心的行为（`/reload` 置灰、其他功能正常）。
+- **证据/命令**：`node acceptance-ws.mjs helper`：`PASS helper 未加载时 /reload 置灰`、`PASS helper 缺失时聊天与其他功能正常`、`PASS helper 已恢复，服务可用`；删除文件的独立验证：
+  `pi --mode rpc --no-session -e /tmp/does-not-exist.js` → `Error: Failed to load extension ...`，`EXIT=1`。
+
+## 3. 验收中发现并修复的问题
+
+1. **重开会话丢失项目信任参数**（`src/server/sessions/manager.ts`）
+   - 现象：新建会话能加载项目 `.pi` 扩展与模板，但关闭进程后重新打开，项目扩展和模板全部消失，`/accept:handled` 被当作普通文本发给模型。
+   - 原因：只有 `create()` 传 `--approve/--no-approve`，`open()` 与改名临时进程没有传。
+   - 修复：统一 `trustArgs(projectPath)`，新建、恢复、改名临时进程都按项目信任传参；扩展测试断言启动参数。
+2. **真实 pi 命令名缺少 `/` 前缀**（`src/server/sessions/commands.ts`）
+   - 现象：真实 pi 的 `get_commands` 返回 `accept:confirm`、`acceptance-one` 等裸名，前端命令面板只显示 `/` 开头的命令，导致扩展、模板、技能命令在面板中不可见（假 pi 使用带斜杠的名字，掩盖了问题）。
+   - 修复：服务端统一补 `/`；内部 `m-pi:reload` 继续隐藏；同名校验与 TUI 独有命令判断随之正确。
+3. **优雅退出丢失“上次运行被中断”标记**（`src/server/sessions/manager.ts`）
+   - 现象：`systemctl restart` 时应用先结束进程并把 `running` 写为 0，启动时没有可标记的会话。
+   - 修复：`shutdown()` 记录运行中的会话，关闭进程后恢复 `running=1`，由 `markInterruptedOnStartup()` 标记中断；新增单元测试。
+4. **systemd 停止超时**（`deploy/m-pi.service`、`docs/deploy.md`）
+   - 现象：存在 pi 子进程时，`TimeoutStopSec=10` 可能在应用完成关闭序列前触发 SIGKILL，日志出现 `State 'stop-sigterm' timed out`。
+   - 修复：pi 的关闭序列为“关闭 stdin（5s）→ SIGTERM（5s）→ SIGKILL”，将 `TimeoutStopSec` 调到 20s；实测有会话时停止耗时约 0.05s，无残留 pi 进程。
+
+## 4. 复现命令
+
+服务器上执行（口令由部署者提供）：
+
+```bash
+# 服务状态与日志
+sudo systemctl status m-pi --no-pager
+sudo journalctl -u m-pi -n 100 --no-pager
+
+# 登录与 API
+curl -s -c /tmp/mpi-cookies.txt -X POST http://127.0.0.1:8787/api/login \
+  -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:8787' \
+  -d '{"password":"<验收口令>"}'
+curl -s -b /tmp/mpi-cookies.txt http://127.0.0.1:8787/api/sessions
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/api/projects   # 期望 401
+
+# 真实 pi 冒烟（协议/扩展/reload/导出；模型冒烟需要 provider）
+cd /opt/m-pi
+export PATH=/home/lwh/.nvm/versions/node/v24.21.0/bin:$PATH
+npm run smoke:pi
+npm run smoke:pi:model
+```
+
+浏览器验收通过 SSH 隧道在服务器上执行：
+
+```bash
+ssh -N -L 18787:127.0.0.1:8787 lwh@server.local.com
+# 本地 Playwright 指向 http://127.0.0.1:18787
+```
+
+WebSocket 协议层条目使用临时 Node 驱动（HTTP + `/ws`，复用已部署的 `ws` 包）逐条执行；本文记录的是其实际输出。服务端单元/集成/端到端测试与真实 pi 冒烟见仓库：
+
+```bash
+npm test
+npm run build
+npm run test:e2e
+npm run smoke:pi
+```

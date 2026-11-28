@@ -2,6 +2,8 @@
 
 本文说明如何在一台 Linux 服务器上以普通账户部署 m-pi，并用 systemd 托管。V1 的访问边界是 VPN，不内置 TLS；不要直接暴露到公网。
 
+部署完成后的 V1 验收步骤与本次实测结果见 [acceptance.md](acceptance.md)。
+
 ## 1. 前置条件
 
 - Linux + systemd 的服务器，单用户使用。
@@ -139,7 +141,7 @@ journalctl -u m-pi --since today
 单元要点：
 
 - `User=<USER>` 以普通账户运行，不需要 root，也不要在 Web 层做工具权限审批。
-- `KillMode=control-group` + `TimeoutStopSec=10`：停止/重启时结束整个进程组，pi RPC 子进程及其 bash/扩展子进程一起退出，不留孤儿。
+- `KillMode=control-group` + `TimeoutStopSec=20`：停止/重启时结束整个进程组，pi RPC 子进程及其 bash/扩展子进程一起退出，不留孤儿。pi 的关闭序列是「关闭 stdin（最多 5s）→ SIGTERM（最多 5s）→ SIGKILL」，因此停止超时不能低于 15s，否则 systemd 会在应用清理完成前直接 SIGKILL。
 - `Restart=on-failure`、`RestartSec=3`：异常退出自动拉起。
 - `After=network.target`：等待网络就绪。
 - `Environment=HOME=<HOME>`：显式设置 HOME，保证 `~/.pi`、配置文件与数据目录定位正确。
@@ -206,3 +208,58 @@ npm run smoke:pi:model    # 需要已配置 provider，验证文本与工具调�
 | 登录后立刻掉线 | 启用 `secureCookie: true` 但通过 HTTP 访问；改回 false 或改用 HTTPS |
 | `better-sqlite3` 报 ABI 错误 | `npm rebuild better-sqlite3` |
 | 8787 端口无法访问 | 是否绑定到 VPN 地址；VPN 路由/防火墙是否放行 |
+
+## 11. 本次验收部署记录
+
+以下命令是 2026-11-28 在 `lwh@server.local.com` 上实际执行的步骤，可作为完整示例；其中口令用占位符代替。
+
+```bash
+# 1. 同步源码（工作机 → 服务器；排除依赖与构建产物）
+rsync -az --exclude node_modules --exclude dist --exclude .git \
+  --exclude test-results --exclude playwright-report --exclude .superpowers \
+  ./ lwh@server.local.com:/opt/m-pi/
+
+# 2. 安装依赖并构建
+ssh lwh@server.local.com
+cd /opt/m-pi
+export PATH=/home/lwh/.nvm/versions/node/v24.21.0/bin:$PATH
+npm ci
+npm run build
+
+# 3. 设置口令（非交互；口令由部署者保存，不写入库/文档）
+M_PI_PASSWORD='<验收口令>' npm run set-password
+
+# 4. 配置 piPath 与监听地址（权限保持 600）
+#    验收期 host 用 127.0.0.1，便于 SSH 隧道；生产改成 VPN 地址。
+node -e 'const fs=require("fs");const p=process.env.HOME+"/.config/m-pi/config.json";const c=JSON.parse(fs.readFileSync(p,"utf8"));c.host="127.0.0.1";c.piPath="/home/lwh/.pi/agent/bin/pi";fs.writeFileSync(p,JSON.stringify(c,null,2)+"\n",{mode:0o600});fs.chmodSync(p,0o600)'
+
+# 5. 安装 systemd 单元（模板占位符替换后写入 /etc/systemd/system）
+sed -e 's|<USER>|lwh|g' -e 's|<HOME>|/home/lwh|g' \
+  -e 's|<NODE>|/home/lwh/.nvm/versions/node/v24.21.0/bin/node|g' \
+  -e 's|<NODE_BIN>|/home/lwh/.nvm/versions/node/v24.21.0/bin|g' \
+  -e 's|<PI_PATH>|/home/lwh/.pi/agent/bin/pi|g' \
+  deploy/m-pi.service > /tmp/m-pi.service
+sudo install -m 644 /tmp/m-pi.service /etc/systemd/system/m-pi.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now m-pi
+sudo systemctl status m-pi --no-pager
+
+# 6. 验证登录与 API
+curl -s -c /tmp/mpi-cookies.txt -X POST http://127.0.0.1:8787/api/login \
+  -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:8787' \
+  -d '{"password":"<验收口令>"}'
+curl -s -b /tmp/mpi-cookies.txt http://127.0.0.1:8787/api/sessions
+
+# 7. 真实 pi 冒烟
+npm run smoke:pi
+npm run smoke:pi:model
+```
+
+**从验收绑定切换到 VPN 地址**：把 `~/.config/m-pi/config.json` 的 `host` 改成 `ip -4 addr` 显示的 VPN 网卡地址（例如 `10.8.0.2`），确认防火墙只放行 VPN 网段，然后 `sudo systemctl restart m-pi`。不要改成 `0.0.0.0`；若确需监听所有地址，启动日志会提示“口令是唯一防线”，且流量未加密。
+
+**本次部署的实测要点**：
+
+- 服务以 `lwh` 普通账户运行，单元为 `/etc/systemd/system/m-pi.service`，`ExecStart=/home/lwh/.nvm/versions/node/v24.21.0/bin/node dist/server/index.js`。
+- 配置权限为 `600`；监听 `127.0.0.1:8787`，验收通过 `ssh -L 18787:127.0.0.1:8787` 隧道访问。
+- `TimeoutStopSec=20`：有会话时 `systemctl stop` 约 0.05s 完成，停止后无 `pi --mode rpc` 或 Node 服务残留进程。
+- 真实 pi 1.7.0 的隔离冒烟、模型冒烟与 `pi --resume`/终端继续均通过，详见 [acceptance.md](acceptance.md)。
