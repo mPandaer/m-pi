@@ -1,40 +1,173 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type WebSocket from "ws";
+import type { RawData } from "ws";
+import type { SessionSnapshot } from "../../shared/session.js";
+import type { ServerMessage } from "../../shared/ws.js";
 import type { AppDeps } from "../app.js";
 import { SESSION_COOKIE, verifySessionToken } from "../auth.js";
 import { HttpError } from "../http-errors.js";
+import type { ManagerEvent } from "../sessions/manager.js";
+import { mergeCommands } from "./app-commands.js";
 
 export interface WsHub {
   connect(socket: WebSocket, request: FastifyRequest): void;
   close(): void;
 }
 
-export function createWsHub(_deps: AppDeps): WsHub {
-  let active: WebSocket | null = null;
+interface ConnectionState {
+  socket: WebSocket;
+  subscribedId: string | null;
+  unsubscribeManager: (() => void) | null;
+  lastExtensionsKey: string;
+  lastCommandsKey: string;
+  // 每次 subscribe/unsubscribe 自增，用来作废仍在 await open 的旧订阅请求。
+  subscribeGeneration: number;
+}
 
-  function connect(socket: WebSocket, _request: FastifyRequest): void {
-    if (active !== null && active !== socket) {
-      const previous = active;
-      try {
-        previous.send(JSON.stringify({ type: "error", code: "taken-over", message: "已在另一处打开" }));
-      } catch {
-        // 旧连接已不可写，直接关闭即可
-      }
-      previous.close(4001, "taken-over");
+export function createWsHub(deps: AppDeps): WsHub {
+  const manager = deps.manager;
+  let active: ConnectionState | null = null;
+
+  function send(state: ConnectionState, message: ServerMessage): void {
+    if (state.socket.readyState !== state.socket.OPEN) return;
+    try {
+      state.socket.send(JSON.stringify(message));
+    } catch {
+      // 连接在写入前关闭：忽略，由 close 事件清理状态。
+    }
+  }
+
+  function cleanup(state: ConnectionState): void {
+    state.subscribeGeneration += 1;
+    state.unsubscribeManager?.();
+    state.unsubscribeManager = null;
+    state.subscribedId = null;
+    state.lastExtensionsKey = "";
+    state.lastCommandsKey = "";
+  }
+
+  function handleManagerEvent(state: ConnectionState, event: ManagerEvent): void {
+    if (active !== state) return;
+    if (event.type === "sessions-changed") {
+      send(state, { type: "sessionsChanged" });
+      return;
+    }
+    if (state.subscribedId === null || event.sessionId !== state.subscribedId) return;
+
+    const { snapshot } = event;
+    send(state, {
+      type: "event",
+      sessionId: event.sessionId,
+      seq: snapshot.seq,
+      event: { type: "view", snapshot },
+    });
+    send(state, { type: "sessionUpdate", sessionId: event.sessionId, ...snapshot.state });
+
+    const extensionsKey = JSON.stringify(snapshot.pendingExtensions);
+    if (extensionsKey !== state.lastExtensionsKey) {
+      state.lastExtensionsKey = extensionsKey;
+      send(state, {
+        type: "extensionUpdate",
+        sessionId: event.sessionId,
+        pendingExtensions: snapshot.pendingExtensions,
+      });
     }
 
-    active = socket;
+    const commands = mergeCommands(snapshot.commands);
+    const commandsKey = JSON.stringify(commands);
+    if (commandsKey !== state.lastCommandsKey) {
+      state.lastCommandsKey = commandsKey;
+      send(state, { type: "commandsUpdate", sessionId: event.sessionId, commands });
+    }
+  }
+
+  async function handleSubscribe(state: ConnectionState, sessionId: string): Promise<void> {
+    if (active !== state) return;
+    // 切换会话时先退订旧会话，避免旧会话的事件继续下发。
+    cleanup(state);
+    const generation = state.subscribeGeneration;
+
+    let opened: SessionSnapshot;
+    try {
+      opened = await manager.open(sessionId);
+    } catch (error) {
+      if (active === state && generation === state.subscribeGeneration) {
+        send(state, {
+          type: "error",
+          sessionId,
+          code: "session-not-found",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+
+    // 等待 open 期间连接可能被接管、关闭，或又收到新的 subscribe。
+    if (active !== state || generation !== state.subscribeGeneration) return;
+
+    state.subscribedId = sessionId;
+    state.unsubscribeManager = manager.subscribe((event) => handleManagerEvent(state, event));
+    // 订阅登记后立刻在同一个同步续体里取最新快照并发送：
+    // 期间不会有其他事件插入，快照与后续 event 帧之间不会丢帧。
+    const snapshot = manager.getSnapshot(sessionId) ?? opened;
+    const commands = mergeCommands(snapshot.commands);
+    state.lastExtensionsKey = JSON.stringify(snapshot.pendingExtensions);
+    state.lastCommandsKey = JSON.stringify(commands);
+    send(state, { type: "snapshot", ...snapshot, commands });
+  }
+
+  function connect(socket: WebSocket, _request: FastifyRequest): void {
+    const state: ConnectionState = {
+      socket,
+      subscribedId: null,
+      unsubscribeManager: null,
+      lastExtensionsKey: "",
+      lastCommandsKey: "",
+      subscribeGeneration: 0,
+    };
+
+    if (active !== null && active.socket !== socket) {
+      const previous = active;
+      send(previous, { type: "error", code: "taken-over", message: "已在另一处打开" });
+      cleanup(previous);
+      try {
+        previous.socket.close(4001, "taken-over");
+      } catch {
+        // 旧连接已不可写，直接忽略。
+      }
+    }
+
+    active = state;
     socket.on("error", () => {
-      if (active === socket) active = null;
+      if (active !== state) return;
+      cleanup(state);
+      active = null;
     });
-    socket.on("message", () => {
-      if (active !== socket) return;
-      // 客户端帧的处理由后续任务补充
+    socket.on("message", (raw) => {
+      if (active !== state) return;
+      let value: unknown;
+      try {
+        value = JSON.parse(rawToString(raw));
+      } catch {
+        // 畸形消息的 error 帧由后续协议任务补充。
+        return;
+      }
+      if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+      const message = value as Record<string, unknown>;
+      if (message.type === "subscribe" && typeof message.sessionId === "string") {
+        void handleSubscribe(state, message.sessionId).catch((error: unknown) => {
+          console.error("WebSocket 订阅处理失败", error);
+        });
+      } else if (message.type === "unsubscribe") {
+        cleanup(state);
+      }
     });
     socket.on("close", () => {
-      if (active === socket) active = null;
+      if (active !== state) return;
+      cleanup(state);
+      active = null;
     });
-    socket.send(JSON.stringify({ type: "sessionsChanged" }));
+    send(state, { type: "sessionsChanged" });
   }
 
   return {
@@ -42,9 +175,18 @@ export function createWsHub(_deps: AppDeps): WsHub {
     close(): void {
       const current = active;
       active = null;
-      current?.close(1000, "server-shutdown");
+      if (current !== null) {
+        cleanup(current);
+        current.socket.close(1000, "server-shutdown");
+      }
     },
   };
+}
+
+function rawToString(raw: RawData): string {
+  if (Array.isArray(raw)) return Buffer.concat(raw).toString("utf8");
+  if (raw instanceof ArrayBuffer) return Buffer.from(raw).toString("utf8");
+  return raw.toString("utf8");
 }
 
 function verifyUpgrade(deps: AppDeps, request: FastifyRequest): void {

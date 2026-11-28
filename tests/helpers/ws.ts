@@ -1,6 +1,40 @@
 import WebSocket, { type RawData } from "ws";
 import type { makeTestContext } from "./app.js";
 
+interface SocketBuffer {
+  messages: unknown[];
+  waiters: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }>;
+  closed: Error | null;
+}
+
+// 在 WebSocket 创建时就挂上唯一的读取器并把帧缓存起来：
+// 测试常常在 await 之后才调用 nextMessage，若期间已有帧到达，缓存能避免丢帧。
+const buffers = new WeakMap<WebSocket, SocketBuffer>();
+
+function ensureBuffer(socket: WebSocket): SocketBuffer {
+  const existing = buffers.get(socket);
+  if (existing !== undefined) return existing;
+
+  const buffer: SocketBuffer = { messages: [], waiters: [], closed: null };
+  buffers.set(socket, buffer);
+  socket.on("message", (data: RawData) => {
+    const value: unknown = JSON.parse(data.toString());
+    const waiter = buffer.waiters.shift();
+    if (waiter !== undefined) waiter.resolve(value);
+    else buffer.messages.push(value);
+  });
+  socket.on("error", (error: Error) => {
+    buffer.closed = error;
+    for (const waiter of buffer.waiters.splice(0)) waiter.reject(error);
+  });
+  socket.on("close", (code: number, reason: Buffer) => {
+    const error = new Error(`连接已关闭 (${code}) ${reason.toString()}`);
+    buffer.closed = error;
+    for (const waiter of buffer.waiters.splice(0)) waiter.reject(error);
+  });
+  return buffer;
+}
+
 export async function listenForWs(
   ctx: ReturnType<typeof makeTestContext>,
 ): Promise<{ url: string; close(): Promise<void> }> {
@@ -16,40 +50,22 @@ export async function listenForWs(
 }
 
 export function openWs(url: string, cookie: string, origin?: string): WebSocket {
-  return new WebSocket(url, {
+  const socket = new WebSocket(url, {
     headers: {
       Cookie: cookie,
       Origin: origin ?? url.replace("ws", "http"),
     },
   });
+  ensureBuffer(socket);
+  return socket;
 }
 
 export function nextMessage(socket: WebSocket): Promise<any> {
+  const buffer = ensureBuffer(socket);
+  if (buffer.messages.length > 0) return Promise.resolve(buffer.messages.shift());
+  if (buffer.closed !== null) return Promise.reject(buffer.closed);
   return new Promise((resolve, reject) => {
-    const cleanup = (): void => {
-      socket.off("message", onMessage);
-      socket.off("error", onError);
-      socket.off("close", onClose);
-    };
-    const onMessage = (data: RawData): void => {
-      cleanup();
-      try {
-        resolve(JSON.parse(data.toString()));
-      } catch (error) {
-        reject(error);
-      }
-    };
-    const onError = (error: Error): void => {
-      cleanup();
-      reject(error);
-    };
-    const onClose = (code: number, reason: Buffer): void => {
-      cleanup();
-      reject(new Error(`连接已关闭 (${code}) ${reason.toString()}`));
-    };
-    socket.on("message", onMessage);
-    socket.on("error", onError);
-    socket.on("close", onClose);
+    buffer.waiters.push({ resolve, reject });
   });
 }
 
