@@ -53,11 +53,22 @@ export function spawnPi(options: SpawnPiOptions): PiProcess {
     { cwd: options.cwd, stdio: ["pipe", "pipe", "pipe"], detached: true },
   );
 
+  const logStream = createWriteStream(options.logPath, { flags: "a" });
+  logStream.on("error", (error: Error) => {
+    process.stderr.write(`pi 会话日志写入失败（${options.logPath}）：${error.message}\n`);
+  });
+  child.stderr.pipe(logStream);
+
   const proc: PiProcess = {
     child,
     client: new RpcClient(
       { stdin: child.stdin, stdout: child.stdout },
-      { onRequest: options.onRequest },
+      {
+        onRequest: options.onRequest,
+        onEvent: (line) => {
+          if (line.kind === "parse-error") logStream.write(`协议解析失败：${line.raw}\n`);
+        },
+      },
     ),
     exited: false,
   };
@@ -81,12 +92,6 @@ export function spawnPi(options: SpawnPiOptions): PiProcess {
     process.stderr.write(`pi 子进程 stdin 错误：${error.message}\n`);
     void proc.client.close();
   });
-
-  const logStream = createWriteStream(options.logPath, { flags: "a" });
-  logStream.on("error", (error: Error) => {
-    process.stderr.write(`pi 会话日志写入失败（${options.logPath}）：${error.message}\n`);
-  });
-  child.stderr.pipe(logStream);
 
   const decode = createJsonlDecoder(options.onLine);
   const onData = (chunk: Buffer | string) => decode(chunk);

@@ -631,6 +631,172 @@ it("prompt 的 handled 响应按 RPC id 关联，忽略其他响应", async () =
   }
 }, 15_000);
 
+it("abort 结束 agent_start 的运行态并写入完成时间，不留下错误", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [{ match: "prompt", events: [{ type: "agent_start" }] }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    expect(ctx.manager.getSnapshot(session.id)!.state.status).toBe("running");
+    await ctx.manager.abort(session.id);
+    const snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(snapshot.state.status).toMatch(/^completed-/);
+    expect(snapshot.state.error).toBeNull();
+    expect(snapshot.entries.some((entry) => entry.text.includes("RPC 客户端已关闭"))).toBe(false);
+    expect(ctx.manager.listSummaries()[0]).toMatchObject({ running: false, lastError: null });
+    expect(typeof ctx.manager.listSummaries()[0]!.lastCompletedAt).toBe("string");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("prompt 尚未返回时 abort 不把客户端关闭写成对话错误", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-abort-"));
+  const scenarioPath = join(dir, "scenario.json");
+  writeFileSync(scenarioPath, JSON.stringify({
+    version: "1.6.0", state: { sessionFile: join(dir, "s.jsonl"), leafId: null }, entries: [], steps: [],
+  }));
+  const scriptPath = join(dir, "delayed-prompt.mjs");
+  writeFileSync(scriptPath, `
+    import { readFileSync } from "node:fs";
+    const scenario = JSON.parse(readFileSync(process.argv[2], "utf8"));
+    if (process.argv.includes("--version")) {
+      process.stdout.write("1.6.0\\n");
+      process.exit(0);
+    }
+    const write = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+    let pending = Buffer.alloc(0);
+    let timer;
+    process.stdin.on("data", (chunk) => {
+      pending = pending.length === 0 ? Buffer.from(chunk) : Buffer.concat([pending, chunk]);
+      for (;;) {
+        const lf = pending.indexOf(0x0a);
+        if (lf < 0) return;
+        const line = pending.subarray(0, lf).toString("utf8");
+        pending = pending.subarray(lf + 1);
+        const command = JSON.parse(line);
+        if (command.method === "prompt") {
+          write({ type: "agent_start" });
+          timer = setTimeout(() => write({ id: command.id, result: { disposition: "accepted" } }), 300);
+        } else if (command.method === "get_state") {
+          write({ id: command.id, result: scenario.state });
+        } else if (command.method === "get_entries") {
+          write({ id: command.id, result: { entries: [], leafId: null } });
+        } else {
+          write({ id: command.id, result: {} });
+        }
+      }
+    });
+    process.stdin.on("end", () => {
+      clearTimeout(timer);
+      process.exit(0);
+    });
+  `);
+  const db = openDatabase(join(dir, "m.db"));
+  insertProject(db, { path: dir, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const manager = createSessionManager({
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    launcher: { path: process.execPath, args: [scriptPath, scenarioPath] },
+  });
+  try {
+    const session = await manager.create({ projectPath: dir });
+    const prompt = manager.prompt(session.id, "长任务");
+    for (let i = 0; i < 30; i += 1) {
+      if (manager.getSnapshot(session.id)?.state.status === "running") break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(manager.getSnapshot(session.id)!.state.status).toBe("running");
+    await manager.abort(session.id);
+    await expect(prompt).resolves.toBeUndefined();
+    const snapshot = manager.getSnapshot(session.id)!;
+    expect(snapshot.state.status).toMatch(/^completed-/);
+    expect(snapshot.state.error).toBeNull();
+  } finally {
+    await manager.shutdown();
+  }
+}, 15_000);
+
+it("首条 prompt 的 agent_start 立即落库为 running，重启时标记为中断", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [{ match: "prompt", events: [{ type: "agent_start" }] }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    expect(ctx.manager.listSummaries()[0]).toMatchObject({ running: true, lastError: null });
+    ctx.manager.markInterruptedOnStartup();
+    expect(ctx.manager.listSummaries()[0]).toMatchObject({ running: false, lastError: "上次运行被中断" });
+    expect(typeof ctx.manager.listSummaries()[0]!.lastCompletedAt).toBe("string");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("协议解析失败进入会话错误并写入原始行到会话日志", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [{ match: "prompt", rawLines: ["{not json"] }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    expect(ctx.manager.getSnapshot(session.id)!.state.error).toMatch(/解析.*\{not json/);
+    const log = readFileSync(join(ctx.dir, "logs", `${session.id}.log`), "utf8");
+    expect(log).toContain("{not json");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("refreshCommands 复用统一命令清洗：过滤未知来源并转义描述", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [{ match: "get_commands", response: { commands: [
+      { name: "/compact", source: "builtin", description: "内置命令" },
+      { name: "no-source", description: "缺少来源" },
+      { name: "ship", source: "skill", description: " 第一行\r\n<b>危险</b> ", sourceInfo: {
+        path: "/home/me/.pi/skills/ship/SKILL.md", tag: "skill",
+      }, argumentHint: "[环境]" },
+    ] } }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const commands = await ctx.manager.refreshCommands(session.id);
+    expect(commands).toEqual([{
+      name: "ship", source: "skill", description: "第一行 &lt;b&gt;危险&lt;/b&gt;",
+      sourceTag: "skill", argumentHint: "[环境]",
+    }]);
+    expect(JSON.stringify(ctx.manager.getSnapshot(session.id)!.commands)).not.toContain("/home/me");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("open 用 get_state 的 leafId 恢复 get_entries 省略 leafId 的会话", async () => {
+  const entries = [
+    { id: "a", parentId: null, type: "message", role: "user", message: { content: "保留" } },
+    { id: "b", parentId: "a", type: "message", role: "assistant", message: { content: "当前" } },
+    { id: "c", parentId: "a", type: "message", role: "assistant", message: { content: "丢弃" } },
+  ];
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake-leaf.jsonl", leafId: "b" }, entries,
+    steps: [{ match: "get_entries", response: { entries, leafId: null } }],
+  } });
+  try {
+    insertSession(ctx.db, {
+      id: "leaf", sessionFile: "/tmp/fake-leaf.jsonl", projectPath: ctx.projectPath,
+      title: "t", createdAt: "2026-01-01T00:00:00.000Z", lastActivityAt: "2026-01-01T00:00:00.000Z",
+    });
+    const snapshot = await ctx.manager.open("leaf");
+    expect(snapshot.entries.map((entry) => entry.text)).toEqual(["保留", "当前"]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
 function list(ctx: ReturnType<typeof context>) {
   return ctx.db.prepare("SELECT * FROM sessions").all() as Array<Record<string, unknown>>;
 }

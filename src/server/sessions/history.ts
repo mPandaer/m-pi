@@ -108,7 +108,11 @@ export async function readState(client: RpcClient): Promise<SessionFiles> {
   };
 }
 
-export async function readHistory(client: RpcClient, since?: string | null): Promise<HistoryResult> {
+export async function readHistory(
+  client: RpcClient,
+  since?: string | null,
+  fallbackLeafId?: string | null,
+): Promise<HistoryResult> {
   const result = await client.send<unknown>(
     "get_entries",
     since === undefined || since === null ? undefined : { since },
@@ -121,9 +125,12 @@ export async function readHistory(client: RpcClient, since?: string | null): Pro
       return entry !== null && typeof entry.id === "string";
     },
   );
-  const leafId = payload !== null ? stringOrNull(payload.leafId) : null;
+  const reportedLeafId = payload !== null ? stringOrNull(payload.leafId) : null;
+  const leafId = reportedLeafId ?? fallbackLeafId ?? null;
   const isTree = entries.some((entry) => "parentId" in entry);
-  const branch = isTree ? selectBranch(entries, leafId) : entries;
+  const selected = leafId === null ? [] : selectBranch(entries, leafId);
+  // 树形结果但 leafId 无法解析时不能显示空对话，退回原始顺序。
+  const branch = isTree ? (selected.length > 0 ? selected : entries) : entries;
   const last = branch.length > 0 ? branch[branch.length - 1]!.id : null;
 
   return { entries: branch, cursor: leafId ?? last };

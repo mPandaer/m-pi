@@ -37,6 +37,29 @@ it("since 游标传给 get_entries", async () => {
   expect(seen).toMatchObject({ since: "last-id" });
 });
 
+it("get_entries 缺少 leafId 时用 get_state 的 leafId 回溯当前分支", async () => {
+  const entries = [
+    { id: "a", parentId: null, type: "message", role: "user", message: { content: "hi" } },
+    { id: "b", parentId: "a", type: "message", role: "assistant", message: { content: "current" } },
+    { id: "c", parentId: "b", type: "message", role: "assistant", message: { content: "discarded" } },
+  ];
+  const client = clientResponding(() => ({ entries, leafId: null }));
+  const result = await readHistory(client, undefined, "b");
+  expect(result.entries.map((e) => e.id)).toEqual(["a", "b"]);
+  expect(result.cursor).toBe("b");
+});
+
+it("树形 entries 的 leafId 无法解析时退化为平面顺序", async () => {
+  const entries = [
+    { id: "a", parentId: null, type: "message", role: "user", message: { content: "hi" } },
+    { id: "b", parentId: "a", type: "message", role: "assistant", message: { content: "yo" } },
+  ];
+  const client = clientResponding(() => ({ entries, leafId: "missing" }));
+  const result = await readHistory(client);
+  expect(result.entries.map((e) => e.id)).toEqual(["a", "b"]);
+  expect(result.cursor).toBe("missing");
+});
+
 it("compaction 与 display custom 映射为系统行，未知 role 降级为纯文本", () => {
   const chat = entriesToChat([
     { id: "1", parentId: null, type: "compaction" },

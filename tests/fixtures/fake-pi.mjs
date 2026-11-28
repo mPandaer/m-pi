@@ -44,6 +44,7 @@ function defaultResult(method) {
 function handleCommand(command) {
   const step = steps.find((candidate) => !candidate.consumed && candidate.match === command.method);
   if (step !== undefined) step.consumed = true;
+  for (const raw of step?.rawLines ?? []) process.stdout.write(`${raw}\n`);
   for (const event of step?.events ?? []) writeLine(event);
   const result = step?.response !== undefined ? step.response : defaultResult(command.method);
   const error = step?.error;

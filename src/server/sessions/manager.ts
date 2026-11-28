@@ -23,6 +23,7 @@ import {
   type PiProcess,
 } from "../rpc/process.js";
 import { entriesToChat, readHistory, readState } from "./history.js";
+import { fetchCommands } from "./commands.js";
 import { createViewState, flushDraft, reducePiLine, type SessionViewState } from "./events.js";
 
 export interface ManagerOptions {
@@ -81,24 +82,6 @@ function errorMessage(error: unknown): string {
 
 function truncateTitle(text: string): string {
   return Array.from(text).slice(0, 24).join("");
-}
-
-function toCommand(value: unknown): CommandInfo | null {
-  const item = record(value);
-  if (item === null || typeof item.name !== "string" || item.name === "m-pi:reload") return null;
-  const source = item.source;
-  const command: CommandInfo = {
-    name: item.name,
-    source: source === "prompt" || source === "skill" ? source : "extension",
-  };
-  if (typeof item.description === "string") command.description = item.description.replace(/[\r\n]+/g, " ").trim();
-  if (typeof item.sourceInfo === "object" && item.sourceInfo !== null) {
-    const info = record(item.sourceInfo)!;
-    if (typeof info.tag === "string") command.sourceTag = info.tag;
-  }
-  if (typeof item.argumentHint === "string") command.argumentHint = item.argumentHint;
-  if (typeof item.disabledReason === "string") command.disabledReason = item.disabledReason;
-  return command;
 }
 
 function escapeHtml(value: string): string {
@@ -212,10 +195,16 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   ]);
 
   const handleLine = (session: RpcSession, line: string): void => {
+    const reportParseError = (raw: string): void => {
+      const detail = raw.slice(0, 200);
+      session.view.error = `pi 会话协议解析失败：${detail}`;
+      notify(session);
+    };
     let value: unknown;
     try {
       value = JSON.parse(line);
     } catch {
+      reportParseError(line);
       return;
     }
     const decoded = classifyRpcLine(value);
@@ -231,7 +220,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       }
       return;
     }
-    if (decoded.kind === "parse-error") return;
+    if (decoded.kind === "parse-error") {
+      reportParseError(decoded.raw);
+      return;
+    }
 
     const { view } = session;
     const before = viewFingerprint(view);
@@ -356,7 +348,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         ]);
         const state = await readState(proc.client);
         session.sessionFile = state.sessionFile ?? sessionFile;
-        const history = await readHistory(proc.client);
+        const history = await readHistory(proc.client, undefined, state.leafId);
         session.view.entries = entriesToChat(history.entries);
         session.view.cursor = history.cursor;
         session.view.draft = [];
@@ -414,10 +406,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     const proc = session.proc;
     if (proc === undefined || proc.exited) return session.view.commands;
     try {
-      const result = await proc.client.send<unknown>("get_commands");
-      const raw = record(result);
-      const list = raw !== null && Array.isArray(raw.commands) ? raw.commands : [];
-      const commands = list.map(toCommand).filter((item): item is CommandInfo => item !== null);
+      const commands = await fetchCommands(proc.client);
       session.view.commands = commands;
       notify(session);
       return commands;
@@ -432,6 +421,15 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (session.closingProcess !== undefined) return session.closingProcess;
     // 同步置位：并发的 open 必须等待这次关闭完成，不能看到「无进程」。
     session.closing = true;
+    // 主动关闭时不会等到 agent_settled：立即收束运行态，避免快照永远是 running。
+    if (session.view.sawAgentStart && !session.view.sawAgentSettled) {
+      session.view.sawAgentSettled = true;
+      session.view.liveDraftIds.clear();
+      if (getSession(db, session.id) !== null) {
+        updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
+      }
+      notify(session);
+    }
     const proc = session.proc;
     const closing = (async () => {
       try {
@@ -518,6 +516,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           session.awaitingPromptResponse = false;
           session.promptRequestId = undefined;
           session.promptResponse = undefined;
+          // 主动 abort/关闭会关掉 RPC 客户端；这次拒绝不是 pi 返回的错误。
+          if (session.closing && errorMessage(error) === "RPC 客户端已关闭") return;
           session.view.error = errorMessage(error);
           notify(session);
           throw error;
@@ -549,6 +549,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           insertSession(db, {
             id: sessionId, sessionFile, projectPath: session.projectPath,
             title, createdAt: session.createdAt, lastActivityAt: at,
+            running: session.view.sawAgentStart && !session.view.sawAgentSettled,
           });
           try {
             await proc.client.send("set_session_name", { name: title });
