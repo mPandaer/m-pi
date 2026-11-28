@@ -37,11 +37,11 @@
 | 9 | 被 `handled` 的扩展命令：不进入运行中，出现系统行 | PASS |
 | 10 | 未登录访问页面/API：显示登录页或拒绝 | PASS |
 | 11 | `/` 命令面板键盘/鼠标可用，`/model` 打开选择器 | PASS |
-| 12 | 修改 prompt 模板后 `/reload` 出现新命令；运行中 `/reload` 置灰 | PASS |
+| 12 | 修改 prompt 模板后 `/reload` 出现新命令；运行中 `/reload` 置灰 | PARTIAL（见条目说明） |
 | 13 | 输入 `/settings`：提示 Web 端暂不支持，模型没收到 | PASS |
-| 14 | helper 不可用后重开会话：`/reload` 置灰，其他功能正常 | PASS（见条目中的说明） |
+| 14 | 删除 helper 扩展后重开会话：`/reload` 置灰，其他功能正常 | PASS |
 
-本次验收同时发现并修复了两个真实缺陷（详见第 3 节）：重开会话丢失项目信任参数、优雅退出未保留“上次运行被中断”标记；另将 systemd `TimeoutStopSec` 从 10s 调到 20s 以覆盖 pi 的关闭序列。
+本次验收同时发现并修复了三个真实缺陷（详见第 3 节）：重开会话丢失项目信任参数、优雅退出未保留“上次运行被中断”标记、helper 缺失时会话无法启动（现改为省略 `-e` 继续启动）；另将 systemd `TimeoutStopSec` 从 10s 调到 20s 以覆盖 pi 的关闭序列。条目 12 的浏览器运行中置灰子项记为 PARTIAL（功能禁用已由协议层验证），其余条目通过。
 
 ## 2. 逐条验收
 
@@ -156,13 +156,13 @@
 - **前置条件**：A1 空闲；alpha 项目已有模板 `acceptance-one`。
 - **操作**：新增 `.pi/prompts/acceptance-two.md`；在 Web 端执行 `/reload`；在运行中再尝试 `/reload`。
 - **预期**：空闲 `/reload` 成功后新命令出现在命令表/面板；运行中 `/reload` 置灰并被拒绝。
-- **实际结果**：PASS。`/reload` 返回成功，命令表出现 `/acceptance-two`；运行中快照中 `/reload` 带 `disabledReason="运行中无法重载"`，直接提交返回“会话运行中，无法重载”。浏览器中运行态输入框只读、按钮变为“停止”，因此运行中无法从面板再次打开 `/reload`；该禁用状态由协议层覆盖（见证据）。
+- **实际结果**：PARTIAL。`/reload` 返回成功，命令表出现 `/acceptance-two`；运行中快照中 `/reload` 带 `disabledReason="运行中无法重载"`，直接提交返回“会话运行中，无法重载”。浏览器中运行态输入框只读、按钮变为“停止”，因此**无法在运行中从浏览器再次打开面板观察置灰**；该禁用状态已由协议层覆盖，但浏览器子项记为 PARTIAL，不把条目 12 标为完全通过。
 - **证据/命令**：`node acceptance-ws.mjs reload`：
   - `PASS 空闲时 /reload 执行成功`
   - `PASS /reload 后新模板出现在命令表 :: /acceptance-two`
   - `PASS 运行中 /reload 置灰 :: 运行中无法重载`
   - `PASS 运行中执行 /reload 被拒绝`
-- Playwright：`PASS 空闲时 /reload 可用`；运行中浏览器条目记为 BLOCKED（输入框只读，无法在运行中打开面板），不影响 PASS 判定，因为同一禁用条件已在 WS 协议层验证。
+- Playwright：`PASS 空闲时 /reload 可用`；运行中浏览器子项记为 PARTIAL（输入框只读，无法在运行中打开面板），同一禁用条件已在 WS 协议层验证。
 
 ### 条目 13：`/settings` 拦截
 
@@ -172,17 +172,27 @@
 - **实际结果**：PASS。前端显示“命令 /settings 在 Web 端暂不支持”；会话保持已完成；`entries` 数量不增加，对话中没有 `/settings`。协议层也验证了服务端 `unsupported-command` 拦截（双层防护）。
 - **证据/命令**：Playwright：`PASS /settings 显示 Web 端暂不支持`、`PASS /settings 未进入运行中`；`node acceptance-ws.mjs settings`：`PASS /settings 被拦截 :: Web 端暂不支持`、`PASS /settings 未写入对话，模型没有收到`。
 
-### 条目 14：helper 不可用后重开会话
+### 条目 14：删除 helper 扩展后重开会话
 
-- **前置条件**：已部署的 helper 位于 `/opt/m-pi/extensions/m-pi-helper.js`。
-- **操作**：把 helper 替换为“能加载但不注册任何命令”的扩展（等价于 helper 未加载），重启服务并重开 A1；检查 `/reload`、命令表与聊天。
-- **预期**：`/reload` 置灰并提示“关闭并重新打开会话”，其他命令与聊天正常。
-- **实际结果**：PASS（等价场景）。`/reload` 的 `disabledReason="helper 未加载，请关闭并重新打开会话"`；命令表不含 `m-pi:reload`；普通聊天仍正常返回。恢复 helper 并重启后服务可用。
-- **重要说明（与字面步骤的差异）**：直接删除 helper 文件后重开会话时，pi 在启动阶段即拒绝：
-  `Failed to load extension ".../m-pi-helper.js": Extension path does not exist`（退出码 1）。
-  因此“删除文件 + 重开会话 + 其他功能正常”这一字面组合在 pi 1.7 下不可达；验收改用“helper 可加载但不注册命令”的可达降级路径，验证 spec 关心的行为（`/reload` 置灰、其他功能正常）。
-- **证据/命令**：`node acceptance-ws.mjs helper`：`PASS helper 未加载时 /reload 置灰`、`PASS helper 缺失时聊天与其他功能正常`、`PASS helper 已恢复，服务可用`；删除文件的独立验证：
-  `pi --mode rpc --no-session -e /tmp/does-not-exist.js` → `Error: Failed to load extension ...`，`EXIT=1`。
+- **前置条件**：已部署的 helper 位于 `/opt/m-pi/extensions/m-pi-helper.js`；服务运行中。
+- **操作**：
+  1. `mv /opt/m-pi/extensions/m-pi-helper.js /opt/m-pi/extensions/m-pi-helper.js.bak`。
+  2. `sudo systemctl restart m-pi`。
+  3. 在 Web 端重新打开 A1；检查 `/reload`、命令表与聊天。
+  4. 恢复 helper 并再次重启服务。
+- **预期**：会话仍能打开和对话；`/reload` 置灰并提示“关闭并重新打开会话”；其他应用/扩展命令与聊天正常。
+- **实际结果**：PASS（字面步骤）。helper 文件缺失时服务启动会话**不再传 `-e`**，pi 正常启动；A1 打开后 `entries=8`；`/reload` 的 `disabledReason="helper 未加载，请关闭并重新打开会话"`；`/accept:handled` 扩展命令与 `/model` 应用命令仍在命令表；聊天返回“helper 删除后聊天正常”。恢复 helper 后服务可用。
+- **证据/命令**：
+  - `node acceptance-ws.mjs helper`：
+    - `PASS helper 文件缺失时仍能打开会话 :: entries=8`
+    - `PASS helper 文件缺失时 /reload 置灰 :: helper 未加载，请关闭并重新打开会话`
+    - `PASS 其他扩展命令仍在命令表中`
+    - `PASS 应用命令仍在命令表中`
+    - `PASS helper 文件缺失时聊天正常 :: status=running`
+    - `PASS helper 已恢复，服务可用`
+  - `journalctl -u m-pi`：
+    `[m-pi] 未找到 helper 扩展：/opt/m-pi/extensions/m-pi-helper.js；/reload 将不可用，其他功能不受影响`
+  - `ls -l /opt/m-pi/extensions/m-pi-helper.js*`：恢复后仅保留原 helper，`.bak` 已归位。
 
 ## 3. 验收中发现并修复的问题
 
@@ -199,6 +209,9 @@
 4. **systemd 停止超时**（`deploy/m-pi.service`、`docs/deploy.md`）
    - 现象：存在 pi 子进程时，`TimeoutStopSec=10` 可能在应用完成关闭序列前触发 SIGKILL，日志出现 `State 'stop-sigterm' timed out`。
    - 修复：pi 的关闭序列为“关闭 stdin（5s）→ SIGTERM（5s）→ SIGKILL”，将 `TimeoutStopSec` 调到 20s；实测有会话时停止耗时约 0.05s，无残留 pi 进程。
+5. **helper 文件缺失导致会话无法启动**（`src/server/sessions/manager.ts`、spec §5.4/§5.5/§7）
+   - 现象：启动会话总是传 `-e <helper>`；helper 被删除或安装不完整时，pi 直接拒绝启动，聊天与其他功能全部不可用。
+   - 修复：启动前校验 helper 存在且是普通文件；校验通过才传 `-e`，缺失时省略 `-e` 继续启动，`canReload=false`，`/reload` 置灰并提示“关闭并重新打开会话”，其他命令与聊天不受影响；首次缺失时日志给出明确警告。新增 manager 单测覆盖“helper 路径不存在仍能 create/open/prompt”。
 
 ## 4. 复现命令
 

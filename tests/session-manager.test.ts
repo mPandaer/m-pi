@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -13,7 +13,7 @@ const fakePi = fileURLToPath(new URL("./fixtures/fake-pi.mjs", import.meta.url))
 const NOW = Date.parse("2026-01-01T00:00:00.000Z");
 
 function context(options: {
-  trustProject?: boolean; scenario?: unknown; scriptPath?: string;
+  trustProject?: boolean; scenario?: unknown; scriptPath?: string; helperPath?: () => string;
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-mgr-"));
   const projectPath = join(dir, "project");
@@ -34,6 +34,7 @@ function context(options: {
   const manager = createSessionManager({
     config, db, now: () => NOW,
     launcher: { path: process.execPath, args: [options.scriptPath ?? fakePi, scenarioPath] },
+    ...(options.helperPath === undefined ? {} : { helperPath: options.helperPath }),
   });
   return { dir, projectPath, db, manager };
 }
@@ -155,6 +156,53 @@ it("create 按 spec 拼装 pi 启动参数，恢复会话使用 --session", asyn
     ]);
   } finally {
     await manager.shutdown();
+  }
+}, 15_000);
+
+it("helper 文件缺失时省略 -e，未信任项目的会话仍可对话", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-nohelper-"));
+  const projectPath = join(dir, "project");
+  mkdirSync(projectPath);
+  const logPath = join(dir, "args.jsonl");
+  const scenarioPath = join(dir, "scenario.json");
+  writeFileSync(scenarioPath, JSON.stringify({
+    version: "1.6.0",
+    state: { sessionFile: join(dir, "s.jsonl"), leafId: null },
+    entries: [], steps: [],
+  }));
+  const recorderPath = join(dir, "recorder.mjs");
+  writeFileSync(recorderPath, `
+    import { appendFileSync } from "node:fs";
+    appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+    await import(${JSON.stringify(pathToFileURL(fakePi).href)});
+  `);
+  const db = openDatabase(join(dir, "m.db"));
+  insertProject(db, { path: projectPath, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const manager = createSessionManager({
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    launcher: { path: process.execPath, args: [recorderPath, scenarioPath] },
+    helperPath: () => join(dir, "missing-helper.js"),
+  });
+  try {
+    const session = await manager.create({ projectPath });
+    await manager.prompt(session.id, "hello");
+    expect(manager.canReload(session.id)).toBe(false);
+    await manager.closeSession(session.id);
+    const reopened = await manager.open(session.id);
+    expect(reopened.sessionId).toBe(session.id);
+    expect(manager.canReload(session.id)).toBe(false);
+    await manager.prompt(session.id, "again");
+    const calls = readFileSync(logPath, "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line) as string[]);
+    const sessionCalls = calls.filter((args) => args.includes("--mode"));
+    expect(sessionCalls).toHaveLength(2);
+    for (const args of sessionCalls) {
+      expect(args).not.toContain("-e");
+      expect(args).toContain("--no-approve");
+    }
+  } finally {
+    await manager.shutdown();
+    rmSync(dir, { recursive: true, force: true });
   }
 }, 15_000);
 

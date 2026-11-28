@@ -208,6 +208,7 @@ npm run smoke:pi:model    # 需要已配置 provider，验证文本与工具调�
 | 登录后立刻掉线 | 启用 `secureCookie: true` 但通过 HTTP 访问；改回 false 或改用 HTTPS |
 | `better-sqlite3` 报 ABI 错误 | `npm rebuild better-sqlite3` |
 | 8787 端口无法访问 | 是否绑定到 VPN 地址；VPN 路由/防火墙是否放行 |
+| 日志出现“未找到 helper 扩展” | 会话仍可聊天，`/reload` 置灰；确认 `/opt/m-pi/extensions/m-pi-helper.js` 存在，重新 rsync/构建后重启服务 |
 
 ## 11. 本次验收部署记录
 

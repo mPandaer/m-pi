@@ -11,6 +11,8 @@ it("systemd 单元按普通用户运行并结束整个进程组", () => {
   expect(unit).toContain("Environment=PATH=<NODE_BIN>:/usr/local/bin:/usr/bin:/bin");
   expect(unit).toContain("Restart=on-failure");
   expect(unit).toContain("KillMode=control-group");
+  // pi 的关闭序列最长 5s + 5s + 5s，停止超时必须留足余量。
+  expect(unit).toContain("TimeoutStopSec=20");
   expect(unit).toContain("After=network.target");
 });
 

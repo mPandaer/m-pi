@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -49,6 +49,8 @@ export interface ManagerOptions {
   now: () => number;
   launcher?: PiLauncher;
   onChange?: (sessionId: string) => void;
+  /** 仅供测试注入：覆盖 helper 扩展路径，用于验证缺失时的降级。 */
+  helperPath?: () => string;
 }
 
 export interface SessionManager {
@@ -209,6 +211,24 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const sessions = new Map<string, RpcSession>();
   const listeners = new Set<(event: ManagerEvent) => void>();
   let versionCheck: Promise<string> | undefined;
+
+  // helper 扩展可能被删除或安装不完整。启动前校验存在且是文件；缺失时省略 `-e`
+  // 继续启动 pi（聊天与其他功能正常），只让 /reload 保持置灰，而不是让会话无法打开。
+  const resolveHelperPath = options.helperPath ?? helperExtensionPath;
+  let warnedMissingHelper = false;
+  const helperArgs = (): string[] => {
+    const path = resolveHelperPath();
+    try {
+      if (existsSync(path) && statSync(path).isFile()) return ["-e", path];
+    } catch {
+      // 读取失败按缺失处理。
+    }
+    if (!warnedMissingHelper) {
+      warnedMissingHelper = true;
+      console.warn(`[m-pi] 未找到 helper 扩展：${path}；/reload 将不可用，其他功能不受影响`);
+    }
+    return [];
+  };
 
   const promptTail = new Map<string, Promise<void>>();
   const withPromptLock = async <T>(id: string, work: () => Promise<T>): Promise<T> => {
@@ -480,7 +500,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       try {
         await version();
         proc = startProcess(session, [
-          "--mode", "rpc", "--session", sessionFile, "-e", helperExtensionPath(),
+          "--mode", "rpc", "--session", sessionFile,
+          ...helperArgs(),
           ...trustArgs(session.projectPath),
         ]);
         const state = await readState(proc.client);
@@ -650,7 +671,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       try {
         await version();
         const proc = startProcess(session, [
-          "--mode", "rpc", "--session-id", id, "-e", helperExtensionPath(),
+          "--mode", "rpc", "--session-id", id,
+          ...helperArgs(),
           ...(input.title === undefined || input.title === "" ? [] : ["--name", input.title]),
           ...trustArgs(input.projectPath),
         ]);
@@ -772,7 +794,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         try {
           await version();
           proc = startProcess(temporary, [
-            "--mode", "rpc", "--session", row.sessionFile, "-e", helperExtensionPath(),
+            "--mode", "rpc", "--session", row.sessionFile,
+            ...helperArgs(),
             ...trustArgs(row.projectPath),
           ]);
           await proc.client.send("set_session_name", { name: title });
