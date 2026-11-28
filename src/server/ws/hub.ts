@@ -230,6 +230,56 @@ export function createWsHub(deps: AppDeps): WsHub {
     }
   }
 
+  async function handleSetModel(
+    state: ConnectionState,
+    sessionId: string,
+    provider: string,
+    modelId: string,
+  ): Promise<void> {
+    try {
+      await manager.setModel(sessionId, provider, modelId);
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
+    }
+  }
+
+  async function handleSetThinkingLevel(
+    state: ConnectionState,
+    sessionId: string,
+    level: string,
+  ): Promise<void> {
+    try {
+      await manager.setThinkingLevel(sessionId, level);
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
+    }
+  }
+
+  async function handleExtensionResponse(
+    state: ConnectionState,
+    sessionId: string,
+    requestId: string,
+    response: unknown,
+  ): Promise<void> {
+    // 只接受当前队列里的弹窗；未知 id（含会话未打开）一律按无效消息处理，
+    // 避免把过期或伪造的回答转发给 pi。
+    const snapshot = manager.getSnapshot(sessionId);
+    const pending = snapshot?.pendingExtensions.some((item) => item.requestId === requestId) ?? false;
+    if (!pending) {
+      if (active !== state) return;
+      send(state, { type: "error", sessionId, code: "invalid-message", message: "扩展请求不存在" });
+      return;
+    }
+    try {
+      await manager.respondToExtension(sessionId, requestId, response);
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "error", sessionId, code: "invalid-message", message: errorMessage(error) });
+    }
+  }
+
   async function handleReconnect(state: ConnectionState, sessionId: string): Promise<void> {
     let snapshot: SessionSnapshot;
     try {
@@ -389,6 +439,39 @@ export function createWsHub(deps: AppDeps): WsHub {
             return;
           }
           void handleRefreshCommands(state, message.sessionId);
+          return;
+        }
+        case "setModel": {
+          if (
+            typeof message.sessionId !== "string"
+            || typeof message.provider !== "string"
+            || typeof message.modelId !== "string"
+          ) {
+            sendInvalid(state);
+            return;
+          }
+          void handleSetModel(state, message.sessionId, message.provider, message.modelId);
+          return;
+        }
+        case "setThinkingLevel": {
+          if (typeof message.sessionId !== "string" || typeof message.level !== "string") {
+            sendInvalid(state);
+            return;
+          }
+          void handleSetThinkingLevel(state, message.sessionId, message.level);
+          return;
+        }
+        case "extensionResponse": {
+          if (typeof message.sessionId !== "string" || typeof message.requestId !== "string") {
+            sendInvalid(state);
+            return;
+          }
+          void handleExtensionResponse(
+            state,
+            message.sessionId,
+            message.requestId,
+            message.response,
+          );
           return;
         }
         case "reconnectSession": {

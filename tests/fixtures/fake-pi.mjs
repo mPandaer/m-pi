@@ -1,5 +1,6 @@
 // 仅用于测试的假 pi RPC 进程：按场景输出事件和响应，不参与运行时代码。
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
 
 const args = process.argv.slice(2);
 const scenarioPath = args[0];
@@ -11,6 +12,27 @@ if (scenarioPath !== undefined && !scenarioPath.startsWith("--")) {
   } catch {
     scenario = {};
   }
+}
+
+// 场景提供 callsFile 时，把每条收到的命令追加成一行 {"method":..., "params":...}。
+// 相对路径按场景文件所在目录解析，便于测试把记录文件放在临时目录里。
+const callsFile = typeof scenario.callsFile === "string" && scenario.callsFile !== ""
+  ? (isAbsolute(scenario.callsFile)
+    ? scenario.callsFile
+    : resolve(
+      scenarioPath !== undefined && !scenarioPath.startsWith("--")
+        ? dirname(scenarioPath)
+        : process.cwd(),
+      scenario.callsFile,
+    ))
+  : null;
+
+function recordCall(command) {
+  if (callsFile === null) return;
+  appendFileSync(callsFile, `${JSON.stringify({
+    method: command.method,
+    params: command.params ?? null,
+  })}\n`);
 }
 
 const version = typeof scenario.version === "string" ? scenario.version : "1.6.0";
@@ -42,6 +64,7 @@ function defaultResult(method) {
 }
 
 function handleCommand(command) {
+  recordCall(command);
   const step = steps.find((candidate) => !candidate.consumed && candidate.match === command.method);
   if (step !== undefined) step.consumed = true;
   for (const raw of step?.rawLines ?? []) process.stdout.write(`${raw}\n`);
