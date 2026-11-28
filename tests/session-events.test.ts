@@ -16,6 +16,7 @@ it("真实 message_update 增量合并，message_end 用权威内容替换", () 
   reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "你" } } });
   reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "好" } } });
   expect(state.draft[0]!.text).toBe("你好");
+  expect(state.sawAssistantDelta).toBe(true);
   reducePiLine(state, { kind: "event", name: "message_end", data: { message: { role: "assistant", content: [{ type: "text", text: "你好！" }] } } });
   flushDraft(state);
   expect(state.entries.find((e) => e.type === "assistant")!.text).toBe("你好！");

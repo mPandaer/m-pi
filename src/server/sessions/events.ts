@@ -19,6 +19,8 @@ export interface SessionViewState {
   cursor: string | null;
   // 真实 pi 的 message 事件不携带消息 id；为当前 assistant 消息生成稳定的合成 id。
   currentAssistantId: string | null;
+  // 本轮是否收到过嵌套的 assistant 文本/思考增量（用于真实流式探测）。
+  sawAssistantDelta: boolean;
   // 已收到 message_start 的草稿 id：整条消息在 message_end 前保留在 draft，不进批处理窗口。
   liveDraftIds: Set<string>;
 }
@@ -30,6 +32,7 @@ export function createViewState(): SessionViewState {
     entries: [], draft: [], pendingExtensions: [], commands: [],
     sawAgentStart: false, sawAgentSettled: false, error: null, cursor: null,
     currentAssistantId: null,
+    sawAssistantDelta: false,
     liveDraftIds: new Set(),
   };
 }
@@ -176,9 +179,11 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
       const entry = ensureAssistantDraft(state);
       switch (kind) {
         case "text_delta":
+          state.sawAssistantDelta = true;
           entry.text += text(update.delta);
           return;
         case "thinking_delta":
+          state.sawAssistantDelta = true;
           entry.thinking = (entry.thinking ?? "") + text(update.delta);
           return;
         case "text_end": {

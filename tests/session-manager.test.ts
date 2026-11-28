@@ -513,6 +513,48 @@ it("message_end 立即用权威内容替换草稿并结束运行态", async () =
   }
 });
 
+it("provider 错误在 agent_settled 后保留，并持久化到 reopen", async () => {
+  const ctx = context({ scenario: {
+    version: "1.7.0",
+    state: {
+      sessionFile: "/tmp/fake.jsonl", leafId: null, sessionId: "s1",
+      thinkingLevel: "low", isStreaming: false, isCompacting: false,
+    },
+    entries: [],
+    steps: [{
+      match: "prompt",
+      response: { disposition: "started" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_end", message: {
+          role: "assistant", content: [], stopReason: "error",
+          errorMessage: "auth_unavailable: Invalid API key",
+        } },
+        { type: "agent_settled", aborted: false },
+      ],
+    }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    const snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(snapshot.state.error).toBe("auth_unavailable: Invalid API key");
+    expect(snapshot.entries.some(
+      (entry) => entry.type === "system" && entry.text.includes("auth_unavailable"),
+    )).toBe(true);
+    expect(ctx.manager.listSummaries()[0]).toMatchObject({
+      lastError: "auth_unavailable: Invalid API key",
+    });
+
+    await ctx.manager.closeSession(session.id);
+    const reopened = await ctx.manager.open(session.id);
+    expect(reopened.state.error).toBe("auth_unavailable: Invalid API key");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
 it("真实 message_update/message_end 渲染 assistant 文本与思考，reopen 从历史恢复", async () => {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-stream-"));
   const projectPath = join(dir, "project");

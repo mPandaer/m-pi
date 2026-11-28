@@ -69,6 +69,8 @@ export interface SessionManager {
   subscribe(listener: (event: ManagerEvent) => void): () => void;
   getProjectPath(sessionId: string): string | null;
   canReload(sessionId: string): boolean;
+  /** 本轮是否收到过嵌套的 assistant 文本/思考增量（真实流式诊断）。 */
+  hasSeenAssistantDelta(sessionId: string): boolean;
   compact(sessionId: string): Promise<void>;
   reload(sessionId: string): Promise<CommandInfo[]>;
   getSessionStats(sessionId: string): Promise<Record<string, unknown>>;
@@ -339,21 +341,28 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     const { view } = session;
     const before = viewFingerprint(view);
     const draftBefore = JSON.stringify(view.draft);
+    const errorBefore = view.error;
     reducePiLine(view, decoded);
+    // provider 错误在 message_end 上出现；立即持久化，避免随后被状态收束覆盖。
+    if (view.error !== errorBefore && view.error !== null && getSession(db, session.id) !== null) {
+      updateSession(db, session.id, { lastError: view.error });
+    }
     let immediate = false;
     let flushed = false;
     let sessionsChanged = false;
 
     if (decoded.kind === "event") {
       if (decoded.name === "agent_start") {
+        // 新一轮开始才清除上一轮错误。真实 pi 在失败 prompt 的 finally 里也会发
+        // agent_settled，若在那里清错会把本轮 provider 错误立即抹掉。
+        view.error = null;
         if (getSession(db, session.id) !== null) {
-          updateSession(db, session.id, { running: true, lastActivityAt: timestamp() });
+          updateSession(db, session.id, { running: true, lastActivityAt: timestamp(), lastError: null });
         }
         immediate = true;
       } else if (decoded.name === "agent_settled") {
-        view.error = null;
         if (getSession(db, session.id) !== null) {
-          updateSession(db, session.id, { running: false, lastCompletedAt: timestamp(), lastError: null });
+          updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
         }
         immediate = true;
         // 完成发生在后台会话时也要通知列表刷新（未读/运行态）。
@@ -476,6 +485,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.view.pendingExtensions = [];
         session.view.sawAgentStart = false;
         session.view.sawAgentSettled = false;
+        session.view.sawAssistantDelta = false;
         session.view.error = row?.lastError ?? null;
         await refreshCommands(id);
 
@@ -637,6 +647,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         }
         session.awaitingPromptResponse = true;
         session.promptResponse = undefined;
+        session.view.sawAssistantDelta = false;
         try {
           await proc.client.send("prompt", { message: text });
         } catch (error) {
@@ -677,6 +688,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
             id: sessionId, sessionFile, projectPath: session.projectPath,
             title, createdAt: session.createdAt, lastActivityAt: at,
             running: session.view.sawAgentStart && !session.view.sawAgentSettled,
+            // 首条 prompt 可能在落库前就失败；把 view 上的错误一并写入。
+            lastError: session.view.error,
           });
           emitSessionsChanged();
           try {
@@ -775,6 +788,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
     canReload(sessionId) {
       return canReload(sessionId);
+    },
+
+    hasSeenAssistantDelta(sessionId) {
+      return sessions.get(sessionId)?.view.sawAssistantDelta ?? false;
     },
 
     async compact(sessionId) {

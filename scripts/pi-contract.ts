@@ -196,16 +196,11 @@ async function main(): Promise<number> {
         error: null as string | null,
       };
       report.streaming = streaming;
-      const unsubscribe = localManager.subscribe((event) => {
-        if (event.type !== "view" || event.sessionId !== session.id) return;
-        if (event.snapshot.draft.some((entry) => entry.type === "assistant" && entry.text !== "")) {
-          streaming.deltaSeen = true;
-        }
-      });
       try {
         await localManager.prompt(session.id, promptMessage);
         const deadline = Date.now() + 90_000;
         while (Date.now() < deadline) {
+          streaming.deltaSeen = localManager.hasSeenAssistantDelta(session.id);
           const snap = localManager.getSnapshot(session.id);
           if (snap !== null) {
             const failure = snap.entries.find((entry) => {
@@ -233,13 +228,12 @@ async function main(): Promise<number> {
           }
           await new Promise((resolve) => setTimeout(resolve, 250));
         }
+        streaming.deltaSeen = localManager.hasSeenAssistantDelta(session.id);
         if (streaming.assistantText === null && streaming.error === null) {
           streaming.error = "等待 assistant 文本超时（90s）";
         }
       } catch (error) {
         streaming.error = errorMessage(error);
-      } finally {
-        unsubscribe();
       }
     }
   } catch (error) {
@@ -266,7 +260,11 @@ async function main(): Promise<number> {
   if (report.commands === null) missing.push("commands");
   if (report.snapshot === null) missing.push("snapshot.state");
   if (report.export === null || !report.export.exists) missing.push("export.path");
-  if (report.streaming !== null && report.streaming.assistantText === null) missing.push("streaming");
+  if (report.streaming !== null) {
+    if (report.streaming.assistantText === null) missing.push("streaming.assistantText");
+    if (!report.streaming.deltaSeen) missing.push("streaming.deltaSeen");
+    if (!report.streaming.completed) missing.push("streaming.completed");
+  }
   if (report.error !== undefined) missing.push("session");
 
   report.ok = missing.length === 0;
