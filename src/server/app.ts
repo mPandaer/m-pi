@@ -1,5 +1,6 @@
 import cookie from "@fastify/cookie";
 import fastifyStatic from "@fastify/static";
+import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { SESSION_COOKIE, verifySessionToken } from "./auth.js";
 import type { Config } from "./config.js";
@@ -10,6 +11,7 @@ import { registerFsRoutes } from "./routes/fs.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerSessionRoutes } from "./routes/sessions.js";
 import type { SessionManager } from "./sessions/manager.js";
+import { registerWsRoutes } from "./ws/hub.js";
 
 export interface AppDeps {
   config: Config;
@@ -55,6 +57,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({ logger: false });
 
   void app.register(cookie);
+  void app.register(websocket);
   void app.register(fastifyStatic, { root: deps.staticRoot, prefix: "/", wildcard: true });
 
   app.addHook("onRequest", async (request) => {
@@ -104,6 +107,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerFsRoutes(app, deps);
   registerProjectRoutes(app, deps);
   registerSessionRoutes(app, deps);
+  registerWsRoutes(app, deps);
 
   return app;
 }
