@@ -9,12 +9,14 @@ import { registerAuthRoutes } from "./routes/auth.js";
 import { registerFsRoutes } from "./routes/fs.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerSessionRoutes } from "./routes/sessions.js";
+import type { SessionManager } from "./sessions/manager.js";
 
 export interface AppDeps {
   config: Config;
   db: Db;
   now: () => number;
   staticRoot: string;
+  manager: SessionManager;
 }
 
 const CONTENT_SECURITY_POLICY = [

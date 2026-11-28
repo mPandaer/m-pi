@@ -1,15 +1,19 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../../src/server/app.js";
 import { SESSION_COOKIE } from "../../src/server/auth.js";
 import type { Config } from "../../src/server/config.js";
 import { openDatabase, type Db } from "../../src/server/db.js";
 import { hashPassword } from "../../src/server/password.js";
+import { createSessionManager, type SessionManager } from "../../src/server/sessions/manager.js";
 
-export function makeTestContext(): {
-  dir: string; config: Config; db: Db; app: FastifyInstance;
+const fakePiScript = fileURLToPath(new URL("../fixtures/fake-pi.mjs", import.meta.url));
+
+export function makeTestContext(options: { scenario?: unknown } = {}): {
+  dir: string; config: Config; db: Db; app: FastifyInstance; manager: SessionManager;
   setNow(ms: number): void; close(): Promise<void>;
 } {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-app-"));
@@ -36,15 +40,29 @@ export function makeTestContext(): {
   };
   const db = openDatabase(dbPath);
   let nowMs = Date.parse("2026-01-01T00:00:00.000Z");
-  const app = buildApp({ config, db, now: () => nowMs, staticRoot });
+  const scenarioPath = join(dir, "scenario.json");
+  const scenario = options.scenario ?? {
+    version: "1.6.0",
+    state: { sessionFile: join(dir, "s.jsonl"), leafId: null },
+    entries: [],
+    steps: [],
+  };
+  writeFileSync(scenarioPath, JSON.stringify(scenario));
+  const manager = createSessionManager({
+    config, db, now: () => nowMs,
+    launcher: { path: process.execPath, args: [fakePiScript, scenarioPath] },
+  });
+  const app = buildApp({ config, db, now: () => nowMs, staticRoot, manager });
 
   return {
     dir,
     config,
     db,
     app,
+    manager,
     setNow(ms: number): void { nowMs = ms; },
     async close(): Promise<void> {
+      await manager.shutdown();
       await app.close();
       db.close();
       rmSync(dir, { recursive: true, force: true });

@@ -43,7 +43,8 @@ export interface SessionManager {
   respondToExtension(sessionId: string, requestId: string, response: unknown): Promise<void>;
   refreshCommands(sessionId: string): Promise<CommandInfo[]>;
   exportHtml(sessionId: string): Promise<string>;
-  closeSession(sessionId: string): Promise<void>;
+  closeSession(sessionId: string, options?: { remove?: boolean }): Promise<void>;
+  closeProjectSessions(projectPath: string): Promise<void>;
   listSummaries(): SessionSummary[];
   markInterruptedOnStartup(): void;
   shutdown(): Promise<void>;
@@ -636,9 +637,21 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       return tempPath;
     },
 
-    async closeSession(sessionId) {
+    async closeSession(sessionId, options) {
       const session = sessions.get(sessionId);
-      if (session !== undefined) await closeProcess(session, false);
+      if (session !== undefined) {
+        await closeProcess(session, false);
+        // 元数据已从列表移除后不再保留订阅视图：后续 subscribe 应拿到不存在。
+        if (options?.remove === true) sessions.delete(sessionId);
+      }
+    },
+
+    async closeProjectSessions(projectPath) {
+      const targets = [...sessions.values()].filter((session) => session.projectPath === projectPath);
+      await Promise.all(targets.map((session) => closeProcess(session, false)));
+      for (const session of targets) {
+        if (sessions.get(session.id) === session) sessions.delete(session.id);
+      }
     },
 
     listSummaries() {

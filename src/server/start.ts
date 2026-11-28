@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.js";
 import { ConfigError, defaultConfigPath, loadConfig, type Config } from "./config.js";
 import { openDatabase } from "./db.js";
+import { createSessionManager } from "./sessions/manager.js";
 import { assertNodeVersion } from "./version.js";
 
 export interface StartOptions {
@@ -44,6 +45,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
       db,
       now: () => Date.now(),
       staticRoot: fileURLToPath(new URL("../../public", import.meta.url)),
+      manager: createSessionManager({ config, db, now: () => Date.now() }),
     });
     await app.listen({ host: options.host ?? config.host, port: options.port ?? config.port });
 
