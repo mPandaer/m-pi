@@ -7,6 +7,7 @@ import { RpcClient } from "./client.js";
 import { createJsonlDecoder } from "./jsonl.js";
 
 const EXIT_GRACE_MS = 5000;
+const LOG_FLUSH_TIMEOUT_MS = 1000;
 const execFileAsync = promisify(execFile);
 
 export interface PiLauncher {
@@ -27,6 +28,7 @@ export interface PiProcess {
   child: ChildProcessWithoutNullStreams;
   client: RpcClient;
   exited: boolean;
+  error?: Error;
 }
 
 const logs = new WeakMap<PiProcess, ReturnType<typeof createWriteStream>>();
@@ -48,6 +50,32 @@ export function spawnPi(options: SpawnPiOptions): PiProcess {
     { cwd: options.cwd, stdio: ["pipe", "pipe", "pipe"], detached: true },
   );
 
+  const proc: PiProcess = {
+    child,
+    client: new RpcClient({ stdin: child.stdin, stdout: child.stdout }),
+    exited: false,
+  };
+
+  let exitReported = false;
+  const reportExit = (code: number | null, signal: NodeJS.Signals | null): void => {
+    if (exitReported) return;
+    exitReported = true;
+    proc.exited = true;
+    options.onExit(code, signal);
+  };
+  child.once("exit", reportExit);
+  child.on("error", (error: Error) => {
+    proc.error = error;
+    process.stderr.write(`pi 子进程错误：${error.message}\n`);
+    void proc.client.close();
+    reportExit(null, null);
+  });
+  child.stdin.on("error", (error: Error) => {
+    proc.error = error;
+    process.stderr.write(`pi 子进程 stdin 错误：${error.message}\n`);
+    void proc.client.close();
+  });
+
   const logStream = createWriteStream(options.logPath, { flags: "a" });
   logStream.on("error", (error: Error) => {
     process.stderr.write(`pi 会话日志写入失败（${options.logPath}）：${error.message}\n`);
@@ -58,16 +86,7 @@ export function spawnPi(options: SpawnPiOptions): PiProcess {
   const onData = (chunk: Buffer | string) => decode(chunk);
   child.stdout.on("data", onData);
 
-  const proc: PiProcess = {
-    child,
-    client: new RpcClient({ stdin: child.stdin, stdout: child.stdout }),
-    exited: false,
-  };
   logs.set(proc, logStream);
-  child.once("exit", (code, signal) => {
-    proc.exited = true;
-    options.onExit(code, signal);
-  });
   return proc;
 }
 
@@ -95,26 +114,53 @@ function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void
   }
 }
 
-export async function closePi(proc: PiProcess, abortCommand?: () => Promise<void>): Promise<void> {
-  if (abortCommand !== undefined) await abortCommand();
-  await proc.client.close();
+async function closeLog(logStream: ReturnType<typeof createWriteStream>): Promise<void> {
+  if (!logStream.destroyed && !logStream.writableEnded) logStream.end();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      finished(logStream).catch(() => {}),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, LOG_FLUSH_TIMEOUT_MS); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (!logStream.closed) logStream.destroy();
+  }
+}
 
-  if (!proc.exited) {
-    if (proc.child.stdin.writable) proc.child.stdin.end();
-    await waitForExit(proc, EXIT_GRACE_MS);
-    if (!proc.exited) {
-      killProcessGroup(proc.child.pid, "SIGTERM");
-      await waitForExit(proc, EXIT_GRACE_MS);
-      if (!proc.exited) {
-        killProcessGroup(proc.child.pid, "SIGKILL");
-        await waitForExit(proc, EXIT_GRACE_MS);
-      }
+export async function closePi(proc: PiProcess, abortCommand?: () => Promise<void>): Promise<void> {
+  let abortError: unknown;
+  if (abortCommand !== undefined) {
+    try {
+      await abortCommand();
+    } catch (error) {
+      abortError = error;
     }
   }
 
-  const logStream = logs.get(proc);
-  if (logStream !== undefined) await finished(logStream);
-  logs.delete(proc);
+  try {
+    await proc.client.close();
+    if (!proc.exited) {
+      if (proc.child.stdin.writable) proc.child.stdin.end();
+      await waitForExit(proc, EXIT_GRACE_MS);
+      if (!proc.exited) {
+        killProcessGroup(proc.child.pid, "SIGTERM");
+        await waitForExit(proc, EXIT_GRACE_MS);
+        if (!proc.exited) {
+          killProcessGroup(proc.child.pid, "SIGKILL");
+          await waitForExit(proc, EXIT_GRACE_MS);
+        }
+      }
+    }
+  } finally {
+    const logStream = logs.get(proc);
+    try {
+      if (logStream !== undefined) await closeLog(logStream);
+    } finally {
+      logs.delete(proc);
+    }
+  }
+  if (abortError !== undefined) throw abortError;
 }
 
 export function helperExtensionPath(): string {
