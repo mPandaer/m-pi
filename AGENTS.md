@@ -10,7 +10,9 @@ m-pi 是一个跑在 Linux 服务器上的**单用户 Web 控制台**：以本�
 
 ## 当前状态
 
-已有完整 V1 前端与对应服务端：登录、项目与会话侧栏、聊天流（Markdown/思考/工具/diff/bash）、输入区与 `/` 命令面板、模型与思考级别、扩展弹窗、未读与系统通知、断线重连与单连接接管、响应式布局；服务端提供配置、认证、SQLite 元数据、项目/会话 HTTP API、目录浏览、pi RPC 会话管理与 WebSocket 会话协议（`/ws`）。`npm run build` 产出 `dist/client` 并由 Fastify 直接托管；`npm run test:e2e` 用假 pi 覆盖主要用户路径。
+**V1 已实现、已部署并在真实服务器上完成验收。** 功能：登录、项目与会话侧栏、聊天流（Markdown/思考/工具/diff/bash）、输入区与 `/` 命令面板、模型与思考级别、扩展弹窗、未读与系统通知、断线重连与单连接接管、响应式布局；服务端提供配置、认证、SQLite 元数据、项目/会话 HTTP API、目录浏览、pi RPC 会话管理与 WebSocket 会话协议（`/ws`）。`npm run build` 产出 `dist/client` 并由 Fastify 直接托管；`npm run test:e2e` 用假 pi 覆盖主要用户路径。
+
+验收结论（详见 [docs/acceptance.md](docs/acceptance.md)）：14 条 V1 验收中 13 条通过；条目 12 的“运行中在浏览器观察 `/reload` 置灰”子项为 PARTIAL——运行态输入框只读、无法在浏览器打开面板，同一禁用条件已在 WS 协议层验证。真实 pi 1.7 的契约探测、隔离冒烟与模型冒烟均通过。验收服务器当前绑定 `127.0.0.1:8787`（经 SSH 隧道访问），生产前需改为 VPN 地址，并轮换/清理验收口令与临时项目。
 
 先读这两份，它们是最新且权威的：
 
@@ -36,14 +38,18 @@ npm run smoke:pi:model # 真实 provider 冒烟：模型调用、bash 工具与 
 
 新增命令时同步更新本节。
 
+部署步骤见 [docs/deploy.md](docs/deploy.md)；V1 验收清单与实测结果见 [docs/acceptance.md](docs/acceptance.md)。
+
 ## 目录
 
 ```
 docs/superpowers/specs/        设计与 spec（权威来源）
 .superpowers/brainstorm/       UI 原型（HTML/CSS/JS），仅作视觉参考
 client/                        前端源码（React + Vite）
+deploy/                        systemd 单元与 logrotate 样例
 e2e/                           Playwright 端到端测试与 e2e 测试服务
 public/                        回退静态页（无 dist/client 时使用）
+scripts/                       真实 pi 契约探测与冒烟脚本
 src/server/                    服务端源码
 src/shared/                    前后端共享类型
 tests/                         单元与集成测试

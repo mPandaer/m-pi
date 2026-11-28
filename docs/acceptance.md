@@ -22,6 +22,8 @@
 
 验收使用一次性的普通口令（由部署者保存在私有记录中，不写入本文）。
 
+**验收残留物与切换前清理**：服务器上仍保留验收项目 `m-pi-accept-alpha`、`m-pi-accept-beta`，其中的验收扩展与模板 fixture、pi 会话文件，以及一次性验收口令。切换 VPN 正式上线前请：删除两个验收项目及其会话元数据、清理 alpha 下的 `.pi` 验收 fixture 与 `~/.pi/agent/sessions` 中的验收会话、重新运行 `npm run set-password` 轮换口令，并把 `host` 从 `127.0.0.1` 改为 VPN 地址。
+
 ## 1. 结果总览
 
 | # | 条目 | 结果 |
