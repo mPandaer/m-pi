@@ -5,6 +5,7 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.js";
 import { ConfigError, defaultConfigPath, loadConfig, type Config } from "./config.js";
 import { openDatabase } from "./db.js";
+import { checkPi, startupWarnings } from "./diagnostics.js";
 import { createSessionManager } from "./sessions/manager.js";
 import { assertNodeVersion } from "./version.js";
 
@@ -18,6 +19,7 @@ export interface StartOptions {
 export interface RunningServer {
   app: FastifyInstance;
   url: string;
+  warnings: string[];
   close(): Promise<void>;
 }
 
@@ -41,6 +43,13 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
   if (!loaded.password) throw new ConfigError("invalid", configPath, "缺少口令，请运行 m-pi set-password");
   const config: Config = { ...loaded, password: loaded.password };
 
+  // 启动诊断只提示，不影响启动流程；pi 缺失或版本过低不阻塞服务。
+  const pi = await checkPi({ path: config.piPath, args: [] });
+  const distClient = fileURLToPath(new URL("../../dist/client", import.meta.url));
+  const staticRoot = resolveStaticRoot(distClient, fileURLToPath(new URL("../../public", import.meta.url)));
+  const warnings = startupWarnings({ host: options.host ?? config.host, staticRoot, distClient, pi });
+  for (const warning of warnings) console.warn(`[m-pi] ${warning}`);
+
   mkdirSync(config.logDir, { recursive: true });
   const db = openDatabase(config.dbPath);
   const manager = createSessionManager({ config, db, now: () => Date.now() });
@@ -52,10 +61,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
       config,
       db,
       now: () => Date.now(),
-      staticRoot: resolveStaticRoot(
-        fileURLToPath(new URL("../../dist/client", import.meta.url)),
-        fileURLToPath(new URL("../../public", import.meta.url)),
-      ),
+      staticRoot,
       manager,
     });
     await app.listen({ host: options.host ?? config.host, port: options.port ?? config.port });
@@ -68,6 +74,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
     return {
       app: startedApp,
       url: displayUrl(address),
+      warnings,
       close(): Promise<void> {
         closing ??= (async () => {
           try {
