@@ -271,6 +271,13 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return session;
   };
 
+  // 项目信任决定 pi 是否加载项目内 .pi 资源；每次启动进程（新建、恢复、改名）
+  // 都必须带上同样的 --approve/--no-approve，否则重开会话后扩展与模板会消失。
+  const trustArgs = (projectPath: string): string[] => {
+    const project = getProject(db, projectPath);
+    return [project?.trustProject === true ? "--approve" : "--no-approve"];
+  };
+
   const requireSession = (id: string): RpcSession => {
     const existing = sessions.get(id);
     if (existing !== undefined) return existing;
@@ -474,6 +481,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         await version();
         proc = startProcess(session, [
           "--mode", "rpc", "--session", sessionFile, "-e", helperExtensionPath(),
+          ...trustArgs(session.projectPath),
         ]);
         const state = await readState(proc.client);
         session.sessionFile = state.sessionFile ?? sessionFile;
@@ -644,7 +652,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         const proc = startProcess(session, [
           "--mode", "rpc", "--session-id", id, "-e", helperExtensionPath(),
           ...(input.title === undefined || input.title === "" ? [] : ["--name", input.title]),
-          project.trustProject ? "--approve" : "--no-approve",
+          ...trustArgs(input.projectPath),
         ]);
         session.sessionFile = (await readState(proc.client)).sessionFile;
         // 新会话立即拿到命令表与 reload helper 能力标记。
@@ -765,6 +773,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           await version();
           proc = startProcess(temporary, [
             "--mode", "rpc", "--session", row.sessionFile, "-e", helperExtensionPath(),
+            ...trustArgs(row.projectPath),
           ]);
           await proc.client.send("set_session_name", { name: title });
           synced = true;
@@ -941,7 +950,20 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     },
 
     async shutdown() {
+      // 优雅退出时 closeProcess 会把 running 落为 false；但 spec 4.8 要求服务重启后
+      // 把当时仍在运行的会话标记「上次运行被中断」。因此先记下运行中的会话，关闭进程
+      // 后再把 running 恢复为 true，交给下次启动的 markInterruptedOnStartup 处理。
+      const interrupted = [...sessions.values()]
+        .filter((session) => {
+          const row = getSession(db, session.id);
+          return row?.running === true
+            || (session.view.sawAgentStart && !session.view.sawAgentSettled);
+        })
+        .map((session) => session.id);
       await Promise.all([...sessions.values()].map((session) => closeProcess(session, false)));
+      for (const id of interrupted) {
+        if (getSession(db, id) !== null) updateSession(db, id, { running: true });
+      }
       sessions.clear();
     },
   };

@@ -31,7 +31,9 @@ function toCommand(value: unknown): CommandInfo | null {
   const source = item.source;
   if (source !== "extension" && source !== "prompt" && source !== "skill") return null;
   const command: CommandInfo = {
-    name: item.name,
+    // 真实 pi 的 get_commands 返回不带斜杠的命令名（如 `deploy`、`accept:confirm`），
+    // 但用户始终以 `/deploy` 调用；统一补上前缀，前端面板与同名判断才一致。
+    name: item.name.startsWith("/") ? item.name : `/${item.name}`,
     source,
   };
   if (typeof item.description === "string") command.description = escapeDescription(item.description);
@@ -107,7 +109,7 @@ export async function fetchCommandTable(client: RpcClient): Promise<CommandTable
     const commands: CommandInfo[] = [];
     for (const item of list) {
       const command = toCommand(item);
-      if (command === null || command.name === "m-pi:reload") continue;
+      if (command === null || command.name === "/m-pi:reload") continue;
       // prompt 模板的参数提示只存在于模板文件的 frontmatter，pi 不通过 RPC 返回。
       if (command.source === "prompt" && command.argumentHint === undefined) {
         const path = promptTemplatePath(item);

@@ -52,9 +52,9 @@ it("去掉 sourceInfo.path 等绝对路径，只保留来源类型", async () =>
     }));
   });
   const commands = await fetchCommands(client);
-  expect(commands[0]).toMatchObject({ name: "deploy", source: "prompt", description: "发布" });
+  expect(commands[0]).toMatchObject({ name: "/deploy", source: "prompt", description: "发布" });
   expect(JSON.stringify(commands)).not.toContain("/home/me");
-  expect(commands.some((c) => c.name === "m-pi:reload")).toBe(false);
+  expect(commands.some((c) => c.name === "/m-pi:reload")).toBe(false);
 });
 
 it("过滤内部命令和非法条目，转义描述中的换行与标记", async () => {
@@ -73,18 +73,33 @@ it("过滤内部命令和非法条目，转义描述中的换行与标记", asyn
         argumentHint: "[环境]",
         disabledReason: "运行中不可用",
       },
+      // 真实 pi 返回裸名；应补上 / 前缀（后续由 TUI 独有命令规则拦截）。
+      { name: "accept:confirm", description: "确认", source: "extension", sourceInfo: {} },
     ],
   }));
   const commands = await fetchCommands(client);
-  expect(commands).toHaveLength(1);
+  expect(commands).toHaveLength(2);
   expect(commands[0]).toEqual({
-    name: "ship",
+    name: "/ship",
     description: "第一行 第二行 &lt;b&gt;危险&lt;/b&gt;",
     source: "skill",
     argumentHint: "[环境]",
     disabledReason: "运行中不可用",
   });
+  expect(commands[1]).toMatchObject({ name: "/accept:confirm", source: "extension" });
   expect(JSON.stringify(commands)).not.toContain("/home/me");
+});
+
+it("裸命令名统一补上斜杠，已带斜杠的保持不变", async () => {
+  const { client } = respondingClient(() => ({
+    commands: [
+      { name: "deploy", source: "prompt" },
+      { name: "/already", source: "prompt" },
+      { name: "settings", source: "extension" },
+    ],
+  }));
+  const commands = await fetchCommands(client);
+  expect(commands.map((command) => command.name)).toEqual(["/deploy", "/already", "/settings"]);
 });
 
 it("get_commands 失败或超时时返回空表且不抛", async () => {
@@ -149,14 +164,14 @@ it("fetchCommandTable 报告 reload helper 是否可用但命令表仍隐藏它"
   }));
   const table = await fetchCommandTable(withHelper.client);
   expect(table.hasReloadHelper).toBe(true);
-  expect(table.commands.map((command) => command.name)).toEqual(["deploy"]);
+  expect(table.commands.map((command) => command.name)).toEqual(["/deploy"]);
 
   const withoutHelper = respondingClient(() => ({
     commands: [{ name: "deploy", source: "prompt" }],
   }));
   const plain = await fetchCommandTable(withoutHelper.client);
   expect(plain.hasReloadHelper).toBe(false);
-  expect(plain.commands.map((command) => command.name)).toEqual(["deploy"]);
+  expect(plain.commands.map((command) => command.name)).toEqual(["/deploy"]);
 });
 
 it("prompt 模板的 argument-hint 从 frontmatter 读取且不泄露路径", async () => {

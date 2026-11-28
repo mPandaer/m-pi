@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { openDatabase } from "../src/server/db.js";
 import { insertProject } from "../src/server/repositories/projects.js";
-import { insertSession } from "../src/server/repositories/sessions.js";
+import { getSession, insertSession } from "../src/server/repositories/sessions.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
 import { helperExtensionPath } from "../src/server/rpc/process.js";
 
@@ -142,8 +142,17 @@ it("create 按 spec 拼装 pi 启动参数，恢复会话使用 --session", asyn
       "--name", "命名会话", "--approve",
     ]);
     const openArgs = calls.find((args) => args.includes("--session"))!.slice(1);
-    expect(openArgs.slice(0, 5)).toEqual(["--mode", "rpc", "--session", join(dir, "s.jsonl"), "-e"]);
-    expect(openArgs[5]).toBe(helperExtensionPath());
+    expect(openArgs.slice(0, 7)).toEqual([
+      "--mode", "rpc", "--session", join(dir, "s.jsonl"), "-e", helperExtensionPath(), "--approve",
+    ]);
+    // 空闲会话改名临时启动的进程同样要带项目信任参数。
+    await manager.closeSession(session.id);
+    await manager.rename(session.id, "改名");
+    const afterRename = readFileSync(logPath, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+    const renameArgs = afterRename.filter((args) => args.includes("--session")).at(-1)!.slice(1);
+    expect(renameArgs.slice(0, 7)).toEqual([
+      "--mode", "rpc", "--session", join(dir, "s.jsonl"), "-e", helperExtensionPath(), "--approve",
+    ]);
   } finally {
     await manager.shutdown();
   }
@@ -195,8 +204,39 @@ it("空闲会话 rename 临时启动 RPC 进程写回 pi，不留下运行进程
   }
 });
 
-it("markInterruptedOnStartup 清 running 并记录中断原因", async () => {
-  const ctx = context();
+it("shutdown 保留运行中标记，供下次启动标记上次运行被中断", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0",
+    state: { sessionFile: join(tmpdir(), "m-pi-shutdown.jsonl"), leafId: null },
+    entries: [],
+    steps: [{
+      match: "prompt",
+      response: { disposition: "started" },
+      events: [{ type: "agent_start" }],
+      delayMs: 5000,
+    }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "长任务");
+    const started = Date.now();
+    while (ctx.manager.getSnapshot(session.id)?.state.status !== "running") {
+      if (Date.now() - started > 5000) throw new Error("会话未进入运行中");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await ctx.manager.shutdown();
+    // 优雅退出不能把运行态抹成已完成，否则下次启动无法标记中断。
+    expect(getSession(ctx.db, session.id)).toMatchObject({ running: true });
+    ctx.manager.markInterruptedOnStartup();
+    expect(getSession(ctx.db, session.id)).toMatchObject({
+      running: false, lastError: "上次运行被中断",
+    });
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("markInterruptedOnStartup 清 running 并记录中断原因", async () => {  const ctx = context();
   try {
     insertSession(ctx.db, {
       id: "interrupted", sessionFile: join(ctx.dir, "s.jsonl"), projectPath: ctx.projectPath,
@@ -900,7 +940,7 @@ it("refreshCommands 复用统一命令清洗：过滤未知来源并转义描述
     const session = await ctx.manager.create({ projectPath: ctx.projectPath });
     const commands = await ctx.manager.refreshCommands(session.id);
     expect(commands).toEqual([{
-      name: "ship", source: "skill", description: "第一行 &lt;b&gt;危险&lt;/b&gt;",
+      name: "/ship", source: "skill", description: "第一行 &lt;b&gt;危险&lt;/b&gt;",
       sourceTag: "skill", argumentHint: "[环境]",
     }]);
     expect(JSON.stringify(ctx.manager.getSnapshot(session.id)!.commands)).not.toContain("/home/me");

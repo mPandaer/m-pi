@@ -14,7 +14,7 @@ Environment=PATH=<NODE_BIN>:/usr/local/bin:/usr/bin:/bin
 Restart=on-failure
 RestartSec=3
 KillMode=control-group
-TimeoutStopSec=10
+TimeoutStopSec=20
 # pi 的绝对路径不写在单元里：请把 config.json 的 piPath 设为 <PI_PATH>。
 # PATH 必须包含 node 所在目录：pi 的 shebang 是 `#!/usr/bin/env node`。
 
