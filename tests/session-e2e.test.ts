@@ -67,3 +67,22 @@ it("进程崩溃后会话变为未读并记录错误，reopen 可恢复", async 
   await expect(ctx.manager.open(session.id)).resolves.toMatchObject({ sessionId: session.id });
   await ctx.close();
 });
+
+it("agent_start 后进程以退出码 0 结束仍标记未读并记录错误", async () => {
+  const ctx = makeTestContext({
+    scenario: {
+      ...runningScenario,
+      exitAfterEvents: true,
+      exitCodeAfterEvents: 0,
+      steps: [{ match: "prompt", response: { disposition: "accepted" }, events: [{ type: "agent_start" }] }],
+    },
+  });
+  seedProjects(ctx);
+  const session = await ctx.manager.create({ projectPath: "/srv/a" });
+  await ctx.manager.prompt(session.id, "提前结束");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const snapshot = ctx.manager.getSnapshot(session.id)!;
+  expect(snapshot.state.status).toBe("completed-unread");
+  expect(snapshot.state.error).not.toBeNull();
+  await ctx.close();
+});

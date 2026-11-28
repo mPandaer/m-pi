@@ -26,6 +26,8 @@ const steps = (Array.isArray(scenario.steps) ? scenario.steps : []).map((step) =
   consumed: false,
 }));
 const exitAfterEvents = scenario.exitAfterEvents === true;
+const exitCodeAfterEvents = typeof scenario.exitCodeAfterEvents === "number"
+  ? scenario.exitCodeAfterEvents : 1;
 
 function writeLine(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -51,7 +53,7 @@ function handleCommand(command) {
   // 只在带事件的步骤（如 prompt 崩溃场景）后退出；普通的 get_state 等仍正常响应。
   const events = step?.events ?? [];
   if (exitAfterEvents && events.length > 0) {
-    process.stdout.write("", () => process.exit(1));
+    process.stdout.write("", () => process.exit(exitCodeAfterEvents));
   }
 }
 
