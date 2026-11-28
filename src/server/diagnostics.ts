@@ -43,6 +43,8 @@ export async function checkPi(launcher: PiLauncher, options: CheckPiOptions = {}
   try {
     ({ stdout } = await execFileAsync(launcher.path, [...launcher.args, "--version"], {
       timeout: options.timeoutMs ?? DEFAULT_PI_CHECK_TIMEOUT_MS,
+      // SIGTERM 可被 piPath 指向的进程忽略，SIGKILL 保证超时后一定能返回。
+      killSignal: "SIGKILL",
     }));
   } catch (error) {
     if ((error as { killed?: boolean }).killed === true) {

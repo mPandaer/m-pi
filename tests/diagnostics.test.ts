@@ -48,3 +48,18 @@ it("checkPi 在超时后返回超时提示，不阻塞启动", async () => {
   expect(status.message).toContain("pi 版本检查超时");
   expect(status.message).toContain("piPath");
 });
+
+it("checkPi 对忽略 SIGTERM 的 pi 仍在超时上限内返回", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-diag-"));
+  const script = join(dir, "sigterm-trapping-pi.mjs");
+  // 忽略 SIGTERM；2 秒后自行退出，避免测试失败时留下孤儿进程。
+  writeFileSync(
+    script,
+    "process.on('SIGTERM', () => {});\nsetTimeout(() => process.exit(0), 2000);\nsetInterval(() => {}, 1000);\n",
+  );
+  const started = Date.now();
+  const status = await checkPi({ path: process.execPath, args: [script] }, { timeoutMs: 100 });
+  expect(Date.now() - started).toBeLessThan(1000);
+  expect(status.ok).toBe(false);
+  expect(status.message).toContain("pi 版本检查超时");
+});
