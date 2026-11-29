@@ -1,3 +1,11 @@
+import type {
+  BackupInfo,
+  ProviderConfig,
+  ProviderSources,
+  ProvidersResponse,
+  SaveResult,
+  TakeoverPreview,
+} from "@shared/providers.js";
 import type { ModelState } from "@shared/session.js";
 
 export class ApiError extends Error {
@@ -63,4 +71,65 @@ export function me(): Promise<{ authenticated: true }> {
 /** 模型/思考级别是会话级状态，只读接口；写操作走 WebSocket。 */
 export function fetchModelState(sessionId: string): Promise<ModelState> {
   return api<ModelState>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/model-state`);
+}
+
+export function fetchProviders(): Promise<ProvidersResponse> {
+  return api<ProvidersResponse>("GET", "/api/providers");
+}
+
+export function fetchProvider(id: string): Promise<ProviderConfig> {
+  return api<ProviderConfig>("GET", `/api/providers/${encodeURIComponent(id)}`);
+}
+
+export interface TakeoverProvidersInput {
+  dryRun?: boolean;
+  revision?: string | null;
+}
+
+/** `dryRun` 时只返回将被丢弃的字段，不写入文件。 */
+export function takeoverProviders(
+  input: TakeoverProvidersInput = {},
+): Promise<TakeoverPreview> {
+  return api<TakeoverPreview>("POST", "/api/providers/takeover", input);
+}
+
+export function createProvider(
+  provider: ProviderConfig,
+  revision: string,
+  sources?: ProviderSources,
+): Promise<SaveResult> {
+  return api<SaveResult>(
+    "POST",
+    "/api/providers",
+    sources === undefined ? { provider, revision } : { provider, revision, sources },
+  );
+}
+
+export function updateProvider(
+  id: string,
+  provider: ProviderConfig,
+  revision: string,
+  sources?: ProviderSources,
+): Promise<SaveResult> {
+  return api<SaveResult>(
+    "PUT",
+    `/api/providers/${encodeURIComponent(id)}`,
+    sources === undefined ? { provider, revision } : { provider, revision, sources },
+  );
+}
+
+export function deleteProvider(id: string, revision: string): Promise<SaveResult> {
+  return api<SaveResult>("DELETE", `/api/providers/${encodeURIComponent(id)}`, { revision });
+}
+
+export function listProviderBackups(): Promise<BackupInfo[]> {
+  return api<BackupInfo[]>("GET", "/api/providers/backups");
+}
+
+export function restoreProviderBackup(name: string): Promise<ProvidersResponse> {
+  return api<ProvidersResponse>(
+    "POST",
+    `/api/providers/backups/${encodeURIComponent(name)}/restore`,
+    { name },
+  );
 }

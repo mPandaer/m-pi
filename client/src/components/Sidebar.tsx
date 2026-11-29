@@ -17,6 +17,7 @@ export interface SidebarProps {
   onRenameSession?(session: SessionSummary): void;
   onCloseSession?(session: SessionSummary): void;
   onRemoveSession?(session: SessionSummary): void;
+  onOpenSettings?(): void;
 }
 
 export function Sidebar({
@@ -34,6 +35,7 @@ export function Sidebar({
   onRenameSession,
   onCloseSession,
   onRemoveSession,
+  onOpenSettings,
 }: SidebarProps) {
   return (
     <nav aria-label="项目与会话" className="flex h-full flex-col">
@@ -67,13 +69,26 @@ export function Sidebar({
       </div>
 
       <div className="border-t border-neutral-800 p-2">
-        <button
-          type="button"
-          onClick={onAddProject}
-          className="w-full rounded-md px-2 py-2 text-left text-sm text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
-        >
-          ＋ 添加项目…
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onAddProject}
+            className="min-w-0 flex-1 rounded-md px-2 py-2 text-left text-sm text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
+          >
+            ＋ 添加项目…
+          </button>
+          {onOpenSettings === undefined ? null : (
+            <button
+              type="button"
+              aria-label="设置"
+              title="设置"
+              onClick={onOpenSettings}
+              className="shrink-0 rounded-md px-2 py-2 text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
+            >
+              ⚙
+            </button>
+          )}
+        </div>
       </div>
     </nav>
   );

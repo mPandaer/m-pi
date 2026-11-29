@@ -18,6 +18,7 @@ import { SessionHeader } from "./SessionHeader.js";
 import { Sidebar } from "./Sidebar.js";
 import { sessionStatus } from "./SessionRow.js";
 import { TakeoverBanner } from "./TakeoverBanner.js";
+import { SettingsShell } from "./settings/SettingsShell.js";
 
 const NARROW_BREAKPOINT = 768;
 
@@ -168,6 +169,7 @@ export function AppShell() {
   const narrow = useNarrowScreen();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [pageView, setPageView] = useState<"sessions" | "settings">("sessions");
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [error, setError] = useState<string | null>(null);
@@ -425,6 +427,10 @@ export function AppShell() {
     narrow && !drawerOpen ? "-translate-x-full pointer-events-none" : "translate-x-0",
   ].join(" ");
 
+  if (pageView === "settings") {
+    return <SettingsShell onBack={() => setPageView("sessions")} />;
+  }
+
   return (
     <div className="flex h-screen overflow-hidden bg-neutral-950 text-neutral-100">
       {narrow && drawerOpen ? (
@@ -471,6 +477,7 @@ export function AppShell() {
             onRenameSession={handleRenameSession}
             onCloseSession={handleCloseSession}
             onRemoveSession={handleRemoveSession}
+            onOpenSettings={() => setPageView("settings")}
           />
         </div>
 
