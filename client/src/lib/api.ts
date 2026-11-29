@@ -9,7 +9,7 @@ import type {
   TakeoverPreview,
   TestModelResponse,
 } from "@shared/providers.js";
-import type { ModelState } from "@shared/session.js";
+import type { ModelState, NewSessionDefaults } from "@shared/session.js";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -74,6 +74,17 @@ export function me(): Promise<{ authenticated: true }> {
 /** 模型/思考级别是会话级状态，只读接口；写操作走 WebSocket。 */
 export function fetchModelState(sessionId: string): Promise<ModelState> {
   return api<ModelState>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/model-state`);
+}
+
+/** 新会话默认模型；null 表示跟随 pi 默认。 */
+export function fetchNewSessionDefault(): Promise<NewSessionDefaults | null> {
+  return api<NewSessionDefaults | null>("GET", "/api/settings/new-session-default");
+}
+
+export function setNewSessionDefault(
+  defaults: NewSessionDefaults | null,
+): Promise<NewSessionDefaults | null> {
+  return api<NewSessionDefaults | null>("PUT", "/api/settings/new-session-default", defaults);
 }
 
 export function fetchProviders(): Promise<ProvidersResponse> {

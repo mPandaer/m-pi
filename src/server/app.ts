@@ -13,6 +13,7 @@ import { registerFsRoutes } from "./routes/fs.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerProviderRoutes } from "./routes/providers.js";
 import { registerSessionRoutes } from "./routes/sessions.js";
+import { registerSettingsRoutes } from "./routes/settings.js";
 import type { SessionManager } from "./sessions/manager.js";
 import { registerWsRoutes } from "./ws/hub.js";
 import type { OutboundOptions } from "./ws/outbound.js";
@@ -27,6 +28,8 @@ export interface AppDeps {
   outboundOptions?: OutboundOptions;
   /** 仅供测试注入替身；缺省时由 `buildApp` 创建真实服务。 */
   providerService?: ProviderService;
+  /** 设置接口写回的文件；默认 `defaultConfigPath()`。 */
+  configPath?: string;
 }
 
 const CONTENT_SECURITY_POLICY = [
@@ -122,6 +125,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   // model-state 接口需要 providerService 补充供应商名称与托管标记。
   registerSessionRoutes(app, { ...deps, providerService });
   registerProviderRoutes(app, { ...deps, providerService });
+  registerSettingsRoutes(app, deps);
   registerWsRoutes(app, deps);
 
   return app;

@@ -1,14 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
+import type { NewSessionDefaults } from "../shared/session.js";
+
+export type { NewSessionDefaults };
 
 export interface PasswordRecord { algo: "scrypt"; salt: string; hash: string }
-
-export interface NewSessionDefaults {
-  provider: string;
-  modelId: string;
-  thinkingLevel?: string;
-}
 
 export interface ConfigFile {
   host: string; port: number; password?: PasswordRecord; cookieSecret: string;
@@ -106,7 +103,7 @@ function validatePassword(raw: Record<string, unknown>, path: string, requirePas
   return { algo: "scrypt", salt: value.salt, hash: value.hash };
 }
 
-function validateNewSessionDefaults(raw: unknown, path: string): NewSessionDefaults | null | undefined {
+export function validateNewSessionDefaults(raw: unknown, path: string): NewSessionDefaults | null | undefined {
   if (raw === undefined) return undefined;
   if (raw === null) return null;
   if (!isRecord(raw)) throw invalid(path, "newSessionDefaults 必须是对象或 null");

@@ -12,6 +12,8 @@ export interface ModelListProps {
   /** 当前模型不可用时的提示行；null 表示当前模型可用或没有当前模型。 */
   unavailableLabel: string | null;
   currentKey: string | null;
+  /** 新会话默认模型的 key；null 表示跟随 pi 默认。 */
+  defaultKey?: string | null;
   highlightedKey: string | null;
   searchRef: RefObject<HTMLInputElement | null>;
   active: boolean;
@@ -35,6 +37,7 @@ export function ModelList({
   query,
   unavailableLabel,
   currentKey,
+  defaultKey = null,
   highlightedKey,
   searchRef,
   active,
@@ -83,6 +86,7 @@ export function ModelList({
               {group.models.map((model) => {
                 const key = modelKey(model);
                 const current = key === currentKey;
+                const isDefault = key === defaultKey;
                 const highlighted = key === highlightedKey;
                 return (
                   <button
@@ -102,6 +106,11 @@ export function ModelList({
                     <span aria-hidden="true" className="w-3 shrink-0 text-xs text-emerald-400">
                       {current ? "✓" : ""}
                     </span>
+                    {isDefault ? (
+                      <span role="img" aria-label="新会话默认" title="新会话默认" className="shrink-0 text-xs text-amber-400">
+                        ★
+                      </span>
+                    ) : null}
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm text-neutral-100">{key}</span>
                       {model.label === undefined ? null : (

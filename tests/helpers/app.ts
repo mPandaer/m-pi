@@ -63,7 +63,7 @@ export function makeTestContext(options: {
     launcher: { path: process.execPath, args: [fakePiScript, scenarioPath], cwd: launcherCwd },
   });
   const app = buildApp({
-    config, db, now: () => nowMs, staticRoot, manager,
+    config, configPath, db, now: () => nowMs, staticRoot, manager,
     ...(options.outboundOptions === undefined ? {} : { outboundOptions: options.outboundOptions }),
     ...(options.providerService === undefined ? {} : { providerService: options.providerService }),
   });

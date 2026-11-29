@@ -3,8 +3,12 @@ import type {
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import type { ModelOption, ModelProviderInfo, ModelState } from "@shared/session.js";
-import { ApiError } from "../lib/api.js";
+import type { ModelOption, ModelProviderInfo, ModelState, NewSessionDefaults } from "@shared/session.js";
+import {
+  ApiError,
+  fetchNewSessionDefault,
+  setNewSessionDefault,
+} from "../lib/api.js";
 import { useSessionStore } from "../store/session.js";
 import { ModelList, modelKey, type ModelGroup } from "./model-picker/ModelList.js";
 import { ThinkingLevelList } from "./model-picker/ThinkingLevelList.js";
@@ -141,6 +145,8 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
 
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [newDefault, setNewDefault] = useState<NewSessionDefaults | null>(null);
+  const [defaultPending, setDefaultPending] = useState(false);
   const [query, setQuery] = useState("");
   const [activeColumn, setActiveColumn] = useState<"models" | "levels">("models");
   const [narrowView, setNarrowView] = useState<"models" | "levels">("models");
@@ -172,6 +178,22 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     switchChain.current = run.then(() => undefined, () => undefined);
     return run;
   }
+
+  // 首次挂载时读取新会话默认模型；读取失败按「跟随 pi 默认」展示。
+  useEffect(() => {
+    let cancelled = false;
+    fetchNewSessionDefault().then(
+      (value) => {
+        if (!cancelled) setNewDefault(value);
+      },
+      () => {
+        if (!cancelled) setNewDefault(null);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 首次挂载时若共享 store 里还没有该会话的状态，拉取一次。
   useEffect(() => {
@@ -310,6 +332,45 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     );
   }
 
+  function saveAsNewDefault(): void {
+    const current = currentState();
+    const model = current?.current ?? null;
+    if (model === null) return;
+    const level = current?.currentThinkingLevel ?? null;
+    const payload: NewSessionDefaults = {
+      provider: model.provider,
+      modelId: model.modelId,
+      ...(level === null ? {} : { thinkingLevel: level }),
+    };
+    setError(null);
+    setDefaultPending(true);
+    setNewSessionDefault(payload).then(
+      (value) => {
+        setNewDefault(value);
+        setDefaultPending(false);
+      },
+      (err: unknown) => {
+        setError(errorMessage(err));
+        setDefaultPending(false);
+      },
+    );
+  }
+
+  function followPiDefault(): void {
+    setError(null);
+    setDefaultPending(true);
+    setNewSessionDefault(null).then(
+      (value) => {
+        setNewDefault(value);
+        setDefaultPending(false);
+      },
+      (err: unknown) => {
+        setError(errorMessage(err));
+        setDefaultPending(false);
+      },
+    );
+  }
+
   function moveModel(delta: number): void {
     if (state === null) return;
     const keys = visibleModels(state, query).map((model) => modelKey(model));
@@ -396,6 +457,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
       query={query}
       unavailableLabel={unavailableLabel}
       currentKey={currentModel === null ? null : modelKey(currentModel)}
+      defaultKey={newDefault === null ? null : modelKey(newDefault)}
       highlightedKey={highlightedKey}
       searchRef={searchRef}
       active={narrow ? narrowView === "models" : activeColumn === "models"}
@@ -478,6 +540,30 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
           <div className="flex w-48 shrink-0 flex-col">{levelList}</div>
         </div>
       )}
+
+      <div className="flex items-center gap-2 border-t border-neutral-800 px-3 py-2">
+        <button
+          type="button"
+          onClick={saveAsNewDefault}
+          disabled={defaultPending || currentModel === null}
+          className="rounded border border-neutral-700 px-2 py-1 text-xs text-neutral-200 transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          设为新会话默认
+        </button>
+        <button
+          type="button"
+          onClick={followPiDefault}
+          disabled={defaultPending}
+          className="rounded px-2 py-1 text-xs text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          跟随 pi 默认
+        </button>
+        <span className="ml-auto truncate text-[11px] text-neutral-500">
+          {newDefault === null
+            ? "新会话：跟随 pi 默认"
+            : `新会话：${modelKey(newDefault)}${newDefault.thinkingLevel === undefined ? "" : ` · ${newDefault.thinkingLevel}`}`}
+        </span>
+      </div>
     </div>
   );
 }

@@ -1,5 +1,12 @@
 export type SessionStatus = "running" | "completed-unread" | "completed-read";
 
+/** 新会话默认模型；`null` 表示跟随 pi 默认。 */
+export interface NewSessionDefaults {
+  provider: string;
+  modelId: string;
+  thinkingLevel?: string;
+}
+
 export type ChatEntryType = "user" | "assistant" | "tool" | "system" | "compaction";
 
 export interface ChatEntry {

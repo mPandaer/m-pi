@@ -59,6 +59,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
     manager.markInterruptedOnStartup();
     app = buildApp({
       config,
+      configPath,
       db,
       now: () => Date.now(),
       staticRoot,
