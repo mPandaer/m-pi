@@ -3,7 +3,7 @@ import type { SessionSnapshot } from "@shared/session.js";
 import type { SessionSummary } from "@shared/types.js";
 import type { ClientMessage } from "@shared/ws.js";
 import { useAppStore } from "../../client/src/store/app.js";
-import { createSessionStore, useSessionStore, viewFromSnapshot } from "../../client/src/store/session.js";
+import { createSessionStore, useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
 import type { SessionSocket } from "../../client/src/lib/socket.js";
 
 function setStoreView(
@@ -198,6 +198,72 @@ it("session.invalidate 标记 stale，可见会话立即 resync", () => {
 
   expect(store.getState().views.get("s1")?.status).toBe("stale");
   expect(sent).toContainEqual({ type: "resync", sessionId: "s1" });
+});
+
+it("热会话最多 5 个，优先淘汰非 running 的最久未用", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  store.setState({ connection: "open" });
+  const views = new Map<string, SessionView>();
+  for (const id of ["a", "b", "c", "d", "e"]) {
+    const base = makeSnapshot(1);
+    views.set(id, viewFromSnapshot({
+      ...base,
+      sessionId: id,
+      state: { ...base.state, status: id === "a" ? "running" : "completed-read" },
+    }));
+  }
+  store.setState({ views });
+  for (const id of ["a", "b", "c", "d", "e"]) store.getState().touchHot(id);
+  store.getState().touchHot("f");
+
+  expect(store.getState().hot).toEqual(["a", "c", "d", "e", "f"]);
+  expect(store.getState().views.has("b")).toBe(false);
+  const watch = sent.filter((message) => message.type === "watch").at(-1);
+  expect(watch?.type).toBe("watch");
+  if (watch?.type === "watch") {
+    expect(watch.sessions.some((item) => item.sessionId === "f")).toBe(true);
+  }
+});
+
+it("非可见热会话的 patch 更新其视图，不改变 visibleId", () => {
+  const store = createStore();
+  const first = makeSnapshot(1);
+  const second = makeSnapshot(1);
+  store.setState({
+    views: new Map([
+      ["s1", viewFromSnapshot(first)],
+      ["s2", viewFromSnapshot({ ...second, sessionId: "s2" })],
+    ]),
+    visibleId: "s1",
+    hot: ["s2", "s1"],
+  });
+
+  store.getState().handleMessage({
+    type: "patch", protocolVersion: 2, sessionId: "s2", baseRevision: 1, revision: 2,
+    ops: [{ op: "state.patch", state: { title: "s2 新标题" } }],
+  });
+
+  expect(store.getState().visibleId).toBe("s1");
+  expect(store.getState().views.get("s2")?.state.title).toBe("s2 新标题");
+});
+
+it("热会话失效只标记 stale，不立即 resync", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  store.setState({
+    connection: "open",
+    views: new Map([["s1", viewFromSnapshot(makeSnapshot(1))]]),
+    visibleId: "s2",
+    hot: ["s1", "s2"],
+  });
+
+  store.getState().handleMessage({
+    type: "session.invalidate", sessionId: "s1", reason: "queue-overflow",
+  });
+
+  expect(store.getState().views.get("s1")?.status).toBe("stale");
+  expect(sent.some((message) => message.type === "resync" && message.sessionId === "s1")).toBe(false);
 });
 
 it("subscribe 保留已有视图，并带上 knownRevision", () => {

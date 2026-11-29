@@ -39,6 +39,8 @@ export interface SessionStore {
   connect(): void;
   handleMessage(msg: ServerMessage): void;
   subscribe(sessionId: string): void;
+  /** 把一个会话加入热集合（LRU，最多 5 个），并向服务端同步 watch。 */
+  touchHot(sessionId: string): void;
   /** 返回 false 表示连接未打开或会话运行中，消息没有发出。 */
   sendMessage(text: string): boolean;
   abort(): void;
@@ -217,6 +219,18 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       getSocket().send({ type: "resync", sessionId });
     }
 
+    function sendWatch(): void {
+      if (get().connection !== "open") return;
+      const { hot, visibleId, views } = get();
+      const sessions = hot
+        .filter((id) => id !== visibleId)
+        .map((id) => {
+          const revision = views.get(id)?.revision;
+          return revision === undefined ? { sessionId: id } : { sessionId: id, revision };
+        });
+      getSocket().send({ type: "watch", sessions });
+    }
+
     return {
       views: new Map(),
       visibleId: null,
@@ -236,6 +250,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         switch (message.type) {
           case "hello": {
             set({ protocol: "ready" });
+            if (get().hot.length > 0) sendWatch();
             return;
           }
 
@@ -340,12 +355,29 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
       subscribe(sessionId) {
         const view = get().views.get(sessionId);
-        set({
-          visibleId: sessionId,
-          hot: [sessionId],
-        });
+        set({ visibleId: sessionId });
+        get().touchHot(sessionId);
         if (get().connection !== "taken-over") getSocket().connect();
         getSocket().subscribe(sessionId, view?.revision);
+      },
+
+      touchHot(sessionId) {
+        const hot = [...get().hot];
+        const existing = hot.indexOf(sessionId);
+        if (existing >= 0) hot.splice(existing, 1);
+        hot.push(sessionId);
+        const views = new Map(get().views);
+        const visibleId = get().visibleId;
+        while (hot.length > 5) {
+          const candidates = hot.filter((id) => id !== visibleId);
+          const pool = candidates.length > 0 ? candidates : hot;
+          const idle = pool.filter((id) => views.get(id)?.state.status !== "running");
+          const victim = (idle.length > 0 ? idle : pool)[0]!;
+          hot.splice(hot.indexOf(victim), 1);
+          views.delete(victim);
+        }
+        set({ hot, views });
+        sendWatch();
       },
 
       sendMessage(text) {
