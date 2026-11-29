@@ -12,12 +12,15 @@ m-pi 是一个跑在 Linux 服务器上的**单用户 Web 控制台**：以本�
 
 **V1 已实现、已部署并在真实服务器上完成验收。** 功能：登录、项目与会话侧栏、聊天流（Markdown/思考/工具/diff/bash）、输入区与 `/` 命令面板、模型与思考级别、扩展弹窗、未读与系统通知、断线重连与单连接接管、响应式布局；服务端提供配置、认证、SQLite 元数据、项目/会话 HTTP API、目录浏览、pi RPC 会话管理与 WebSocket 会话协议（`/ws`）。`npm run build` 产出 `dist/client` 并由 Fastify 直接托管；`npm run test:e2e` 用假 pi 覆盖主要用户路径。
 
+**V2 会话协议已实现（2026-11-29）。** WebSocket 改为 Snapshot + Patch 流：订阅时发一次完整快照，之后只发带 revision 的增量 op（entry.begin/append/finalize/upsert、state.patch、commands.replace、extensions.replace）；出站队列有高低水位与合并，客户端保留最多 5 个热会话的缓存视图，空闲 pi 进程按 LRU 回收。设计与实测见 [docs/superpowers/specs/2026-11-29-m-pi-session-protocol-design.md](docs/superpowers/specs/2026-11-29-m-pi-session-protocol-design.md)。V1 验收结论不变。
+
 验收结论（详见 [docs/acceptance.md](docs/acceptance.md)）：14 条 V1 验收中 13 条通过；条目 12 的“运行中在浏览器观察 `/reload` 置灰”子项为 PARTIAL——运行态输入框只读、无法在浏览器打开面板，同一禁用条件已在 WS 协议层验证。真实 pi 1.7 的契约探测、隔离冒烟与模型冒烟均通过。验收服务器当前绑定 `0.0.0.0:8787`（口令是唯一防线，未启用 TLS）；验收残留项目、临时会话与探针会话已清理，验收口令按部署者决定保留。
 
 先读这两份，它们是最新且权威的：
 
 - [docs/superpowers/specs/2026-11-22-m-pi-goals.md](docs/superpowers/specs/2026-11-22-m-pi-goals.md) —— 长期目标、设计原则、RPC/扩展/SDK 边界、能力版图（V1 / V2 / 不做 / 待定）。
 - [docs/superpowers/specs/2026-11-22-m-pi-v1-spec.md](docs/superpowers/specs/2026-11-22-m-pi-v1-spec.md) —— V1 范围、产品设计、技术设计（含 SQLite schema、HTTP/WS 协议）、测试与验收。
+- [docs/superpowers/specs/2026-11-29-m-pi-session-protocol-design.md](docs/superpowers/specs/2026-11-29-m-pi-session-protocol-design.md) —— V2 会话协议（已实现）：Snapshot + Patch 流、出站背压、热会话缓存、进程 LRU。
 
 参考、不再维护：[docs/superpowers/specs/2026-11-22-m-pi-web-console-design.md](docs/superpowers/specs/2026-11-22-m-pi-web-console-design.md)。
 
@@ -30,7 +33,7 @@ npm run dev            # 同时启动服务端与 Vite 开发服务器
 npm run build          # 编译服务端到 dist/ 并构建前端到 dist/client
 npm run build:client   # 只构建前端
 npm start              # 运行编译产物
-npm test               # Vitest 全量测试
+npm test               # Vitest 全量测试（含 tests/performance 归约基准）
 npm run test:e2e       # Playwright 端到端测试（自动构建前端并启动假 pi 服务）
 npm run smoke:pi       # 隔离真实 pi 冒烟：扩展 confirm、/reload、export_html、abort（<1.6 自动 SKIP）
 npm run smoke:pi:model # 真实 provider 冒烟：模型调用、bash 工具与 abort 后 settled
