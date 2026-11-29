@@ -29,4 +29,6 @@ export function isUnread(session: SessionSummary): boolean {
 export type ApiErrorCode =
   | "unauthorized" | "invalid-credentials" | "rate-limited"
   | "origin-required" | "forbidden-origin" | "invalid-body"
-  | "invalid-path" | "project-exists" | "not-found" | "internal";
+  | "invalid-path" | "project-exists" | "not-found" | "internal"
+  | "validation-failed" | "drift" | "readback-failed" | "upstream-error"
+  | "file-invalid" | "not-managed" | "conflict";
