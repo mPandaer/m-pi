@@ -1,0 +1,139 @@
+import { expect, it } from "vitest";
+import {
+  CORE_PROVIDER_IDS,
+  ModelsFileError,
+  normalizeModelsFile,
+  serializeModelsFile,
+  slugifyProviderName,
+  validateProviderConfig,
+} from "../src/server/providers/schema.js";
+
+it("未接管文件：只保留建模字段，未知键和内置覆盖进 dropped", () => {
+  const parsed = {
+    providers: {
+      relay: {
+        name: "Relay", baseUrl: "http://127.0.0.1:8317/v1", api: "openai-completions",
+        compat: { thinkingFormat: "deepseek" },
+        models: [{ id: "m1", contextWindow: 1000, inputLimits: { maxRequestBytes: 10 } }],
+      },
+      anthropic: { baseUrl: "https://proxy.example.com" },
+    },
+  };
+  const result = normalizeModelsFile(parsed, {
+    managed: false, reservedIds: new Set(["anthropic"]),
+  });
+  expect(result.providers).toEqual([{
+    id: "relay", name: "Relay", baseUrl: "http://127.0.0.1:8317/v1",
+    api: "openai-completions",
+    models: [{ id: "m1", contextWindow: 1000 }],
+  }]);
+  expect(result.dropped).toEqual(expect.arrayContaining([
+    "providers.relay.compat",
+    "providers.relay.models[0].inputLimits",
+  ]));
+  expect(result.overrides).toEqual(["anthropic"]);
+});
+
+it("已接管文件：未知键进 advanced，序列化时合并回去", () => {
+  const parsed = {
+    "$m-pi": { managed: true, version: 1 },
+    providers: {
+      relay: {
+        baseUrl: "http://x/v1", api: "openai-completions",
+        compat: { thinkingFormat: "deepseek" },
+        models: [{ id: "m1", headers: { "X-A": "1" } }],
+      },
+    },
+  };
+  const result = normalizeModelsFile(parsed, { managed: true, reservedIds: new Set() });
+  expect(result.providers[0]?.advanced).toEqual({ compat: { thinkingFormat: "deepseek" } });
+  expect(result.providers[0]?.models[0]?.advanced).toEqual({ headers: { "X-A": "1" } });
+  expect(JSON.parse(serializeModelsFile(result.providers))).toMatchObject({
+    "$m-pi": { managed: true, version: 1 },
+    providers: { relay: { compat: { thinkingFormat: "deepseek" },
+      models: [{ id: "m1", headers: { "X-A": "1" } }] } },
+  });
+});
+
+it("顶层或 providers 不是对象时抛 ModelsFileError", () => {
+  expect(() => normalizeModelsFile(null, { managed: false, reservedIds: new Set() }))
+    .toThrow(ModelsFileError);
+  expect(() => normalizeModelsFile({ providers: [] }, { managed: false, reservedIds: new Set() }))
+    .toThrow(ModelsFileError);
+});
+
+it("保留原 $schema；没有时不返回 schema", () => {
+  const withSchema = normalizeModelsFile({
+    "$schema": "https://example.com/custom.json",
+    providers: {},
+  }, { managed: false, reservedIds: new Set() });
+  expect(withSchema.schema).toBe("https://example.com/custom.json");
+  const without = normalizeModelsFile({ providers: {} }, {
+    managed: false, reservedIds: new Set(),
+  });
+  expect(without.schema).toBeUndefined();
+});
+
+it("标识、URL、价格、思考映射的校验", () => {
+  const issues = validateProviderConfig({
+    id: "Anthropic", api: "openai-completions", baseUrl: "ftp://x",
+    models: [{ id: "m", input: ["audio" as "text"] }],
+  }, { reservedIds: new Set(["anthropic"]), existingIds: new Set() });
+  expect(issues.map((i) => i.path)).toEqual(expect.arrayContaining([
+    "id", "baseUrl", "models[0].input",
+  ]));
+});
+
+it("校验：cost 必须四项齐全，advanced 不能覆盖表单键，maxTokens 超限只警告", () => {
+  const issues = validateProviderConfig({
+    id: "relay",
+    api: "openai-completions",
+    baseUrl: "https://relay.example.com/v1",
+    advanced: { baseUrl: "http://other", compat: {} },
+    models: [{
+      id: "m1",
+      contextWindow: 1000,
+      maxTokens: 2000,
+      cost: { input: 1, output: 2, cacheRead: 0 } as never,
+      thinkingLevelMap: { turbo: "high" },
+      advanced: { input: "text", headers: {} },
+    }],
+  }, { reservedIds: new Set(), existingIds: new Set() });
+
+  expect(issues.map((i) => i.path)).toEqual(expect.arrayContaining([
+    "models[0].cost.cacheWrite",
+    "models[0].thinkingLevelMap.turbo",
+    "advanced.baseUrl",
+    "models[0].advanced.input",
+  ]));
+  expect(issues.find((i) => i.path === "models[0].maxTokens")?.level).toBe("warning");
+});
+
+it("校验：保留/占用标识与自身 currentId 的规则", () => {
+  const options = {
+    reservedIds: new Set(["anthropic"]),
+    existingIds: new Set(["relay"]),
+  };
+  expect(validateProviderConfig({
+    id: "anthropic", api: "openai-completions", baseUrl: "http://x/v1", models: [],
+  }, options).map((i) => i.path)).toContain("id");
+  expect(validateProviderConfig({
+    id: "relay", api: "openai-completions", baseUrl: "http://x/v1", models: [],
+  }, { ...options, currentId: "relay" }).map((i) => i.path)).not.toContain("id");
+  expect(validateProviderConfig({
+    id: "relay", api: "openai-completions", baseUrl: "http://x/v1", models: [],
+  }, options).map((i) => i.path)).toContain("id");
+});
+
+it("slugify 生成小写标识，纯中文为空，最长 64", () => {
+  expect(slugifyProviderName("My Relay")).toBe("my-relay");
+  expect(slugifyProviderName("我的中转")).toBe("");
+  expect(slugifyProviderName("a".repeat(80))).toHaveLength(64);
+});
+
+it("核心内置供应商清单包含保守集合", () => {
+  expect(CORE_PROVIDER_IDS.has("openai")).toBe(true);
+  expect(CORE_PROVIDER_IDS.has("anthropic")).toBe(true);
+  expect(CORE_PROVIDER_IDS.has("cerebras")).toBe(true);
+  expect(CORE_PROVIDER_IDS.has("relay")).toBe(false);
+});
