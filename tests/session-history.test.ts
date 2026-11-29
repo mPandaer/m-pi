@@ -2,7 +2,17 @@ import { PassThrough } from "node:stream";
 import { expect, it } from "vitest";
 import { RpcClient } from "../src/server/rpc/client.js";
 import { encodeJsonl } from "../src/server/rpc/jsonl.js";
+import { createViewState, reducePiLine } from "../src/server/sessions/events.js";
 import { entriesToChat, readHistory, readState } from "../src/server/sessions/history.js";
+import {
+  BASH_CALL_ID,
+  CHAT_PROCESS,
+  CHAT_PROCESS_EXPECTED,
+  chatProcessEntries,
+  chatProcessEvents,
+  legacyAssistantEntries,
+  READ_CALL_ID,
+} from "./fixtures/chat-process.js";
 
 function clientResponding(handler: (method: string, params: any) => unknown) {
   const stdin = new PassThrough();
@@ -19,6 +29,10 @@ function clientResponding(handler: (method: string, params: any) => unknown) {
     }));
   });
   return client;
+}
+
+function detailsArguments(entry: { details?: unknown }): unknown {
+  return (entry.details as { arguments?: unknown } | undefined)?.arguments;
 }
 
 it("沿 leafId 只重建当前分支，记录游标", async () => {
@@ -124,6 +138,47 @@ it("get_entries 返回平面当前分支时按 id 顺序使用", async () => {
   const result = await readHistory(client);
   expect(result.entries.map((e) => e.id)).toEqual(["a", "b"]);
   expect(result.cursor).toBe("b");
+});
+
+it("同源夹具：历史重建的正文、思考与终止原因与实时一致", async () => {
+  const client = clientResponding(() => ({ entries: chatProcessEntries(), leafId: "assistant-2" }));
+  const history = await readHistory(client);
+  const chat = entriesToChat(history.entries);
+
+  expect(chat.map((entry) => entry.type)).toEqual(["user", "assistant", "tool", "tool", "assistant"]);
+  expect(chat[1]).toMatchObject({
+    text: CHAT_PROCESS_EXPECTED.text,
+    thinking: CHAT_PROCESS_EXPECTED.thinking,
+    assistantEnd: "tool",
+  });
+  expect(chat[4]).toMatchObject({ text: CHAT_PROCESS.finalText, assistantEnd: "final" });
+});
+
+it("历史工具按 toolCallId 关联参数与结果，无结果为 unknown", async () => {
+  const client = clientResponding(() => ({ entries: chatProcessEntries(), leafId: "assistant-2" }));
+  const history = await readHistory(client);
+  const chat = entriesToChat(history.entries);
+
+  const live = createViewState();
+  for (const line of chatProcessEvents()) reducePiLine(live, line);
+  const liveBash = live.entries.find((entry) => entry.toolCallId === BASH_CALL_ID)!;
+  const liveRead = live.entries.find((entry) => entry.toolCallId === READ_CALL_ID)!;
+
+  const bash = chat.find((entry) => entry.toolCallId === BASH_CALL_ID)!;
+  const read = chat.find((entry) => entry.toolCallId === READ_CALL_ID)!;
+  expect(bash).toMatchObject({ type: "tool", toolName: "bash", toolPhase: "finished", id: liveBash.id });
+  expect(bash.details).toMatchObject({ arguments: CHAT_PROCESS_EXPECTED.bashArguments, isError: true });
+  expect(read).toMatchObject({ type: "tool", toolName: "read", toolPhase: "unknown", id: liveRead.id });
+  expect(read.details).toMatchObject({ arguments: CHAT_PROCESS_EXPECTED.readArguments });
+  expect(detailsArguments(bash)).toEqual(detailsArguments(liveBash));
+  expect(detailsArguments(read)).toEqual(detailsArguments(liveRead));
+});
+
+it("没有工具关联的旧正文保持可见且不标记 assistantEnd", () => {
+  const chat = entriesToChat(legacyAssistantEntries());
+  expect(chat).toHaveLength(1);
+  expect(chat[0]).toMatchObject({ type: "assistant", text: "旧正文。" });
+  expect(chat[0]!.assistantEnd).toBeUndefined();
 });
 
 it("assistant content 块中的 thinking 在 reopen 后保留", () => {

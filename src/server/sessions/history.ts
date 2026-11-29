@@ -1,6 +1,7 @@
 import type { RpcClient } from "../rpc/client.js";
 import type { ChatEntry, ChatEntryType, PiEntry } from "../../shared/session.js";
 import { selectBranch } from "../../shared/session.js";
+import { type AssistantToolCall, readAssistantContent, readAssistantEnd } from "./content.js";
 
 /** pi `get_state` 中的当前模型（完整 Model 的子集）。 */
 export interface SessionModel {
@@ -29,6 +30,11 @@ export interface HistoryResult {
 
 type UnknownRecord = Record<string, unknown>;
 
+/** 已持久化的工具结果，按 toolCallId 关联到助手消息的调用块。 */
+interface ToolResultRecord {
+  message: UnknownRecord;
+}
+
 function record(value: unknown): UnknownRecord | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   return value as UnknownRecord;
@@ -40,6 +46,11 @@ function stringOrNull(value: unknown): string | null {
 
 function messageOf(entry: PiEntry): UnknownRecord | null {
   return record(entry.message);
+}
+
+/** pi 把 role 放在 message 上；旧记录可能只写在条目上。 */
+function roleOf(entry: PiEntry): string | null {
+  return stringOrNull(messageOf(entry)?.role) ?? stringOrNull(entry.role);
 }
 
 function entryRecord(entry: PiEntry): UnknownRecord {
@@ -90,9 +101,74 @@ function chatEntry(id: string, type: ChatEntryType, text: string, message: Unkno
   return chat;
 }
 
+/** 助手消息的工具调用块；结果在后续 toolResult 条目里，需要按 toolCallId 关联。 */
+function indexAssistantToolCalls(entries: PiEntry[]): Map<string, AssistantToolCall> {
+  const calls = new Map<string, AssistantToolCall>();
+  for (const entry of entries) {
+    const message = messageOf(entry);
+    if (message === null || roleOf(entry) !== "assistant") continue;
+    for (const call of readAssistantContent(message.content).tools) calls.set(call.id, call);
+  }
+  return calls;
+}
+
+function indexToolResults(entries: PiEntry[]): Map<string, ToolResultRecord> {
+  const results = new Map<string, ToolResultRecord>();
+  for (const entry of entries) {
+    const message = messageOf(entry);
+    if (message === null || roleOf(entry) !== "toolResult") continue;
+    const toolCallId = stringOrNull(message.toolCallId);
+    if (toolCallId !== null) results.set(toolCallId, { message });
+  }
+  return results;
+}
+
+/**
+ * 工具卡片：参数来自助手消息的调用块，结果与失败标志来自对应 toolResult。
+ * 没有结果的调用只能标记 `unknown`。
+ */
+function toolToChat(call: AssistantToolCall, result: ToolResultRecord | undefined): ChatEntry {
+  const tool: ChatEntry = {
+    id: `tool-${call.id}`,
+    type: "tool",
+    text: call.name,
+    toolCallId: call.id,
+    toolName: call.name,
+    toolPhase: result === undefined ? "unknown" : "finished",
+  };
+  const details: UnknownRecord = { arguments: call.arguments };
+  if (result !== undefined) {
+    details.result = { content: result.message.content, details: result.message.details };
+    if (typeof result.message.isError === "boolean") details.isError = result.message.isError;
+  }
+  tool.details = details;
+  return tool;
+}
+
+function assistantToChat(
+  entry: PiEntry,
+  message: UnknownRecord,
+  results: Map<string, ToolResultRecord>,
+): ChatEntry[] {
+  const content = readAssistantContent(message.content);
+  const chat: ChatEntry = { id: entry.id, type: "assistant", text: content.text };
+  if (content.thinking !== "") chat.thinking = content.thinking;
+  if (message.details !== undefined) chat.details = message.details;
+  const assistantEnd = readAssistantEnd(message.stopReason, message.content);
+  if (assistantEnd !== undefined) chat.assistantEnd = assistantEnd;
+  return [chat, ...content.tools.map((call) => toolToChat(call, results.get(call.id)))];
+}
+
+/** 未关联到调用块的 toolResult 仍按原条目展示。 */
+function toolResultToChat(entry: PiEntry, message: UnknownRecord): ChatEntry {
+  const chat = chatEntry(entry.id, "tool", entryText(entry, message), message);
+  chat.toolPhase = "finished";
+  return chat;
+}
+
 function messageToChat(entry: PiEntry): ChatEntry | null {
   const message = messageOf(entry);
-  const role = stringOrNull(message?.role) ?? stringOrNull(entry.role);
+  const role = roleOf(entry);
   if (role === "system") return null;
   if (role === "compactionSummary") {
     return chatEntry(entry.id, "compaction", "上下文已压缩", null);
@@ -177,8 +253,23 @@ export async function readHistory(
 }
 
 export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
+  const calls = indexAssistantToolCalls(entries);
+  const results = indexToolResults(entries);
   const chat: ChatEntry[] = [];
   for (const entry of entries) {
+    const message = messageOf(entry);
+    const role = message === null ? null : roleOf(entry);
+    if (message !== null && role === "assistant") {
+      chat.push(...assistantToChat(entry, message, results));
+      continue;
+    }
+    if (message !== null && role === "toolResult") {
+      // 已关联到助手调用块的结果随调用块一起输出，同一工具只留一张卡片。
+      const toolCallId = stringOrNull(message.toolCallId);
+      if (toolCallId !== null && calls.has(toolCallId)) continue;
+      chat.push(toolResultToChat(entry, message));
+      continue;
+    }
     const converted = entryToChat(entry);
     if (converted !== null) chat.push(converted);
   }

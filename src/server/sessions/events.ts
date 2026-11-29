@@ -5,8 +5,16 @@ import {
   type CommandInfo,
   type ExtensionRequest,
   type PatchOp,
+  type ToolPhase,
 } from "../../shared/session.js";
 import type { PiLine } from "../rpc/client.js";
+import { readAssistantContent, readAssistantEnd } from "./content.js";
+
+/** 活动 assistant 消息里的一个内容块，按 pi 的 contentIndex 存放。 */
+interface ActiveBlock {
+  kind: "text" | "thinking";
+  value: string;
+}
 
 export interface SessionViewState {
   entries: ChatEntry[];
@@ -20,6 +28,8 @@ export interface SessionViewState {
   currentAssistantId: string | null;
   // 本轮是否收到过嵌套的 assistant 文本/思考增量（用于真实流式探测）。
   sawAssistantDelta: boolean;
+  // 当前 assistant 消息已收到的内容块；块结束用权威内容覆盖，正文按 contentIndex 拼接。
+  activeBlocks: Map<number, ActiveBlock>;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -30,6 +40,7 @@ export function createViewState(): SessionViewState {
     sawAgentStart: false, sawAgentSettled: false, error: null, cursor: null,
     currentAssistantId: null,
     sawAssistantDelta: false,
+    activeBlocks: new Map(),
   };
 }
 
@@ -55,33 +66,80 @@ function text(value: unknown): string {
   return "";
 }
 
-function contentBlocks(value: unknown): UnknownRecord[] {
-  return Array.isArray(value)
-    ? value.map(record).filter((item): item is UnknownRecord => item !== null)
-    : [];
-}
-
-/** 从完整消息的 content 块中取文本（忽略 thinking/toolCall 块）。 */
-function messageText(message: UnknownRecord): string {
-  const content = message.content;
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    let out = "";
-    for (const block of contentBlocks(content)) {
-      if (typeof block.text === "string") out += block.text;
-    }
-    return out;
-  }
-  return typeof message.text === "string" ? message.text : "";
-}
-
-/** 从完整消息的 content 块中取思考内容。 */
-function messageThinking(message: UnknownRecord): string {
+/** 按 contentIndex 顺序拼接同类块：pi 的 contentIndex 就是完整消息里的块顺序。 */
+function assembleBlocks(state: SessionViewState, kind: "text" | "thinking"): string {
+  const indexes = [...state.activeBlocks.keys()].sort((a, b) => a - b);
   let out = "";
-  for (const block of contentBlocks(message.content)) {
-    if (typeof block.thinking === "string") out += block.thinking;
+  for (const index of indexes) {
+    const block = state.activeBlocks.get(index);
+    if (block !== undefined && block.kind === kind) out += block.value;
   }
   return out;
+}
+
+/** 之后是否还有同类块；有则本次增量不能直接追加到已展示正文末尾。 */
+function hasLaterBlock(state: SessionViewState, kind: "text" | "thinking", contentIndex: number): boolean {
+  for (const [index, block] of state.activeBlocks) {
+    if (index > contentIndex && block.kind === kind) return true;
+  }
+  return false;
+}
+
+/** 把拼接结果写回条目；空思考不加字段。 */
+function writeBlocks(state: SessionViewState, entry: ChatEntry, kind: "text" | "thinking"): void {
+  const assembled = assembleBlocks(state, kind);
+  if (kind === "text") {
+    entry.text = assembled;
+    return;
+  }
+  if (assembled === "") delete entry.thinking;
+  else entry.thinking = assembled;
+}
+
+/** 增量只写入对应 contentIndex；能直接在末尾追加时才发 `entry.append`。 */
+function pushDelta(
+  state: SessionViewState,
+  entry: ChatEntry,
+  kind: "text" | "thinking",
+  contentIndex: number,
+  delta: string,
+): PatchOp[] {
+  const prior = kind === "text" ? entry.text : entry.thinking ?? "";
+  const block = state.activeBlocks.get(contentIndex);
+  state.activeBlocks.set(contentIndex, { kind, value: (block?.value ?? "") + delta });
+  const appendable = !hasLaterBlock(state, kind, contentIndex);
+  writeBlocks(state, entry, kind);
+  if (appendable) {
+    return [{ op: "entry.append", id: entry.id, field: kind, offset: prior.length, text: delta }];
+  }
+  return [{ op: "entry.replace", entry: { ...entry } }];
+}
+
+/** 块结束用权威内容覆盖该块；拼接结果可能改动较早的正文，一律整条替换。 */
+function endBlock(
+  state: SessionViewState,
+  entry: ChatEntry,
+  kind: "text" | "thinking",
+  contentIndex: number,
+  content: unknown,
+): PatchOp[] {
+  const previous = state.activeBlocks.get(contentIndex);
+  state.activeBlocks.set(contentIndex, {
+    kind,
+    value: typeof content === "string" ? content : previous?.value ?? "",
+  });
+  writeBlocks(state, entry, kind);
+  return [{ op: "entry.replace", entry: { ...entry } }];
+}
+
+const TOOL_PHASE_RANK: Record<ToolPhase, number> = {
+  declared: 0, running: 1, finished: 2, unknown: 2,
+};
+
+/** 工具阶段只向前推进：结果已知后不再回到声明或执行中。 */
+function mergeToolPhase(current: ToolPhase | undefined, next: ToolPhase): ToolPhase {
+  if (current === undefined || current === "finished") return current ?? next;
+  return TOOL_PHASE_RANK[next] >= TOOL_PHASE_RANK[current] ? next : current;
 }
 
 /** 按 id 替换/追加，保持已有条目的位置。 */
@@ -95,7 +153,7 @@ function findEntry(state: SessionViewState, id: string): ChatEntry | undefined {
   return state.entries.find((entry) => entry.id === id);
 }
 
-function addToolCall(state: SessionViewState, value: unknown): ChatEntry | null {
+function addToolCall(state: SessionViewState, value: unknown, phase: ToolPhase): ChatEntry | null {
   const call = record(value);
   if (call === null || typeof call.id !== "string") return null;
   const existing = state.entries.find((entry) => entry.toolCallId === call.id);
@@ -104,6 +162,7 @@ function addToolCall(state: SessionViewState, value: unknown): ChatEntry | null 
     type: "tool",
     text: existing?.text ?? (typeof call.name === "string" ? call.name : ""),
     toolCallId: call.id,
+    toolPhase: mergeToolPhase(existing?.toolPhase, phase),
   };
   if (typeof call.name === "string") tool.toolName = call.name;
   else if (existing?.toolName !== undefined) tool.toolName = existing.toolName;
@@ -118,12 +177,26 @@ function addToolCall(state: SessionViewState, value: unknown): ChatEntry | null 
   return tool;
 }
 
+/** 运行结束时仍未收到结果的工具，只能确认结果未知。 */
+function settleUnknownTools(state: SessionViewState): PatchOp[] {
+  const ops: PatchOp[] = [];
+  for (const entry of state.entries) {
+    if (entry.type !== "tool") continue;
+    if (entry.toolPhase !== "declared" && entry.toolPhase !== "running") continue;
+    entry.toolPhase = "unknown";
+    ops.push({ op: "entry.upsert", entry: { ...entry } });
+  }
+  return ops;
+}
+
 /** 取得当前 assistant 的 pending 条目；没有就新建一条。 */
 function ensurePending(state: SessionViewState): { entry: ChatEntry; begin: PatchOp | null } {
   if (state.currentAssistantId !== null) {
     const existing = findEntry(state, state.currentAssistantId);
     if (existing !== undefined) return { entry: existing, begin: null };
   }
+  // 新消息从头累积内容块，不复用上一条消息的拼接结果。
+  state.activeBlocks.clear();
   const id = `assistant-${randomUUID()}`;
   const entry: ChatEntry = { id, type: "assistant", text: "", pending: true };
   state.entries.push(entry);
@@ -136,6 +209,7 @@ function settlePending(state: SessionViewState): PatchOp[] {
   const id = state.currentAssistantId;
   if (id === null) return [];
   state.currentAssistantId = null;
+  state.activeBlocks.clear();
   const entry = findEntry(state, id);
   if (entry === undefined) return [];
   if (entry.text === "" && (entry.thinking ?? "") === "") {
@@ -153,6 +227,7 @@ export function settlePendingEntry(state: SessionViewState): void {
   const id = state.currentAssistantId;
   if (id === null) return;
   state.currentAssistantId = null;
+  state.activeBlocks.clear();
   const entry = findEntry(state, id);
   if (entry !== undefined) delete entry.pending;
 }
@@ -162,6 +237,7 @@ export function finalizePending(state: SessionViewState, interrupted: boolean): 
   const id = state.currentAssistantId;
   if (id === null) return [];
   state.currentAssistantId = null;
+  state.activeBlocks.clear();
   const entry = findEntry(state, id);
   if (entry === undefined) return [];
   if (entry.text === "" && (entry.thinking ?? "") === "") {
@@ -181,7 +257,7 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
       return [];
     case "agent_settled":
       state.sawAgentSettled = true;
-      return [];
+      return settleUnknownTools(state);
     case "message_start": {
       const message = record(data.message);
       if (message === null || message.role !== "assistant") return [];
@@ -195,39 +271,21 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
       if (update === null) return [];
       const kind = typeof update.type === "string" ? update.type : "";
       if (kind === "toolcall_end") {
-        const tool = addToolCall(state, update.toolCall);
+        const tool = addToolCall(state, update.toolCall, "declared");
         return tool === null ? [] : [{ op: "entry.upsert", entry: { ...tool } }];
       }
-      if (kind !== "text_delta" && kind !== "thinking_delta" && kind !== "text_end" && kind !== "thinking_end") {
-        return [];
-      }
+      const field = kind === "text_delta" || kind === "text_end" ? "text"
+        : kind === "thinking_delta" || kind === "thinking_end" ? "thinking"
+        : null;
+      if (field === null) return [];
+      const contentIndex = typeof update.contentIndex === "number" ? update.contentIndex : 0;
       const { entry, begin } = ensurePending(state);
       const ops: PatchOp[] = begin === null ? [] : [begin];
-      const id = entry.id;
-      if (kind === "text_delta") {
+      if (kind === "text_delta" || kind === "thinking_delta") {
         state.sawAssistantDelta = true;
-        const offset = entry.text.length;
-        const delta = text(update.delta);
-        entry.text += delta;
-        ops.push({ op: "entry.append", id, field: "text", offset, text: delta });
-        return ops;
+        return [...ops, ...pushDelta(state, entry, field, contentIndex, text(update.delta))];
       }
-      if (kind === "thinking_delta") {
-        state.sawAssistantDelta = true;
-        const offset = (entry.thinking ?? "").length;
-        const delta = text(update.delta);
-        entry.thinking = (entry.thinking ?? "") + delta;
-        ops.push({ op: "entry.append", id, field: "thinking", offset, text: delta });
-        return ops;
-      }
-      const content = text(update.content);
-      if (kind === "text_end") {
-        if (content !== "") entry.text = content;
-      } else if (content !== "") {
-        entry.thinking = content;
-      }
-      ops.push({ op: "entry.replace", entry: { ...entry } });
-      return ops;
+      return [...ops, ...endBlock(state, entry, field, contentIndex, update.content)];
     }
     case "message_end": {
       const message = record(data.message) ?? record(data.entry);
@@ -248,20 +306,22 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
         upsertEntry(state, system);
         ops.push({ op: "entry.upsert", entry: { ...system } });
       }
-      // 完整消息是权威来源：用各内容块重建文本/思考，并补上工具卡片。
-      for (const block of contentBlocks(message.content)) {
-        if (block.type === "toolCall") {
-          const tool = addToolCall(state, block);
-          if (tool !== null) ops.push({ op: "entry.upsert", entry: { ...tool } });
-        }
+      // 完整消息是权威来源：用同一份解析重建正文、思考，并补上工具卡片。
+      const content = message.content === undefined ? message.text : message.content;
+      const parsed = readAssistantContent(content);
+      for (const call of parsed.tools) {
+        const tool = addToolCall(state, call, "declared");
+        if (tool !== null) ops.push({ op: "entry.upsert", entry: { ...tool } });
       }
       const id = state.currentAssistantId ?? `assistant-${randomUUID()}`;
       const existing = findEntry(state, id);
       state.currentAssistantId = null;
-      const entry: ChatEntry = { id, type: "assistant", text: messageText(message) };
-      const thinking = messageThinking(message);
-      if (thinking !== "") entry.thinking = thinking;
+      state.activeBlocks.clear();
+      const entry: ChatEntry = { id, type: "assistant", text: parsed.text };
+      if (parsed.thinking !== "") entry.thinking = parsed.thinking;
       if (message.details !== undefined) entry.details = message.details;
+      const assistantEnd = readAssistantEnd(message.stopReason, content);
+      if (assistantEnd !== undefined) entry.assistantEnd = assistantEnd;
       // 只有工具调用、没有文本/思考的消息不生成空 assistant 行。
       if (entry.text !== "" || entry.thinking !== undefined) {
         if (existing !== undefined) {
@@ -283,11 +343,13 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
       const toolCallId = text(data.toolCallId ?? data.id);
       if (toolCallId === "") return [];
       const existing = state.entries.find((entry) => entry.toolCallId === toolCallId);
+      const phase: ToolPhase = name === "tool_execution_end" ? "finished" : "running";
       const tool: ChatEntry = {
         id: existing?.id ?? `tool-${toolCallId}`,
         type: "tool",
         text: existing?.text ?? "",
         toolCallId,
+        toolPhase: mergeToolPhase(existing?.toolPhase, phase),
       };
       if (typeof data.toolName === "string") tool.toolName = data.toolName;
       else if (existing?.toolName !== undefined) tool.toolName = existing.toolName;

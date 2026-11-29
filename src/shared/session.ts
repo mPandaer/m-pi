@@ -9,6 +9,12 @@ export interface NewSessionDefaults {
 
 export type ChatEntryType = "user" | "assistant" | "tool" | "system" | "compaction";
 
+/** 助手消息如何结束：进入工具调用、最终答复、中止或提供方错误。 */
+export type AssistantEnd = "tool" | "final" | "aborted" | "error";
+
+/** 工具调用生命周期；`unknown` 表示无法确认结果。 */
+export type ToolPhase = "declared" | "running" | "finished" | "unknown";
+
 export interface ChatEntry {
   id: string;
   type: ChatEntryType;
@@ -25,6 +31,10 @@ export interface ChatEntry {
   interrupted?: boolean;
   /** 展示文本被截断（完整内容仍在服务端/pi 会话文件）。 */
   truncated?: boolean;
+  /** 助手消息的终止方式；旧记录无法确认时省略。 */
+  assistantEnd?: AssistantEnd;
+  /** 工具调用当前所处阶段。 */
+  toolPhase?: ToolPhase;
 }
 
 export interface ExtensionRequest {
