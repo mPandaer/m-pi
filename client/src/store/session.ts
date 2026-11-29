@@ -4,10 +4,12 @@ import type {
   ChatEntry,
   CommandInfo,
   ExtensionRequest,
+  ModelState,
   SessionSnapshot,
   SessionState,
 } from "@shared/session.js";
 import type { PatchFrame, ServerMessage } from "@shared/ws.js";
+import { fetchModelState } from "../lib/api.js";
 import {
   createSessionSocket,
   type ConnectionStatus,
@@ -37,6 +39,8 @@ export interface SessionStore {
   error: string | null;
   pendingPromptUnknown: boolean;
   commandResult: CommandResultState | null;
+  /** 会话级模型状态；切换模型/思考级别后由服务端回执刷新。 */
+  modelStates: Map<string, ModelState>;
   connect(): void;
   handleMessage(msg: ServerMessage): void;
   subscribe(sessionId: string): void;
@@ -47,8 +51,12 @@ export interface SessionStore {
   abort(): void;
   /** 返回 false 表示连接未打开，回答没有发出。 */
   sendExtensionResponse(requestId: string, response: unknown): boolean;
-  setModel(sessionId: string, provider: string, modelId: string): void;
-  setThinkingLevel(sessionId: string, level: string): void;
+  /** 拉取并共享模型状态；失败时 reject。 */
+  loadModelState(sessionId: string): Promise<ModelState>;
+  /** 切换模型；收到同一 requestId 的 modelState 回执后 resolve。 */
+  setModel(sessionId: string, provider: string, modelId: string): Promise<ModelState>;
+  /** 切换思考级别；收到同一 requestId 的 modelState 回执后 resolve。 */
+  setThinkingLevel(sessionId: string, level: string): Promise<ModelState>;
   runCommand(name: string, args: string): void;
   reconnectSession(sessionId: string): void;
   closeSession(sessionId: string): void;
@@ -159,6 +167,22 @@ function nextCommandRequestId(): string {
   return `cmd-${Date.now()}-${commandRequestCounter}`;
 }
 
+let modelRequestCounter = 0;
+
+function nextModelRequestId(): string {
+  modelRequestCounter += 1;
+  return `model-${Date.now()}-${modelRequestCounter}`;
+}
+
+/** 模型/思考级别切换的服务端回执超时。 */
+export const MODEL_REQUEST_TIMEOUT_MS = 15_000;
+
+interface PendingModelRequest {
+  resolve(state: ModelState): void;
+  reject(error: Error): void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 function newClientMessageId(): string {
   try {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -178,6 +202,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
   let socket: SessionSocket | null = null;
   let pendingPromptAt: number | null = null;
   const pendingCommands = new Map<string, string>();
+  const pendingModelRequests = new Map<string, PendingModelRequest>();
 
   return create<SessionStore>()((set, get) => {
     function applyConnectionStatus(status: ConnectionStatus): void {
@@ -201,6 +226,57 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
     function clearPendingPrompt(): void {
       pendingPromptAt = null;
       if (get().pendingPromptUnknown) set({ pendingPromptUnknown: false });
+    }
+
+    function requestModel(send: (requestId: string) => void): Promise<ModelState> {
+      if (get().connection !== "open") {
+        return Promise.reject(new Error("模型设置失败：连接未打开"));
+      }
+      const requestId = nextModelRequestId();
+      return new Promise<ModelState>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingModelRequests.delete(requestId);
+          reject(new Error("切换模型超时"));
+        }, MODEL_REQUEST_TIMEOUT_MS) as ReturnType<typeof setTimeout> & { unref?: () => void };
+        timer.unref?.();
+        pendingModelRequests.set(requestId, { resolve, reject, timer });
+        try {
+          send(requestId);
+        } catch (error) {
+          pendingModelRequests.delete(requestId);
+          clearTimeout(timer);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+    }
+
+    function resolveModelRequest(requestId: string, state: ModelState): void {
+      const pending = pendingModelRequests.get(requestId);
+      if (pending === undefined) return;
+      pendingModelRequests.delete(requestId);
+      clearTimeout(pending.timer);
+      pending.resolve(state);
+    }
+
+    /** 返回 true 表示确有同 requestId 的待处理项被拒绝。 */
+    function rejectModelRequest(requestId: string, error: Error): boolean {
+      const pending = pendingModelRequests.get(requestId);
+      if (pending === undefined) return false;
+      pendingModelRequests.delete(requestId);
+      clearTimeout(pending.timer);
+      pending.reject(error);
+      return true;
+    }
+
+    /** 写入回执状态；回执省略 providers 时保留上一次的分组信息。 */
+    function applyModelState(sessionId: string, state: ModelState): ModelState {
+      const previous = get().modelStates.get(sessionId);
+      const providers = state.providers ?? previous?.providers;
+      const next = providers === undefined ? state : { ...state, providers };
+      const modelStates = new Map(get().modelStates);
+      modelStates.set(sessionId, next);
+      set({ modelStates });
+      return next;
     }
 
     function updateViews(view: SessionView): void {
@@ -242,6 +318,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       error: null,
       pendingPromptUnknown: false,
       commandResult: null,
+      modelStates: new Map(),
 
       connect() {
         if (get().connection === "taken-over") return;
@@ -325,6 +402,10 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
               set({ protocol: "mismatch", error: message.message });
               return;
             }
+            if (message.requestId !== undefined
+              && rejectModelRequest(message.requestId, new Error(message.message))) {
+              return;
+            }
             set({ error: message.message });
             return;
           }
@@ -350,6 +431,14 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
                 error: message.error ?? null,
               },
             });
+            return;
+          }
+
+          case "modelState": {
+            const next = applyModelState(message.sessionId, message.state);
+            if (message.requestId !== undefined) {
+              resolveModelRequest(message.requestId, next);
+            }
             return;
           }
         }
@@ -418,12 +507,22 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         return true;
       },
 
+      async loadModelState(sessionId) {
+        const state = await fetchModelState(sessionId);
+        applyModelState(sessionId, state);
+        return state;
+      },
+
       setModel(sessionId, provider, modelId) {
-        getSocket().send({ type: "setModel", sessionId, provider, modelId });
+        return requestModel((requestId) => {
+          getSocket().send({ type: "setModel", sessionId, provider, modelId, requestId });
+        });
       },
 
       setThinkingLevel(sessionId, level) {
-        getSocket().send({ type: "setThinkingLevel", sessionId, level });
+        return requestModel((requestId) => {
+          getSocket().send({ type: "setThinkingLevel", sessionId, level, requestId });
+        });
       },
 
       runCommand(name, args) {
@@ -459,6 +558,11 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       disconnect() {
         pendingPromptAt = null;
         pendingCommands.clear();
+        for (const pending of pendingModelRequests.values()) {
+          clearTimeout(pending.timer);
+          pending.reject(new Error("连接已断开"));
+        }
+        pendingModelRequests.clear();
         const client = socket;
         socket = null;
         if (client !== null) {
@@ -474,6 +578,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           error: null,
           pendingPromptUnknown: false,
           commandResult: null,
+          modelStates: new Map(),
         });
       },
 

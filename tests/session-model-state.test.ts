@@ -152,7 +152,13 @@ it("GET /api/sessions/:id/model-state 对尚未落库的新会话也返回模型
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual(EXPECTED_WITH_SELECTION);
+    expect(res.json()).toEqual({
+      ...EXPECTED_WITH_SELECTION,
+      providers: [
+        { id: "openai", managed: false },
+        { id: "anthropic", managed: false },
+      ],
+    });
   } finally {
     await ctx.close();
   }
@@ -183,7 +189,13 @@ it("GET /api/sessions/:id/model-state 返回当前模型状态", async () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual(EXPECTED_WITH_SELECTION);
+    expect(res.json()).toEqual({
+      ...EXPECTED_WITH_SELECTION,
+      providers: [
+        { id: "openai", managed: false },
+        { id: "anthropic", managed: false },
+      ],
+    });
 
     const missing = await ctx.app.inject({
       method: "GET",

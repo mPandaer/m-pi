@@ -1,6 +1,7 @@
 import type {
   CommandInfo,
   ExtensionRequest,
+  ModelState,
   PatchOp,
   SessionSnapshot,
   SessionStatus,
@@ -28,8 +29,8 @@ export type ClientMessage =
   | { type: "runCommand"; sessionId: string; requestId: string; name: string; args?: string }
   | { type: "refreshCommands"; sessionId: string }
   | { type: "closeSession"; sessionId: string }
-  | { type: "setModel"; sessionId: string; provider: string; modelId: string }
-  | { type: "setThinkingLevel"; sessionId: string; level: string }
+  | { type: "setModel"; sessionId: string; provider: string; modelId: string; requestId?: string }
+  | { type: "setThinkingLevel"; sessionId: string; level: string; requestId?: string }
   | { type: "extensionResponse"; sessionId: string; requestId: string; response: unknown }
   | { type: "reconnectSession"; sessionId: string };
 
@@ -55,5 +56,6 @@ export type ServerMessage =
   | { type: "session.invalidate"; sessionId: string; reason: InvalidateReason }
   | { type: "sessionUpdate"; sessionId: string; status: SessionStatus; needsAction: boolean; title: string; lastActivityAt: string; lastCompletedAt: string | null; lastReadAt: string | null; error: string | null }
   | { type: "commandResult"; sessionId: string; requestId: string; ok: boolean; data?: unknown; error?: string }
-  | { type: "error"; sessionId?: string; code: WsErrorCode; message: string }
+  | { type: "modelState"; sessionId: string; requestId?: string; state: ModelState }
+  | { type: "error"; sessionId?: string; requestId?: string; code: WsErrorCode; message: string }
   | { type: "sessionsChanged" };

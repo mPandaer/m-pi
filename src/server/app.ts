@@ -114,12 +114,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerAuthRoutes(app, deps);
   registerFsRoutes(app, deps);
   registerProjectRoutes(app, deps);
-  registerSessionRoutes(app, deps);
   const providerService = deps.providerService ?? createProviderService({
     config: deps.config,
     manager: deps.manager,
     probe: createModelProbe(deps.config),
   });
+  // model-state 接口需要 providerService 补充供应商名称与托管标记。
+  registerSessionRoutes(app, { ...deps, providerService });
   registerProviderRoutes(app, { ...deps, providerService });
   registerWsRoutes(app, deps);
 

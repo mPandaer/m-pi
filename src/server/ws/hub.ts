@@ -276,12 +276,23 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     sessionId: string,
     provider: string,
     modelId: string,
+    requestId?: string,
   ): Promise<void> {
     try {
       await manager.setModel(sessionId, provider, modelId);
+      if (active !== state || requestId === undefined) return;
+      const modelState = await manager.getModelState(sessionId);
+      if (active !== state) return;
+      send(state, { type: "modelState", sessionId, requestId, state: modelState });
     } catch (error) {
       if (active !== state) return;
-      send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
+      send(state, {
+        type: "error",
+        sessionId,
+        ...(requestId === undefined ? {} : { requestId }),
+        code: "internal",
+        message: errorMessage(error),
+      });
     }
   }
 
@@ -289,12 +300,23 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state: ConnectionState,
     sessionId: string,
     level: string,
+    requestId?: string,
   ): Promise<void> {
     try {
       await manager.setThinkingLevel(sessionId, level);
+      if (active !== state || requestId === undefined) return;
+      const modelState = await manager.getModelState(sessionId);
+      if (active !== state) return;
+      send(state, { type: "modelState", sessionId, requestId, state: modelState });
     } catch (error) {
       if (active !== state) return;
-      send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
+      send(state, {
+        type: "error",
+        sessionId,
+        ...(requestId === undefined ? {} : { requestId }),
+        code: "internal",
+        message: errorMessage(error),
+      });
     }
   }
 
@@ -625,7 +647,13 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
             sendInvalid(state);
             return;
           }
-          void handleSetModel(state, message.sessionId, message.provider, message.modelId);
+          void handleSetModel(
+            state,
+            message.sessionId,
+            message.provider,
+            message.modelId,
+            typeof message.requestId === "string" ? message.requestId : undefined,
+          );
           return;
         }
         case "setThinkingLevel": {
@@ -633,7 +661,12 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
             sendInvalid(state);
             return;
           }
-          void handleSetThinkingLevel(state, message.sessionId, message.level);
+          void handleSetThinkingLevel(
+            state,
+            message.sessionId,
+            message.level,
+            typeof message.requestId === "string" ? message.requestId : undefined,
+          );
           return;
         }
         case "extensionResponse": {

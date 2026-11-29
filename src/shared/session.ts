@@ -59,11 +59,20 @@ export interface ModelOption {
   thinkingLevelMap?: Record<string, string | null>;
 }
 
+/** 模型所属供应商的展示信息；`managed` 表示该供应商由 m-pi 接管管理。 */
+export interface ModelProviderInfo {
+  id: string;
+  name?: string;
+  managed: boolean;
+}
+
 export interface ModelState {
   models: ModelOption[];
   current: ModelOption | null;
   thinkingLevels: string[];
   currentThinkingLevel: string | null;
+  /** 仅 model-state 接口补充；WebSocket 回执可能省略，客户端需保留旧值。 */
+  providers?: ModelProviderInfo[];
 }
 
 export interface SessionState {
