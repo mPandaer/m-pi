@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,10 +8,14 @@ import { buildApp } from "../src/server/app.js";
 import type { Config } from "../src/server/config.js";
 import { openDatabase } from "../src/server/db.js";
 import { hashPassword } from "../src/server/password.js";
+import { modelsJsonPath } from "../src/server/providers/paths.js";
+import { createProviderService } from "../src/server/providers/service.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
 
 const HOST = "127.0.0.1";
 const PORT = 4173;
+// 假的供应商上游；与 m-pi 的 4173 分开，避免 auth 与 Origin 校验。
+const UPSTREAM_PORT = 4174;
 const PASSWORD = "correct horse battery";
 // 控制器裁决：固定项目路径，specs 直接填入该路径。
 const PROJECT_PATH = "/tmp/m-pi-e2e-project";
@@ -63,6 +68,8 @@ const scenario = {
         models: [
           { provider: "anthropic", id: "claude-sonnet-4", name: "Claude Sonnet 4" },
           { provider: "openai", id: "gpt-5", name: "GPT-5" },
+          // 设置页保存后的供应商也应出现在模型选择器里。
+          { provider: "e2e-relay", id: "e2e-model", name: "E2E Model" },
         ],
       },
     },
@@ -178,7 +185,15 @@ mkdirSync(dbDir, { recursive: true });
 mkdirSync(logDir, { recursive: true });
 const dbPath = join(dbDir, "m-pi.db");
 const scenarioPath = join(tempDir, "scenario.json");
+const agentDir = join(tempDir, "agent");
+mkdirSync(agentDir, { recursive: true });
 writeFileSync(scenarioPath, `${JSON.stringify(scenario, null, 2)}\n`);
+// 预置空的 models.dev 目录缓存，让拉取模型不依赖外网（缺失字段按 pi 默认补齐）。
+mkdirSync(join(dbDir, "cache"), { recursive: true });
+writeFileSync(
+  join(dbDir, "cache", "models-dev.json"),
+  `${JSON.stringify({ fetchedAt: new Date().toISOString(), data: {} })}\n`,
+);
 
 const config: Config = {
   host: HOST,
@@ -189,8 +204,28 @@ const config: Config = {
   dbPath,
   logDir,
   secureCookie: false,
-  piAgentDir: join(tempDir, "agent"),
+  piAgentDir: agentDir,
 };
+
+/** e2e 的 pi 可用模型：内置模型 + 测试临时 models.json 里声明的供应商。 */
+function availableModels(): Set<string> {
+  const available = new Set(["anthropic/claude-sonnet-4", "openai/gpt-5"]);
+  try {
+    const parsed = JSON.parse(readFileSync(modelsJsonPath(config), "utf8")) as {
+      providers?: Record<string, { models?: Array<{ id?: unknown }> }>;
+    };
+    for (const [id, provider] of Object.entries(parsed.providers ?? {})) {
+      for (const model of provider?.models ?? []) {
+        if (typeof model.id === "string" && model.id !== "") {
+          available.add(`${id}/${model.id}`);
+        }
+      }
+    }
+  } catch {
+    // models.json 不存在或不可解析：只返回内置模型，与 pi 的降级行为一致。
+  }
+  return available;
+}
 
 const db = openDatabase(dbPath);
 const manager = createSessionManager({
@@ -200,18 +235,53 @@ const manager = createSessionManager({
   launcher: { path: process.execPath, args: [FAKE_PI, scenarioPath] },
 });
 manager.markInterruptedOnStartup();
+// 探针伪造为「读临时 models.json」：保存回读能看见刚写入的供应商，
+// 同时 e2e 不依赖真实 pi 二进制（真实 pi 的集成由手工冒烟覆盖）。
+const providerService = createProviderService({
+  config,
+  manager,
+  probe: { probeAvailableModels: async () => availableModels() },
+});
 const app = buildApp({
   config,
   db,
   now: () => Date.now(),
   staticRoot: STATIC_ROOT,
   manager,
+  providerService,
+});
+
+const upstream = createServer((request, response) => {
+  const url = new URL(request.url ?? "/", `http://${HOST}:${UPSTREAM_PORT}`);
+  if (request.method === "GET" && url.pathname === "/v1/models") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ data: [{ id: "e2e-model" }] }));
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/v1/chat/completions") {
+    request.resume();
+    request.on("end", () => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        choices: [{ message: { role: "assistant", content: "你好！" } }],
+      }));
+    });
+    return;
+  }
+  response.writeHead(404, { "content-type": "application/json" });
+  response.end(JSON.stringify({ error: { message: "not found" } }));
+});
+await new Promise<void>((resolve, reject) => {
+  upstream.once("error", reject);
+  upstream.listen(UPSTREAM_PORT, HOST, resolve);
 });
 
 await app.listen({ host: HOST, port: PORT });
 // 供外部工具读取；specs 直接使用固定路径。
 writeFileSync(join(tempDir, "project-path.txt"), `${PROJECT_PATH}\n`);
-process.stdout.write(`m-pi e2e server: http://${HOST}:${PORT} (project ${PROJECT_NAME})\n`);
+process.stdout.write(
+  `m-pi e2e server: http://${HOST}:${PORT} (project ${PROJECT_NAME}; upstream http://${HOST}:${UPSTREAM_PORT})\n`,
+);
 
 let closing: Promise<void> | undefined;
 function shutdown(): Promise<void> {
@@ -222,6 +292,7 @@ function shutdown(): Promise<void> {
       try {
         await app.close();
       } finally {
+        await new Promise<void>((resolve) => upstream.close(() => resolve()));
         db.close();
         rmSync(tempDir, { recursive: true, force: true });
         rmSync(PROJECT_PATH, { recursive: true, force: true });
