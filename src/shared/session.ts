@@ -51,6 +51,12 @@ export interface ModelOption {
   provider: string;
   modelId: string;
   label?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: Array<"text" | "image">;
+  reasoning?: boolean;
+  cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  thinkingLevelMap?: Record<string, string | null>;
 }
 
 export interface ModelState {

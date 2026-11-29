@@ -139,6 +139,25 @@ it("查询模型与思考级别时映射 pi 的结果", async () => {
   expect(requests.map((request) => request.type)).toEqual(["get_available_models", "get_available_thinking_levels"]);
 });
 
+it("fetchModels 保留完整 Model 字段", async () => {
+  const { client } = respondingClient(() => ({
+    models: [{
+      provider: "relay", id: "m1", name: "M1",
+      contextWindow: 500000, maxTokens: 16384, reasoning: true,
+      input: ["text", "image"],
+      cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+      thinkingLevelMap: { off: null, low: "low", high: "high" },
+    }],
+  }));
+  await expect(fetchModels(client)).resolves.toEqual([{
+    provider: "relay", modelId: "m1", label: "M1",
+    contextWindow: 500000, maxTokens: 16384, reasoning: true,
+    input: ["text", "image"],
+    cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+    thinkingLevelMap: { off: null, low: "low", high: "high" },
+  }]);
+});
+
 it("设置模型、思考级别、压缩与统计只传递参数和映射结果", async () => {
   const { client, requests } = respondingClient((request) =>
     request.type === "get_session_stats" ? { tokens: { total: 42 }, sessionId: "s1" } : {},

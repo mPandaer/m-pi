@@ -1,4 +1,5 @@
 import { closeSync, openSync, readSync } from "node:fs";
+import { normalizeModelFields } from "../../shared/model.js";
 import type { CommandInfo, ModelOption } from "../../shared/session.js";
 import type { RpcClient } from "../rpc/client.js";
 
@@ -144,7 +145,11 @@ export async function fetchModels(client: RpcClient): Promise<ModelOption[]> {
         ? model.id
         : typeof model.modelId === "string" && model.modelId !== "" ? model.modelId : null;
       if (modelId === null) continue;
-      const option: ModelOption = { provider: model.provider, modelId };
+      const option: ModelOption = {
+        provider: model.provider,
+        modelId,
+        ...normalizeModelFields(model),
+      };
       if (typeof model.name === "string" && model.name !== "") option.label = model.name;
       else if (typeof model.label === "string" && model.label !== "") option.label = model.label;
       models.push(option);

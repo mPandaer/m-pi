@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { normalizeModelFields } from "../../shared/model.js";
 import {
   mergeEntries,
   statusFromEvents,
@@ -168,7 +169,11 @@ function toModelOption(model: UnknownRecord | null): ModelOption | null {
     ? model.modelId
     : typeof model.id === "string" && model.id !== "" ? model.id : null;
   if (modelId === null) return null;
-  const option: ModelOption = { provider: model.provider, modelId };
+  const option: ModelOption = {
+    provider: model.provider,
+    modelId,
+    ...normalizeModelFields(model),
+  };
   if (typeof model.label === "string" && model.label !== "") option.label = model.label;
   else if (typeof model.name === "string" && model.name !== "") option.label = model.name;
   return option;

@@ -33,6 +33,8 @@ interface ProbeReport {
   piVersion: string | null;
   ok: boolean;
   modelState: ModelState | null;
+  /** modelState.models[0] 实际存在的字段名，用于核对元数据透传。 */
+  modelFields: string[];
   commands: CommandShape[] | null;
   snapshot: { state: SessionState; entries: number } | null;
   export: { path: string | null; exists: boolean; source: "pi" | "local" | null } | null;
@@ -121,7 +123,7 @@ async function main(): Promise<number> {
       return 0;
     }
     writeReport({
-      piPath, piVersion: null, ok: false, modelState: null, commands: null, snapshot: null,
+      piPath, piVersion: null, ok: false, modelState: null, modelFields: [], commands: null, snapshot: null,
       export: null, streaming: null, historyEvidence: false, missing: ["pi"], notes: [], error: errorMessage(error),
     });
     return 1;
@@ -132,6 +134,7 @@ async function main(): Promise<number> {
     piVersion,
     ok: false,
     modelState: null,
+    modelFields: [],
     commands: null,
     snapshot: null,
     export: null,
@@ -169,6 +172,8 @@ async function main(): Promise<number> {
 
     try {
       report.modelState = await localManager.getModelState(session.id);
+      const first = report.modelState.models[0];
+      report.modelFields = first === undefined ? [] : Object.keys(first);
     } catch (error) {
       report.notes.push(`getModelState 失败：${errorMessage(error)}`);
     }
@@ -322,6 +327,7 @@ main().then(
   (error: unknown) => {
     writeReport({
       piPath: resolvePiPath(process.argv.slice(2)), piVersion: null, ok: false, modelState: null,
+      modelFields: [],
       commands: null, snapshot: null, export: null, streaming: null,
       historyEvidence: false, missing: ["probe"], notes: [], error: errorMessage(error),
     });

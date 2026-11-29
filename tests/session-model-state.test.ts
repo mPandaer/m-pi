@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { insertSession } from "../src/server/repositories/sessions.js";
+import { normalizeModelState } from "../src/server/sessions/manager.js";
 import { login, makeTestContext } from "./helpers/app.js";
 
 const SESSION_FILE = "/tmp/m-pi-model-state-fake.jsonl";
@@ -84,6 +85,49 @@ it("getModelState 对缺失的模型/思考级别字段返回 null 与空列表"
   } finally {
     await ctx.close();
   }
+});
+
+it("normalizeModelState 丢弃非法模型元数据而不抛错", () => {
+  const state = normalizeModelState({
+    models: [{
+      provider: "relay",
+      id: "m1",
+      contextWindow: "bad",
+      maxTokens: 0,
+      reasoning: "true",
+      input: ["audio"],
+      cost: { input: 2, output: 10 },
+      thinkingLevelMap: { low: "low", broken: 5 },
+    }],
+    current: null,
+    thinkingLevels: [],
+    currentThinkingLevel: null,
+  });
+
+  expect(state.models).toEqual([{ provider: "relay", modelId: "m1" }]);
+});
+
+it("当前模型保留完整元数据", () => {
+  const state = normalizeModelState({
+    models: [],
+    current: {
+      provider: "relay", id: "m1", name: "M1",
+      contextWindow: 500000, maxTokens: 16384, reasoning: true,
+      input: ["text", "image"],
+      cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+      thinkingLevelMap: { off: null, low: "low" },
+    },
+    thinkingLevels: [],
+    currentThinkingLevel: null,
+  });
+
+  expect(state.current).toEqual({
+    provider: "relay", modelId: "m1", label: "M1",
+    contextWindow: 500000, maxTokens: 16384, reasoning: true,
+    input: ["text", "image"],
+    cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+    thinkingLevelMap: { off: null, low: "low" },
+  });
 });
 
 it("GET /api/sessions/:id/model-state 对尚未落库的新会话也返回模型状态", async () => {
