@@ -35,8 +35,8 @@ it("两个项目各两个会话可同时存在，切换不中断", async () => {
   const snapshots = ids.map((id) => ctx.manager.getSnapshot(id)!);
   expect(new Set(snapshots.map((s) => s.sessionId)).size).toBe(4);
   expect(snapshots.filter((s) => s.state.status === "running")).toHaveLength(4);
-  expect(snapshots[0]!.draft[0]!.text).toBe("running");
-  expect(snapshots[1]!.draft[0]!.text).toBe("running");
+  expect(snapshots[0]!.entries.find((entry) => entry.type === "assistant")?.text).toBe("running");
+  expect(snapshots[1]!.entries.find((entry) => entry.type === "assistant")?.text).toBe("running");
   await ctx.close();
 });
 
@@ -46,7 +46,7 @@ it("浏览器断线不影响会话：重新 open 得到最新快照", async () =
   const session = await ctx.manager.create({ projectPath: "/srv/a" });
   await ctx.manager.prompt(session.id, "继续");
   const reopened = await ctx.manager.open(session.id);
-  expect(reopened.draft[0]!.text).toBe("running");
+  expect(reopened.entries.find((entry) => entry.type === "assistant")?.text).toBe("running");
   expect(reopened.state.status).toBe("running");
   await ctx.close();
 });

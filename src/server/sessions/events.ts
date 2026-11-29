@@ -1,16 +1,15 @@
 import { randomUUID } from "node:crypto";
 import {
-  mergeEntries,
   type ChatEntry,
   type ChatEntryType,
   type CommandInfo,
   type ExtensionRequest,
+  type PatchOp,
 } from "../../shared/session.js";
 import type { PiLine } from "../rpc/client.js";
 
 export interface SessionViewState {
   entries: ChatEntry[];
-  draft: ChatEntry[];
   pendingExtensions: ExtensionRequest[];
   commands: CommandInfo[];
   sawAgentStart: boolean;
@@ -21,19 +20,16 @@ export interface SessionViewState {
   currentAssistantId: string | null;
   // 本轮是否收到过嵌套的 assistant 文本/思考增量（用于真实流式探测）。
   sawAssistantDelta: boolean;
-  // 已收到 message_start 的草稿 id：整条消息在 message_end 前保留在 draft，不进批处理窗口。
-  liveDraftIds: Set<string>;
 }
 
 type UnknownRecord = Record<string, unknown>;
 
 export function createViewState(): SessionViewState {
   return {
-    entries: [], draft: [], pendingExtensions: [], commands: [],
+    entries: [], pendingExtensions: [], commands: [],
     sawAgentStart: false, sawAgentSettled: false, error: null, cursor: null,
     currentAssistantId: null,
     sawAssistantDelta: false,
-    liveDraftIds: new Set(),
   };
 }
 
@@ -57,18 +53,6 @@ function text(value: unknown): string {
     if (item.content !== undefined) return text(item.content);
   }
   return "";
-}
-
-function upsert(entries: ChatEntry[], entry: ChatEntry): ChatEntry[] {
-  const index = entries.findIndex((item) => item.id === entry.id);
-  if (index === -1) return [...entries, entry];
-  return entries.map((item, at) => at === index ? entry : item);
-}
-
-function upsertBy(entries: ChatEntry[], match: (entry: ChatEntry) => boolean, entry: ChatEntry): ChatEntry[] {
-  const index = entries.findIndex(match);
-  if (index === -1) return [...entries, entry];
-  return entries.map((item, at) => at === index ? { ...item, ...entry, id: item.id } : item);
 }
 
 function contentBlocks(value: unknown): UnknownRecord[] {
@@ -100,148 +84,189 @@ function messageThinking(message: UnknownRecord): string {
   return out;
 }
 
-function removeDraft(state: SessionViewState, messageId: string): void {
-  state.draft = state.draft.filter(
-    (entry) => entry.id !== messageId && !entry.id.startsWith(`${messageId}#`),
-  );
-  for (const id of state.liveDraftIds) {
-    if (id === messageId || id.startsWith(`${messageId}#`)) state.liveDraftIds.delete(id);
-  }
+/** 按 id 替换/追加，保持已有条目的位置。 */
+function upsertEntry(state: SessionViewState, entry: ChatEntry): void {
+  const index = state.entries.findIndex((item) => item.id === entry.id);
+  if (index === -1) state.entries.push(entry);
+  else state.entries[index] = entry;
 }
 
-/** 取当前 assistant 消息的草稿；真实事件没有消息 id，因此按消息生成一个合成 id。 */
-function ensureAssistantDraft(state: SessionViewState): ChatEntry {
-  if (state.currentAssistantId === null) {
-    state.currentAssistantId = `assistant-${randomUUID()}`;
-  }
-  const id = state.currentAssistantId;
-  const existing = state.draft.find((entry) => entry.id === id);
-  if (existing !== undefined) return existing;
-  // 上一批 flush 已把草稿写入 entries；后续 delta 在该条目基础上继续累积。
-  const completed = state.entries.find((entry) => entry.id === id);
-  const entry: ChatEntry = completed !== undefined ? { ...completed } : { id, type: "assistant", text: "" };
-  state.draft.push(entry);
-  return entry;
+function findEntry(state: SessionViewState, id: string): ChatEntry | undefined {
+  return state.entries.find((entry) => entry.id === id);
 }
 
-/** 没有 message_end 就切换到下一条消息时，把上一段草稿落入 entries。 */
-function settleAssistantDraft(state: SessionViewState): void {
-  const id = state.currentAssistantId;
-  if (id === null) return;
-  const draft = state.draft.find((entry) => entry.id === id);
-  if (draft !== undefined) state.entries = upsert(state.entries, draft);
-  removeDraft(state, id);
-  state.currentAssistantId = null;
-}
-
-function addToolCall(state: SessionViewState, value: unknown): void {
+function addToolCall(state: SessionViewState, value: unknown): ChatEntry | null {
   const call = record(value);
-  if (call === null || typeof call.id !== "string") return;
+  if (call === null || typeof call.id !== "string") return null;
+  const existing = state.entries.find((entry) => entry.toolCallId === call.id);
   const tool: ChatEntry = {
-    id: `tool-${call.id}`,
+    id: existing?.id ?? `tool-${call.id}`,
     type: "tool",
-    text: typeof call.name === "string" ? call.name : "",
+    text: existing?.text ?? (typeof call.name === "string" ? call.name : ""),
     toolCallId: call.id,
   };
   if (typeof call.name === "string") tool.toolName = call.name;
-  if (call.arguments !== undefined) tool.details = { arguments: call.arguments };
-  state.entries = upsertBy(
-    state.entries,
-    (entry) => entry.toolCallId === call.id,
-    tool,
-  );
+  else if (existing?.toolName !== undefined) tool.toolName = existing.toolName;
+  const argumentsValue = call.arguments;
+  if (argumentsValue !== undefined) {
+    const previous = record(existing?.details) ?? {};
+    tool.details = { ...previous, arguments: argumentsValue };
+  } else if (existing?.details !== undefined) {
+    tool.details = existing.details;
+  }
+  upsertEntry(state, tool);
+  return tool;
 }
 
-function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord): void {
+/** 取得当前 assistant 的 pending 条目；没有就新建一条。 */
+function ensurePending(state: SessionViewState): { entry: ChatEntry; begin: PatchOp | null } {
+  if (state.currentAssistantId !== null) {
+    const existing = findEntry(state, state.currentAssistantId);
+    if (existing !== undefined) return { entry: existing, begin: null };
+  }
+  const id = `assistant-${randomUUID()}`;
+  const entry: ChatEntry = { id, type: "assistant", text: "", pending: true };
+  state.entries.push(entry);
+  state.currentAssistantId = id;
+  return { entry, begin: { op: "entry.begin", entry: { ...entry } } };
+}
+
+/** 把当前 pending 条目转正；空条目直接移除。 */
+function settlePending(state: SessionViewState): PatchOp[] {
+  const id = state.currentAssistantId;
+  if (id === null) return [];
+  state.currentAssistantId = null;
+  const entry = findEntry(state, id);
+  if (entry === undefined) return [];
+  if (entry.text === "" && (entry.thinking ?? "") === "") {
+    state.entries = state.entries.filter((item) => item.id !== id);
+    return [{ op: "entry.remove", id }];
+  }
+  delete entry.pending;
+  return [{ op: "entry.finalize", entry: { ...entry } }];
+}
+
+/**
+ * 关闭/退出时把 pending 条目转正但保留半截正文。
+ * Task 7 会把它扩展为带 interrupted 标记的 finalizePending。
+ */
+export function settlePendingEntry(state: SessionViewState): void {
+  const id = state.currentAssistantId;
+  if (id === null) return;
+  state.currentAssistantId = null;
+  const entry = findEntry(state, id);
+  if (entry !== undefined) delete entry.pending;
+}
+
+function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord): PatchOp[] {
   switch (name) {
     case "agent_start":
       state.sawAgentStart = true;
       state.sawAgentSettled = false;
-      return;
+      return [];
     case "agent_settled":
       state.sawAgentSettled = true;
-      state.liveDraftIds.clear();
-      return;
+      return [];
     case "message_start": {
       const message = record(data.message);
-      if (message === null || message.role !== "assistant") return;
-      settleAssistantDraft(state);
-      state.currentAssistantId = `assistant-${randomUUID()}`;
-      // 消息未结束前整条流式内容留在 draft，不进入 16ms 批处理窗口。
-      state.liveDraftIds.add(state.currentAssistantId);
-      return;
+      if (message === null || message.role !== "assistant") return [];
+      const ops = settlePending(state);
+      const { begin } = ensurePending(state);
+      return begin === null ? ops : [...ops, begin];
     }
     case "message_update": {
       // 真实 pi：{assistantMessageEvent:{type, contentIndex, delta|content|toolCall}}。
       const update = record(data.assistantMessageEvent);
-      if (update === null) return;
+      if (update === null) return [];
       const kind = typeof update.type === "string" ? update.type : "";
-      const entry = ensureAssistantDraft(state);
-      switch (kind) {
-        case "text_delta":
-          state.sawAssistantDelta = true;
-          entry.text += text(update.delta);
-          return;
-        case "thinking_delta":
-          state.sawAssistantDelta = true;
-          entry.thinking = (entry.thinking ?? "") + text(update.delta);
-          return;
-        case "text_end": {
-          const content = text(update.content);
-          if (content !== "") entry.text = content;
-          return;
-        }
-        case "thinking_end": {
-          const content = text(update.content);
-          if (content !== "") entry.thinking = content;
-          return;
-        }
-        case "toolcall_end":
-          addToolCall(state, update.toolCall);
-          return;
-        default:
-          // start/done/error/toolcall_start/toolcall_delta 对文本渲染无影响。
-          return;
+      if (kind === "toolcall_end") {
+        const tool = addToolCall(state, update.toolCall);
+        return tool === null ? [] : [{ op: "entry.upsert", entry: { ...tool } }];
       }
+      if (kind !== "text_delta" && kind !== "thinking_delta" && kind !== "text_end" && kind !== "thinking_end") {
+        return [];
+      }
+      const { entry, begin } = ensurePending(state);
+      const ops: PatchOp[] = begin === null ? [] : [begin];
+      const id = entry.id;
+      if (kind === "text_delta") {
+        state.sawAssistantDelta = true;
+        const offset = entry.text.length;
+        const delta = text(update.delta);
+        entry.text += delta;
+        ops.push({ op: "entry.append", id, field: "text", offset, text: delta });
+        return ops;
+      }
+      if (kind === "thinking_delta") {
+        state.sawAssistantDelta = true;
+        const offset = (entry.thinking ?? "").length;
+        const delta = text(update.delta);
+        entry.thinking = (entry.thinking ?? "") + delta;
+        ops.push({ op: "entry.append", id, field: "thinking", offset, text: delta });
+        return ops;
+      }
+      const content = text(update.content);
+      if (kind === "text_end") {
+        if (content !== "") entry.text = content;
+      } else if (content !== "") {
+        entry.thinking = content;
+      }
+      ops.push({ op: "entry.replace", entry: { ...entry } });
+      return ops;
     }
     case "message_end": {
       const message = record(data.message) ?? record(data.entry);
-      if (message === null || message.role !== "assistant") return;
+      if (message === null || message.role !== "assistant") return [];
+      const ops: PatchOp[] = [];
       // 真实 pi 的失败 assistant 消息 content 为空，错误在 stopReason/errorMessage 上。
       const stopReason = typeof message.stopReason === "string" ? message.stopReason : "";
       const providerError = typeof message.errorMessage === "string" ? message.errorMessage : "";
       if (stopReason === "error" && providerError !== "") {
         state.error = providerError;
-        state.entries = mergeEntries(state.entries, [{
+        const system: ChatEntry = {
           id: `temporary-${randomUUID()}`,
           type: "system",
           text: `模型调用失败：${providerError}`,
           temporary: true,
           details: { kind: "provider-error" },
-        }]);
+        };
+        upsertEntry(state, system);
+        ops.push({ op: "entry.upsert", entry: { ...system } });
       }
       // 完整消息是权威来源：用各内容块重建文本/思考，并补上工具卡片。
       for (const block of contentBlocks(message.content)) {
-        if (block.type === "toolCall") addToolCall(state, block);
+        if (block.type === "toolCall") {
+          const tool = addToolCall(state, block);
+          if (tool !== null) ops.push({ op: "entry.upsert", entry: { ...tool } });
+        }
       }
       const id = state.currentAssistantId ?? `assistant-${randomUUID()}`;
+      const existing = findEntry(state, id);
+      state.currentAssistantId = null;
       const entry: ChatEntry = { id, type: "assistant", text: messageText(message) };
       const thinking = messageThinking(message);
       if (thinking !== "") entry.thinking = thinking;
       if (message.details !== undefined) entry.details = message.details;
-      removeDraft(state, id);
-      state.currentAssistantId = null;
       // 只有工具调用、没有文本/思考的消息不生成空 assistant 行。
       if (entry.text !== "" || entry.thinking !== undefined) {
-        state.entries = upsert(state.entries, entry);
+        if (existing !== undefined) {
+          upsertEntry(state, entry);
+          ops.push({ op: "entry.finalize", entry: { ...entry } });
+        } else {
+          upsertEntry(state, entry);
+          ops.push({ op: "entry.upsert", entry: { ...entry } });
+        }
+      } else if (existing !== undefined) {
+        state.entries = state.entries.filter((item) => item.id !== id);
+        ops.push({ op: "entry.remove", id });
       }
-      return;
+      return ops;
     }
     case "tool_execution_start":
     case "tool_execution_update":
     case "tool_execution_end": {
       const toolCallId = text(data.toolCallId ?? data.id);
-      if (toolCallId === "") return;
+      if (toolCallId === "") return [];
       const existing = state.entries.find((entry) => entry.toolCallId === toolCallId);
       const tool: ChatEntry = {
         id: existing?.id ?? `tool-${toolCallId}`,
@@ -251,123 +276,131 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
       };
       if (typeof data.toolName === "string") tool.toolName = data.toolName;
       else if (existing?.toolName !== undefined) tool.toolName = existing.toolName;
-      if (name !== "tool_execution_start") {
+      if (name === "tool_execution_start") {
+        const previous = record(existing?.details) ?? {};
+        if (data.args !== undefined) tool.details = { ...previous, arguments: data.args };
+        else if (existing?.details !== undefined) tool.details = existing.details;
+      } else if (name === "tool_execution_update") {
+        const previous = record(existing?.details) ?? {};
+        tool.details = { ...previous, partialResult: data.partialResult };
+      } else {
         const detail = name === "tool_execution_end" ? data.result : data;
         if (detail !== undefined) tool.details = detail;
       }
-      state.entries = upsertBy(
-        state.entries,
-        (entry) => entry.toolCallId === toolCallId || entry.id === tool.id,
-        tool,
-      );
-      return;
+      upsertEntry(state, tool);
+      return [{ op: "entry.upsert", entry: { ...tool } }];
     }
     case "extension_error":
     case "notify": {
       const message = text(data.message ?? data.error ?? data.text);
-      state.entries = mergeEntries(state.entries, [{
+      const system: ChatEntry = {
         id: `temporary-${randomUUID()}`,
         type: "system",
         text: message,
         temporary: true,
-      }]);
-      return;
+      };
+      upsertEntry(state, system);
+      return [{ op: "entry.upsert", entry: { ...system } }];
     }
-    case "compaction":
-      state.entries = mergeEntries(state.entries, [{
+    case "compaction": {
+      const entry: ChatEntry = {
         id: typeof data.id === "string" ? data.id : `compaction-${randomUUID()}`,
         type: "compaction",
         text: "上下文已压缩",
-      }]);
-      return;
+      };
+      upsertEntry(state, entry);
+      return [{ op: "entry.upsert", entry: { ...entry } }];
+    }
     case "entry_appended": {
       const appended = record(data.entry);
-      if (appended === null || typeof appended.id !== "string") return;
+      if (appended === null || typeof appended.id !== "string") return [];
+      const role = typeof record(appended.message)?.role === "string"
+        ? record(appended.message)!.role as string
+        : typeof appended.role === "string" ? appended.role : "";
       const type = typeof appended.type === "string"
         && ["user", "assistant", "tool", "system", "compaction"].includes(appended.type)
         ? appended.type as ChatEntryType
+        : role === "user" ? "user"
+        : role === "toolResult" || role === "bashExecution" ? "tool"
+        : role === "custom" ? "system"
         : "assistant";
       const entry: ChatEntry = {
         id: appended.id,
         type,
         text: text(appended.text ?? appended.content ?? record(appended.message)?.content),
       };
-      state.entries = mergeEntries(state.entries, [entry]);
-      return;
+      upsertEntry(state, entry);
+      return [{ op: "entry.upsert", entry: { ...entry } }];
     }
     default:
-      return;
+      return [];
   }
 }
 
-export function reducePiLine(state: SessionViewState, line: PiLine): void {
-  if (line.kind === "event") {
-    reduceEvent(state, line.name, line.data);
-    return;
+function reduceExtension(state: SessionViewState, request: UnknownRecord): PatchOp[] {
+  const method = typeof request.method === "string" ? request.method : "";
+
+  // 火并忘的 notify → 临时系统行；其余 setStatus/setWidget/setTitle/set_editor_text
+  // 在 V1 不展示、不排队、也不回答（真实 pi 不期待响应）。
+  if (method === "notify") {
+    const message = typeof request.message === "string" ? request.message : "";
+    if (message === "") return [];
+    const notifyType = request.notifyType === "warning" || request.notifyType === "error"
+      ? request.notifyType
+      : "info";
+    const system: ChatEntry = {
+      id: `temporary-${randomUUID()}`,
+      type: "system",
+      text: message,
+      temporary: true,
+      details: { notifyType },
+    };
+    upsertEntry(state, system);
+    return [{ op: "entry.upsert", entry: { ...system } }];
   }
+  if (method !== "select" && method !== "confirm" && method !== "input" && method !== "editor") {
+    return [];
+  }
+  if (typeof request.id !== "string") return [];
+
+  const extension: ExtensionRequest = { requestId: request.id, kind: method };
+  if (typeof request.title === "string") extension.title = request.title;
+  if (method === "confirm" && typeof request.message === "string") {
+    extension.message = request.message;
+  }
+  if (method === "select" && Array.isArray(request.options)) {
+    extension.options = request.options.filter((item): item is string => typeof item === "string");
+  }
+  if (method === "input" && typeof request.placeholder === "string") {
+    extension.placeholder = request.placeholder;
+  }
+  if (method === "editor" && typeof request.prefill === "string") {
+    extension.prefill = request.prefill;
+  }
+  if (!state.pendingExtensions.some((item) => item.requestId === extension.requestId)) {
+    state.pendingExtensions = [...state.pendingExtensions, extension];
+    return [{ op: "extensions.replace", pendingExtensions: [...state.pendingExtensions] }];
+  }
+  return [];
+}
+
+export function reducePiLine(state: SessionViewState, line: PiLine): PatchOp[] {
+  if (line.kind === "event") return reduceEvent(state, line.name, line.data);
   if (line.kind === "extension") {
     const request = record(line.request);
-    if (request === null || typeof request.id !== "string") return;
-    const method = typeof request.method === "string" ? request.method : "";
-
-    // 火并忘的 notify → 临时系统行；其余 setStatus/setWidget/setTitle/set_editor_text
-    // 在 V1 不展示、不排队、也不回答（真实 pi 不期待响应）。
-    if (method === "notify") {
-      const message = typeof request.message === "string" ? request.message : "";
-      if (message === "") return;
-      const notifyType = request.notifyType === "warning" || request.notifyType === "error"
-        ? request.notifyType
-        : "info";
-      state.entries = mergeEntries(state.entries, [{
-        id: `temporary-${randomUUID()}`,
-        type: "system",
-        text: message,
-        temporary: true,
-        details: { notifyType },
-      }]);
-      return;
-    }
-    if (method !== "select" && method !== "confirm" && method !== "input" && method !== "editor") {
-      return;
-    }
-
-    const extension: ExtensionRequest = { requestId: request.id, kind: method };
-    if (typeof request.title === "string") extension.title = request.title;
-    if (method === "confirm" && typeof request.message === "string") {
-      extension.message = request.message;
-    }
-    if (method === "select" && Array.isArray(request.options)) {
-      extension.options = request.options.filter((item): item is string => typeof item === "string");
-    }
-    if (method === "input" && typeof request.placeholder === "string") {
-      extension.placeholder = request.placeholder;
-    }
-    if (method === "editor" && typeof request.prefill === "string") {
-      extension.prefill = request.prefill;
-    }
-    if (!state.pendingExtensions.some((item) => item.requestId === extension.requestId)) {
-      state.pendingExtensions.push(extension);
-    }
-    return;
+    if (request === null) return [];
+    return reduceExtension(state, request);
   }
   if (line.kind === "response") {
     const data = record(line.data);
-    if (data?.disposition !== "handled") return;
-    state.entries = mergeEntries(state.entries, [{
+    if (data?.disposition !== "handled") return [];
+    const system: ChatEntry = {
       id: `system-${randomUUID()}`,
       type: "system",
       text: "命令已处理",
-    }]);
+    };
+    upsertEntry(state, system);
+    return [{ op: "entry.upsert", entry: { ...system } }];
   }
-}
-
-export function flushDraft(state: SessionViewState): void {
-  const flushed = new Set<string>();
-  for (const entry of state.draft) {
-    // 整条流式消息（message_start → message_end）由 message_end 权威替换，批处理窗口不动它。
-    if (state.liveDraftIds.has(entry.id)) continue;
-    state.entries = upsert(state.entries, entry);
-    flushed.add(entry.id);
-  }
-  if (flushed.size > 0) state.draft = state.draft.filter((entry) => !flushed.has(entry.id));
+  return [];
 }

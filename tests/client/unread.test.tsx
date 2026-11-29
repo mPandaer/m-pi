@@ -31,7 +31,7 @@ function makeSession(overrides: Partial<SessionSummary> & { id: string }): Sessi
 function makeSnapshot(): SessionSnapshot {
   return {
     sessionId: "s1",
-    seq: 1,
+    revision: 1,
     state: {
       status: "completed-unread",
       title: "会话",
@@ -42,7 +42,7 @@ function makeSnapshot(): SessionSnapshot {
       needsAction: false,
     },
     entries: [],
-    draft: [],
+    entries: [],
     pendingExtensions: [],
     commands: [],
   };

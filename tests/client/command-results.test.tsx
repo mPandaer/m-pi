@@ -59,7 +59,7 @@ const SESSION: SessionSummary = {
 function makeSnapshot(): SessionSnapshot {
   return {
     sessionId: "s1",
-    seq: 1,
+    revision: 1,
     state: {
       status: "completed-read",
       title: "任务",
@@ -70,7 +70,7 @@ function makeSnapshot(): SessionSnapshot {
       needsAction: false,
     },
     entries: [],
-    draft: [],
+    entries: [],
     pendingExtensions: [],
     commands: [],
   };

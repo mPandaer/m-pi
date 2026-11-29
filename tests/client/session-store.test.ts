@@ -6,10 +6,10 @@ import { useAppStore } from "../../client/src/store/app.js";
 import { createSessionStore, useSessionStore } from "../../client/src/store/session.js";
 import type { SessionSocket } from "../../client/src/lib/socket.js";
 
-function makeSnapshot(seq: number, title = "标题"): SessionSnapshot {
+function makeSnapshot(revision: number, title = "标题"): SessionSnapshot {
   return {
     sessionId: "s1",
-    seq,
+    revision,
     state: {
       status: "running",
       title,
@@ -20,7 +20,6 @@ function makeSnapshot(seq: number, title = "标题"): SessionSnapshot {
       needsAction: false,
     },
     entries: [],
-    draft: [],
     pendingExtensions: [],
     commands: [],
   };
@@ -73,7 +72,7 @@ it("snapshot 消息替换本地快照", () => {
   expect(useSessionStore.getState().activeSessionId).toBe("s1");
 });
 
-it("event 中 seq 不大于当前快照的重复帧被忽略，更大的 seq 帧替换", () => {
+it("event 中 revision 不大于当前快照的重复帧被忽略，更大的 revision 帧替换", () => {
   useSessionStore.getState().handleMessage({ type: "snapshot", ...makeSnapshot(5) });
 
   useSessionStore.getState().handleMessage({
@@ -82,7 +81,7 @@ it("event 中 seq 不大于当前快照的重复帧被忽略，更大的 seq 帧
     seq: 5,
     event: { type: "view", snapshot: makeSnapshot(5, "重复") },
   });
-  expect(useSessionStore.getState().snapshot?.seq).toBe(5);
+  expect(useSessionStore.getState().snapshot?.revision).toBe(5);
   expect(useSessionStore.getState().snapshot?.state.title).toBe("标题");
 
   useSessionStore.getState().handleMessage({
@@ -91,7 +90,7 @@ it("event 中 seq 不大于当前快照的重复帧被忽略，更大的 seq 帧
     seq: 4,
     event: { type: "view", snapshot: makeSnapshot(4, "更旧") },
   });
-  expect(useSessionStore.getState().snapshot?.seq).toBe(5);
+  expect(useSessionStore.getState().snapshot?.revision).toBe(5);
 
   useSessionStore.getState().handleMessage({
     type: "event",
@@ -99,7 +98,7 @@ it("event 中 seq 不大于当前快照的重复帧被忽略，更大的 seq 帧
     seq: 6,
     event: { type: "view", snapshot: makeSnapshot(6, "更新") },
   });
-  expect(useSessionStore.getState().snapshot?.seq).toBe(6);
+  expect(useSessionStore.getState().snapshot?.revision).toBe(6);
   expect(useSessionStore.getState().snapshot?.state.title).toBe("更新");
 });
 

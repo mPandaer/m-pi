@@ -35,7 +35,7 @@ import {
   setModel as requestSetModel,
   setThinkingLevel as requestSetThinkingLevel,
 } from "./commands.js";
-import { createViewState, flushDraft, reducePiLine, type SessionViewState } from "./events.js";
+import { createViewState, reducePiLine, settlePendingEntry, type SessionViewState } from "./events.js";
 
 export type { ModelOption, ModelState } from "../../shared/session.js";
 
@@ -88,14 +88,14 @@ interface RpcSession {
   sessionFile: string | null;
   title: string;
   createdAt: string;
-  seq: number;
+  revision: number;
   view: SessionViewState;
   proc?: PiProcess;
   opening?: Promise<unknown>;
   closingProcess?: Promise<void>;
   closing: boolean;
   flushTimer?: ReturnType<typeof setInterval>;
-  draftDirty: boolean;
+  dirty: boolean;
   awaitingPromptResponse: boolean;
   promptRequestId?: number;
   promptResponse?: PiLine;
@@ -259,7 +259,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   };
   const canReload = (sessionId: string): boolean => sessions.get(sessionId)?.hasReloadHelper ?? false;
   const notify = (session: RpcSession): void => {
-    session.seq += 1;
+    session.revision += 1;
     options.onChange?.(session.id);
     emit({ type: "view", sessionId: session.id, snapshot: snapshot(session) });
   };
@@ -267,15 +267,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const stopFlusher = (session: RpcSession): void => {
     if (session.flushTimer !== undefined) clearInterval(session.flushTimer);
     session.flushTimer = undefined;
-    session.draftDirty = false;
+    session.dirty = false;
   };
 
   const startFlusher = (session: RpcSession): void => {
     if (session.flushTimer !== undefined) return;
     session.flushTimer = setInterval(() => {
-      if (!session.draftDirty) return;
-      session.draftDirty = false;
-      flushDraft(session.view);
+      if (!session.dirty) return;
+      session.dirty = false;
       notify(session);
     }, 16);
     session.flushTimer.unref?.();
@@ -284,8 +283,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const fromRow = (row: SessionSummary): RpcSession => {
     const session: RpcSession = {
       id: row.id, projectPath: row.projectPath, sessionFile: row.sessionFile,
-      title: row.title, createdAt: row.createdAt, seq: 0, view: createViewState(), closing: false,
-      draftDirty: false, awaitingPromptResponse: false, hasReloadHelper: false,
+      title: row.title, createdAt: row.createdAt, revision: 0, view: createViewState(), closing: false,
+      dirty: false, awaitingPromptResponse: false, hasReloadHelper: false,
     };
     session.view.error = row.lastError;
     return session;
@@ -313,7 +312,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     const { view } = session;
     return structuredClone({
       sessionId: session.id,
-      seq: session.seq,
+      revision: session.revision,
       state: {
         status: statusFromEvents(view.sawAgentStart, view.sawAgentSettled, row !== null && isUnread(row)),
         title: row?.title ?? session.title,
@@ -324,16 +323,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         needsAction: view.pendingExtensions.length > 0,
       },
       entries: view.entries,
-      draft: view.draft,
       pendingExtensions: view.pendingExtensions,
       commands: view.commands,
     });
   };
-
-  const viewFingerprint = (view: SessionViewState): string => JSON.stringify([
-    view.entries, view.pendingExtensions, view.commands,
-    view.sawAgentStart, view.sawAgentSettled, view.error,
-  ]);
 
   const handleLine = (session: RpcSession, line: string): void => {
     const reportParseError = (raw: string): void => {
@@ -367,16 +360,13 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
 
     const { view } = session;
-    const before = viewFingerprint(view);
-    const draftBefore = JSON.stringify(view.draft);
     const errorBefore = view.error;
-    reducePiLine(view, decoded);
+    const ops = reducePiLine(view, decoded);
     // provider 错误在 message_end 上出现；立即持久化，避免随后被状态收束覆盖。
     if (view.error !== errorBefore && view.error !== null && getSession(db, session.id) !== null) {
       updateSession(db, session.id, { lastError: view.error });
     }
     let immediate = false;
-    let flushed = false;
     let sessionsChanged = false;
 
     if (decoded.kind === "event") {
@@ -401,30 +391,29 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         immediate = true;
       }
       // 权威内容到达时不必等待批处理窗口。
-      if (decoded.name.endsWith("_end") && view.draft.length > 0) {
-        flushDraft(view);
-        flushed = true;
+      if (decoded.name === "message_end" || decoded.name === "tool_execution_end"
+        || decoded.name === "compaction_end" || decoded.name === "extension_error"
+        || decoded.name === "notify" || decoded.name === "entry_appended") {
         immediate = true;
       }
     } else if (decoded.kind === "extension") {
       immediate = true;
     }
 
-    const draftChanged = JSON.stringify(view.draft) !== draftBefore;
-    if (immediate || viewFingerprint(view) !== before) {
-      session.draftDirty = !flushed && view.draft.length > 0 && (session.draftDirty || draftChanged);
+    if (immediate) {
+      session.dirty = false;
       notify(session);
       // 先推 view 再推列表变更，保证订阅中的前端先拿到新状态。
       if (sessionsChanged) emitSessionsChanged();
       return;
     }
-    if (draftChanged) session.draftDirty = true;
+    if (ops.length > 0) session.dirty = true;
   };
 
   const handleExit = (session: RpcSession, code: number | null, signal: NodeJS.Signals | null): void => {
-    if (session.draftDirty) {
-      session.draftDirty = false;
-      flushDraft(session.view);
+    if (session.dirty) {
+      session.dirty = false;
+      settlePendingEntry(session.view);
     }
     stopFlusher(session);
     if (getSession(db, session.id) !== null) {
@@ -436,8 +425,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       (code !== 0 || signal !== null) || (session.view.sawAgentStart && !session.view.sawAgentSettled)
     )) {
       session.view.sawAgentSettled = true;
-      session.view.liveDraftIds.clear();
-      session.view.currentAssistantId = null;
+      settlePendingEntry(session.view);
       session.view.error = "pi 进程异常退出";
       if (getSession(db, session.id) !== null) {
         updateSession(db, session.id, {
@@ -509,9 +497,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         const history = await readHistory(proc.client, undefined, state.leafId);
         session.view.entries = entriesToChat(history.entries);
         session.view.cursor = history.cursor;
-        session.view.draft = [];
-        session.view.liveDraftIds.clear();
-        session.view.currentAssistantId = null;
+        settlePendingEntry(session.view);
         session.view.pendingExtensions = [];
         session.view.sawAgentStart = false;
         session.view.sawAgentSettled = false;
@@ -620,8 +606,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     // 主动关闭时不会等到 agent_settled：立即收束运行态，避免快照永远是 running。
     if (session.view.sawAgentStart && !session.view.sawAgentSettled) {
       session.view.sawAgentSettled = true;
-      session.view.liveDraftIds.clear();
-      session.view.currentAssistantId = null;
+      settlePendingEntry(session.view);
       if (getSession(db, session.id) !== null) {
         updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
       }
@@ -639,9 +624,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.proc = undefined;
         session.closing = false;
         stopFlusher(session);
-        session.view.draft = [];
-        session.view.liveDraftIds.clear();
-        session.view.currentAssistantId = null;
+        settlePendingEntry(session.view);
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: false });
         }
@@ -664,8 +647,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const session: RpcSession = {
         id, projectPath: input.projectPath, sessionFile: null,
         title: input.title ?? DEFAULT_SESSION_TITLE, createdAt: timestamp(),
-        seq: 0, view: createViewState(), closing: false,
-        draftDirty: false, awaitingPromptResponse: false, hasReloadHelper: false,
+        revision: 0, view: createViewState(), closing: false,
+        dirty: false, awaitingPromptResponse: false, hasReloadHelper: false,
       };
       sessions.set(id, session);
       try {

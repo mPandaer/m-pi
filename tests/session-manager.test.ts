@@ -91,7 +91,7 @@ it("open 对未运行会话启动进程，重复 open 不新建进程", async ()
     await ctx.manager.closeSession(session.id);
     const first = await ctx.manager.open(session.id);
     const second = await ctx.manager.open(session.id);
-    expect(first.seq).toBeLessThanOrEqual(second.seq);
+    expect(first.revision).toBeLessThanOrEqual(second.revision);
     expect(second.state.status).toBe("completed-read");
   } finally {
     await ctx.manager.shutdown();
@@ -238,12 +238,12 @@ it("空闲会话 rename 临时启动 RPC 进程写回 pi，不留下运行进程
     const session = await ctx.manager.create({ projectPath: ctx.projectPath });
     await ctx.manager.prompt(session.id, "旧标题");
     await ctx.manager.closeSession(session.id);
-    const seqBefore = ctx.manager.getSnapshot(session.id)!.seq;
+    const revisionBefore = ctx.manager.getSnapshot(session.id)!.revision;
     const renamed = await ctx.manager.rename(session.id, "新标题");
     expect(renamed).toMatchObject({ title: "新标题", titleSyncPending: false });
     expect(ctx.manager.listSummaries()[0]).toMatchObject({ title: "新标题", titleSyncPending: false });
     // 临时进程只更新元数据，原会话视图仅因 rename 通知递增一次。
-    expect(ctx.manager.getSnapshot(session.id)!.seq).toBe(seqBefore + 1);
+    expect(ctx.manager.getSnapshot(session.id)!.revision).toBe(revisionBefore + 1);
     const reopened = await ctx.manager.open(session.id);
     expect(reopened.state.title).toBe("新标题");
     expect(reopened.state.status).toBe("completed-read");
@@ -552,7 +552,7 @@ it("非 prompt 命令返回的 handled 不生成系统行", async () => {
   }
 });
 
-it("流式事件进入快照草稿并标记运行中", async () => {
+it("流式事件进入快照的 pending 条目并标记运行中", async () => {
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
     steps: [{
@@ -569,13 +569,14 @@ it("流式事件进入快照草稿并标记运行中", async () => {
     await ctx.manager.prompt(session.id, "开始");
     const snapshot = ctx.manager.getSnapshot(session.id)!;
     expect(snapshot.state.status).toBe("running");
-    expect(snapshot.draft[0]?.text).toBe("运行中");
+    expect(snapshot.entries.find((entry) => entry.type === "assistant")?.text).toBe("运行中");
+    expect(snapshot.entries.find((entry) => entry.type === "assistant")?.pending).toBe(true);
   } finally {
     await ctx.manager.shutdown();
   }
 });
 
-it("message_end 立即用权威内容替换草稿并结束运行态", async () => {
+it("message_end 立即用权威内容替换 pending 条目并结束运行态", async () => {
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
     steps: [{
@@ -594,7 +595,7 @@ it("message_end 立即用权威内容替换草稿并结束运行态", async () =
     await ctx.manager.prompt(session.id, "开始");
     const snapshot = ctx.manager.getSnapshot(session.id)!;
     expect(snapshot.entries.find((entry) => entry.type === "assistant")?.text).toBe("最终");
-    expect(snapshot.draft).toEqual([]);
+    expect(snapshot.entries.find((entry) => entry.type === "assistant")?.pending).not.toBe(true);
     expect(snapshot.state.status).toBe("completed-read");
   } finally {
     await ctx.manager.shutdown();
@@ -744,11 +745,11 @@ it("未结束的流式草稿在 16ms 批处理窗口后进入 entries", async ()
   try {
     const session = await ctx.manager.create({ projectPath: ctx.projectPath });
     await ctx.manager.prompt(session.id, "开始");
-    expect(ctx.manager.getSnapshot(session.id)!.draft[0]?.text).toBe("草稿");
+    expect(ctx.manager.getSnapshot(session.id)!.entries.find((entry) => entry.type === "assistant")?.text).toBe("草稿");
     await new Promise((resolve) => setTimeout(resolve, 60));
     const snapshot = ctx.manager.getSnapshot(session.id)!;
     expect(snapshot.entries.find((entry) => entry.text === "草稿")).toBeDefined();
-    expect(snapshot.draft).toEqual([]);
+    expect(snapshot.entries.find((entry) => entry.text === "草稿")?.pending).toBe(true);
   } finally {
     await ctx.manager.shutdown();
   }
@@ -768,11 +769,11 @@ it("草稿期间出现即时事件后仍会在批处理窗口内 flush", async (
   try {
     const session = await ctx.manager.create({ projectPath: ctx.projectPath });
     await ctx.manager.prompt(session.id, "开始");
-    expect(ctx.manager.getSnapshot(session.id)!.draft[0]?.text).toBe("草稿");
+    expect(ctx.manager.getSnapshot(session.id)!.entries.find((entry) => entry.type === "assistant")?.text).toBe("草稿");
     await new Promise((resolve) => setTimeout(resolve, 60));
     const snapshot = ctx.manager.getSnapshot(session.id)!;
     expect(snapshot.entries.find((entry) => entry.text === "草稿")).toBeDefined();
-    expect(snapshot.draft).toEqual([]);
+    expect(snapshot.entries.find((entry) => entry.text === "草稿")?.pending).toBe(true);
   } finally {
     await ctx.manager.shutdown();
   }

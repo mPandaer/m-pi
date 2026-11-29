@@ -607,7 +607,6 @@ export function AppShell() {
               sessionId={snapshot.sessionId}
               expectedSessionId={selectedSessionId}
               entries={snapshot.entries}
-              draft={snapshot.draft}
               status={snapshot.state.status}
               error={snapshot.state.error}
               commands={snapshot.commands}

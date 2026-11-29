@@ -12,6 +12,12 @@ export interface ChatEntry {
   details?: unknown;
   temporary?: boolean;
   contentIndex?: number;
+  /** 正在生成的 assistant 消息。 */
+  pending?: boolean;
+  /** 中止或进程退出时保留的半截消息。 */
+  interrupted?: boolean;
+  /** 展示文本被截断（完整内容仍在服务端/pi 会话文件）。 */
+  truncated?: boolean;
 }
 
 export interface ExtensionRequest {
@@ -66,13 +72,23 @@ export interface SessionState {
 
 export interface SessionSnapshot {
   sessionId: string;
-  seq: number;
+  revision: number;
   state: SessionState;
   entries: ChatEntry[];
-  draft: ChatEntry[];
   pendingExtensions: ExtensionRequest[];
   commands: CommandInfo[];
 }
+
+export type PatchOp =
+  | { op: "entry.begin"; entry: ChatEntry }
+  | { op: "entry.append"; id: string; field: "text" | "thinking"; offset: number; text: string }
+  | { op: "entry.replace"; entry: ChatEntry }
+  | { op: "entry.finalize"; entry: ChatEntry }
+  | { op: "entry.upsert"; entry: ChatEntry }
+  | { op: "entry.remove"; id: string }
+  | { op: "state.patch"; state: Partial<SessionState> }
+  | { op: "commands.replace"; commands: CommandInfo[] }
+  | { op: "extensions.replace"; pendingExtensions: ExtensionRequest[] };
 
 export interface PiEntry {
   id: string;

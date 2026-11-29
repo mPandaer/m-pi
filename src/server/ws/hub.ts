@@ -89,7 +89,7 @@ export function createWsHub(deps: AppDeps): WsHub {
     send(state, {
       type: "event",
       sessionId: event.sessionId,
-      seq: snapshot.seq,
+      seq: snapshot.revision,
       event: { type: "view", snapshot: { ...snapshot, commands } },
     });
     send(state, { type: "sessionUpdate", sessionId: event.sessionId, ...snapshot.state });

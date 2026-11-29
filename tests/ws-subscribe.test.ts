@@ -22,13 +22,13 @@ it("subscribe 先收到完整快照，随后收到递增 seq 的 view 事件", a
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
   const snapshot = await nextMessage(socket);
   expect(snapshot).toMatchObject({ type: "snapshot", sessionId: session.id });
-  expect(snapshot.seq).toBeGreaterThanOrEqual(0);
+  expect(snapshot.revision).toBeGreaterThanOrEqual(0);
   await ctx.manager.prompt(session.id, "hi");
   const event = await nextMessage(socket);
   expect(event.type).toBe("event");
   expect(event.sessionId).toBe(session.id);
   expect(event.event).toMatchObject({ type: "view" });
-  expect(event.seq).toBeGreaterThan(snapshot.seq);
+  expect(event.seq).toBeGreaterThan(snapshot.revision);
   await server.close();
   await ctx.close();
 });

@@ -61,7 +61,7 @@ const SESSION: SessionSummary = {
 function makeSnapshot(overrides: Partial<SessionSnapshot> = {}): SessionSnapshot {
   return {
     sessionId: "s1",
-    seq: 1,
+    revision: 1,
     state: {
       status: "completed-read",
       title: "任务",
@@ -72,7 +72,7 @@ function makeSnapshot(overrides: Partial<SessionSnapshot> = {}): SessionSnapshot
       needsAction: false,
     },
     entries: [],
-    draft: [],
+    entries: [],
     pendingExtensions: [],
     commands: [],
     ...overrides,

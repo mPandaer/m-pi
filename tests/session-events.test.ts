@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createViewState, flushDraft, reducePiLine } from "../src/server/sessions/events.js";
+import { createViewState, reducePiLine } from "../src/server/sessions/events.js";
 
 it("handled 系统行不进入运行态，随后 agent_start 进入运行态", () => {
   const state = createViewState();
@@ -15,20 +15,19 @@ it("真实 message_update 增量合并，message_end 用权威内容替换", () 
   reducePiLine(state, { kind: "event", name: "message_start", data: { message: { role: "assistant", content: [] } } });
   reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "你" } } });
   reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "好" } } });
-  expect(state.draft[0]!.text).toBe("你好");
+  expect(state.entries[0]!.text).toBe("你好");
+  expect(state.entries[0]!.pending).toBe(true);
   expect(state.sawAssistantDelta).toBe(true);
   reducePiLine(state, { kind: "event", name: "message_end", data: { message: { role: "assistant", content: [{ type: "text", text: "你好！" }] } } });
-  flushDraft(state);
-  expect(state.entries.find((e) => e.type === "assistant")!.text).toBe("你好！");
-  expect(state.draft).toEqual([]);
+  expect(state.entries.find((entry) => entry.type === "assistant")!.text).toBe("你好！");
+  expect(state.entries.find((entry) => entry.type === "assistant")!.pending).not.toBe(true);
 });
 
 it("工具调用与结果按 toolCallId 配对", () => {
   const state = createViewState();
   reducePiLine(state, { kind: "event", name: "tool_execution_start", data: { toolCallId: "t1", toolName: "bash" } });
   reducePiLine(state, { kind: "event", name: "tool_execution_end", data: { toolCallId: "t1", result: { output: "ok" } } });
-  flushDraft(state);
-  expect(state.entries.find((e) => e.toolCallId === "t1")).toMatchObject({ toolName: "bash" });
+  expect(state.entries.find((entry) => entry.toolCallId === "t1")).toMatchObject({ toolName: "bash" });
 });
 
 it("多个扩展弹窗按到达顺序排队，回答后移除对应项", () => {
@@ -86,13 +85,11 @@ it("agent_settled 结束运行态", () => {
   expect(state.sawAgentSettled).toBe(true);
 });
 
-it("嵌套 text_end 用权威内容替换草稿", () => {
+it("嵌套 text_end 用权威内容替换", () => {
   const state = createViewState();
   reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "草" } } });
   reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_end", contentIndex: 0, content: "草稿正文" } } });
-  flushDraft(state);
   expect(state.entries.find((entry) => entry.type === "assistant")?.text).toBe("草稿正文");
-  expect(state.draft).toEqual([]);
 });
 
 it("嵌套 thinking_delta 进入 thinking 字段，thinking_end 用权威内容替换", () => {
@@ -100,11 +97,10 @@ it("嵌套 thinking_delta 进入 thinking 字段，thinking_end 用权威内容�
   reducePiLine(state, { kind: "event", name: "message_update", data: {
     assistantMessageEvent: { type: "thinking_delta", contentIndex: 1, delta: "思考" },
   } });
-  expect(state.draft[0]).toMatchObject({ thinking: "思考" });
+  expect(state.entries[0]).toMatchObject({ thinking: "思考" });
   reducePiLine(state, { kind: "event", name: "message_update", data: {
     assistantMessageEvent: { type: "thinking_end", contentIndex: 1, content: "完整思考" },
   } });
-  flushDraft(state);
   expect(state.entries.find((entry) => entry.thinking === "完整思考")).toBeDefined();
 });
 
@@ -146,28 +142,18 @@ it("compaction 事件生成压缩分隔行", () => {
   expect(state.entries.some((entry) => entry.type === "compaction" && entry.text === "上下文已压缩")).toBe(true);
 });
 
-it("flushDraft 按 id 覆盖同 id 条目且不重复", () => {
-  const state = createViewState();
-  state.entries = [{ id: "m1", type: "assistant", text: "旧内容" }];
-  state.draft = [{ id: "m1", type: "assistant", text: "累积内容" }];
-  flushDraft(state);
-  expect(state.entries).toEqual([{ id: "m1", type: "assistant", text: "累积内容" }]);
-  expect(state.draft).toEqual([]);
-});
-
-it("message_end 用权威内容替换流式草稿且不产生重复条目", () => {
+it("message_end 用权威内容替换流式条目且不产生重复条目", () => {
   const state = createViewState();
   reducePiLine(state, { kind: "event", name: "message_start", data: { message: { role: "assistant", content: [] } } });
   reducePiLine(state, { kind: "event", name: "message_update", data: {
     assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "旧内容" },
   } });
-  expect(state.draft[0]?.text).toBe("旧内容");
+  expect(state.entries[0]?.text).toBe("旧内容");
   reducePiLine(state, { kind: "event", name: "message_end", data: {
     message: { role: "assistant", content: [{ type: "text", text: "新内容" }] },
   } });
   expect(state.entries.find((entry) => entry.type === "assistant")?.text).toBe("新内容");
   expect(state.entries.filter((entry) => entry.type === "assistant")).toHaveLength(1);
-  expect(state.draft).toEqual([]);
 });
 
 it("assistant 错误消息生成临时系统行并记录错误", () => {
@@ -213,14 +199,46 @@ it("message_end 从 content 块重建 assistant 文本与思考", () => {
   expect(entry.thinking).toBe("先想完整");
 });
 
-it("跨两次 flush 的 delta 累积到同一条目", () => {
+it("跨多个 delta 累积到同一条目", () => {
   const state = createViewState();
   reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "你" } } });
-  flushDraft(state);
   expect(state.entries.find((entry) => entry.type === "assistant")?.text).toBe("你");
   reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "好" } } });
-  expect(state.draft[0]?.text).toBe("你好");
-  flushDraft(state);
+  expect(state.entries[0]?.text).toBe("你好");
   expect(state.entries.filter((entry) => entry.type === "assistant")).toHaveLength(1);
   expect(state.entries.find((entry) => entry.type === "assistant")?.text).toBe("你好");
+});
+
+it("流式文本进入 entries 的 pending 条目，message_end 原地转正", () => {
+  const state = createViewState();
+  const begin = reducePiLine(state, {
+    kind: "event", name: "message_start", data: { message: { role: "assistant", content: [] } },
+  });
+  expect(begin).toEqual([
+    { op: "entry.begin", entry: expect.objectContaining({ type: "assistant", text: "", pending: true }) },
+  ]);
+  const id = state.currentAssistantId!;
+  const append = reducePiLine(state, {
+    kind: "event", name: "message_update",
+    data: { assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "你" } },
+  });
+  expect(append).toEqual([{ op: "entry.append", id, field: "text", offset: 0, text: "你" }]);
+  const finalize = reducePiLine(state, {
+    kind: "event", name: "message_end",
+    data: { message: { role: "assistant", content: [{ type: "text", text: "你好！" }] } },
+  });
+  expect(finalize).toEqual([
+    { op: "entry.finalize", entry: expect.objectContaining({ id, text: "你好！" }) },
+  ]);
+  expect(state.entries).toHaveLength(1);
+  expect(state.entries[0]).toMatchObject({ id, text: "你好！" });
+  expect(state.entries[0].pending).not.toBe(true);
+});
+
+it("工具卡排在 pending assistant 之后", () => {
+  const state = createViewState();
+  reducePiLine(state, { kind: "event", name: "message_start", data: { message: { role: "assistant", content: [] } } });
+  reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "toolcall_end", toolCall: { id: "t1", name: "bash", arguments: { command: "npm test" } } } } });
+  expect(state.entries.map((e) => e.type)).toEqual(["assistant", "tool"]);
+  expect(state.entries[0].pending).toBe(true);
 });

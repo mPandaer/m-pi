@@ -127,11 +127,11 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             const active = get().activeSessionId;
             if (active !== null && active !== incoming.sessionId) return;
             const current = get().snapshot;
-            // 只对同一会话的帧做 seq 比较，绝不跨会话比较。
+            // 只对同一会话的帧做 revision 比较，绝不跨会话比较。
             if (
               current !== null &&
               current.sessionId === incoming.sessionId &&
-              incoming.seq <= current.seq
+              incoming.revision <= current.revision
             ) {
               return;
             }

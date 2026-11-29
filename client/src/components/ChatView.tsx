@@ -12,7 +12,6 @@ export interface ChatViewProps {
   /** 期望显示的会话 id（通常来自选中会话）；不一致时拒绝渲染旧快照。 */
   expectedSessionId: string | null;
   entries: ChatEntry[];
-  draft?: ChatEntry[];
   error?: string | null;
   onReconnect?: () => void;
   onOpenPath?: (path: string) => void;
@@ -32,7 +31,6 @@ export function ChatView({
   sessionId,
   expectedSessionId,
   entries,
-  draft = [],
   error = null,
   onReconnect,
   onOpenPath,
@@ -47,7 +45,7 @@ export function ChatView({
   const [openPath, setOpenPath] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  const all = [...entries, ...draft];
+  const all = entries;
   const last = all[all.length - 1];
   const { atBottom, scrollToBottom } = useAutoScroll(scrollRef, [
     sessionId,
@@ -102,8 +100,8 @@ export function ChatView({
             />
           ) : (
             <div data-testid="chat-entries" className="space-y-3">
-              {all.map((entry, index) => (
-                <div key={`${entry.id}-${index}`} data-draft={index >= entries.length ? "true" : undefined}>
+              {all.map((entry) => (
+                <div key={entry.id}>
                   <ChatEntryView entry={entry} onOpenPath={handleOpenPath} />
                 </div>
               ))}
