@@ -14,6 +14,7 @@ const NOW = Date.parse("2026-01-01T00:00:00.000Z");
 
 function context(options: {
   trustProject?: boolean; scenario?: unknown; scriptPath?: string; helperPath?: () => string;
+  managerOptions?: Record<string, unknown>;
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-mgr-"));
   const projectPath = join(dir, "project");
@@ -35,6 +36,7 @@ function context(options: {
     config, db, now: () => NOW,
     launcher: { path: process.execPath, args: [options.scriptPath ?? fakePi, scenarioPath] },
     ...(options.helperPath === undefined ? {} : { helperPath: options.helperPath }),
+    ...(options.managerOptions ?? {}),
   });
   return { dir, projectPath, db, manager };
 }
@@ -572,6 +574,55 @@ it("运行状态变化时在 ops 里发合并后的命令表", async () => {
       .flatMap((op) => op.commands)
       .filter((command: any) => command.name === "/reload");
     expect(reloads.some((command: any) => command.disabledReason?.includes("运行中"))).toBe(true);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("超过进程上限时关闭最久未用的非运行会话", async () => {
+  const ctx = context({ managerOptions: { maxOpenProcesses: 2, sweepIntervalMs: 600_000 } });
+  try {
+    const a = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const b = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.create({ projectPath: ctx.projectPath });
+    const closed: string[] = [];
+    ctx.manager.subscribe((event) => {
+      if (event.type === "process-closed") closed.push(event.sessionId);
+    });
+
+    await ctx.manager.sweepIdleSessions();
+
+    expect(closed).toEqual([a.id]);
+    expect(ctx.manager.getSnapshot(b.id)).not.toBeNull();
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("空闲超时的会话即使未超过上限也会关闭，运行中的不关", async () => {
+  const ctx = context({
+    scenario: {
+      version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+      steps: [{ match: "prompt", response: { disposition: "accepted" }, events: [{ type: "agent_start" }] }],
+    },
+    managerOptions: {
+      maxOpenProcesses: 10, idleCloseMs: -1, sweepIntervalMs: 600_000,
+    },
+  });
+  try {
+    const running = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const idle = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(running.id, "运行");
+    expect(ctx.manager.getSnapshot(running.id)!.state.status).toBe("running");
+    const closed: string[] = [];
+    ctx.manager.subscribe((event) => {
+      if (event.type === "process-closed") closed.push(event.sessionId);
+    });
+
+    await ctx.manager.sweepIdleSessions();
+
+    expect(closed).toContain(idle.id);
+    expect(closed).not.toContain(running.id);
   } finally {
     await ctx.manager.shutdown();
   }

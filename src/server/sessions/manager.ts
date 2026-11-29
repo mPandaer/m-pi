@@ -56,6 +56,12 @@ export interface ManagerOptions {
   onChange?: (sessionId: string) => void;
   /** 仅供测试注入：覆盖 helper 扩展路径，用于验证缺失时的降级。 */
   helperPath?: () => string;
+  /** 同时保持打开的 pi 进程上限；默认 8。 */
+  maxOpenProcesses?: number;
+  /** 空闲多久后回收进程；默认 30 分钟。 */
+  idleCloseMs?: number;
+  /** 回收扫描间隔；默认 60 秒。 */
+  sweepIntervalMs?: number;
 }
 
 export interface SessionManager {
@@ -64,6 +70,8 @@ export interface SessionManager {
   getSnapshot(sessionId: string): SessionSnapshot | null;
   getRevision(sessionId: string): number | null;
   markRead(sessionId: string): SessionSummary | null;
+  /** 关闭超过上限或空闲太久的 pi 进程；测试可直接调用。 */
+  sweepIdleSessions(): Promise<void>;
   prompt(sessionId: string, text: string, clientMessageId?: string): Promise<void>;
   abort(sessionId: string): Promise<void>;
   rename(sessionId: string, title: string): Promise<SessionSummary>;
@@ -100,6 +108,7 @@ interface RpcSession {
   state: SessionState;
   commands: CommandInfo[];
   lastCommandsKey: string;
+  lastUsedAt: number;
   pendingOps: PatchOp[];
   proc?: PiProcess;
   opening?: Promise<unknown>;
@@ -343,10 +352,15 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       id: row.id, projectPath: row.projectPath, sessionFile: row.sessionFile,
       title: row.title, createdAt: row.createdAt, revision: 0, view: createViewState(), closing: false,
       state, commands, lastCommandsKey: JSON.stringify(commands),
+      lastUsedAt: now(),
       dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
     };
     session.view.error = row.lastError;
     return session;
+  };
+
+  const touch = (session: RpcSession): void => {
+    session.lastUsedAt = now();
   };
 
   // 项目信任决定 pi 是否加载项目内 .pi 资源；每次启动进程（新建、恢复、改名）
@@ -520,7 +534,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     const session = requireSession(id);
     // 关闭尚未完成时不能另起进程，否则同一会话文件会有两个写入者。
     if (session.closingProcess !== undefined) await session.closingProcess.catch(() => {});
-    if (!session.closing && session.proc !== undefined && !session.proc.exited) return snapshot(session);
+    if (!session.closing && session.proc !== undefined && !session.proc.exited) {
+      touch(session);
+      return snapshot(session);
+    }
     if (session.opening !== undefined) {
       await session.opening;
       return snapshot(session);
@@ -585,14 +602,20 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     } finally {
       session.opening = undefined;
     }
+    touch(session);
     return snapshot(session);
   };
 
   const ensureRunning = async (id: string): Promise<RpcSession> => {
     const session = requireSession(id);
-    if (!session.closing && session.proc !== undefined && !session.proc.exited) return session;
+    if (!session.closing && session.proc !== undefined && !session.proc.exited) {
+      touch(session);
+      return session;
+    }
     await open(id);
-    return requireSession(id);
+    const opened = requireSession(id);
+    touch(opened);
+    return opened;
   };
 
   const refreshCommands = async (id: string): Promise<CommandInfo[]> => {
@@ -698,6 +721,44 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return closing;
   };
 
+  const maxOpenProcesses = options.maxOpenProcesses ?? 8;
+  const idleCloseMs = options.idleCloseMs ?? 30 * 60 * 1000;
+  const sweepIntervalMs = options.sweepIntervalMs ?? 60 * 1000;
+
+  const sweepIdleSessions = async (): Promise<void> => {
+    const candidates = [...sessions.values()].filter((session) =>
+      session.proc !== undefined
+      && !session.proc.exited
+      && !session.closing
+      && session.closingProcess === undefined,
+    );
+    const isRunning = (session: RpcSession): boolean =>
+      session.view.sawAgentStart && !session.view.sawAgentSettled;
+    const idle = candidates
+      .filter((session) => !isRunning(session))
+      .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+    let excess = Math.max(0, candidates.length - maxOpenProcesses);
+    const nowMs = now();
+    for (const session of idle) {
+      const expired = nowMs - session.lastUsedAt > idleCloseMs;
+      if (excess <= 0 && !expired) break;
+      if (excess > 0) excess -= 1;
+      await closeProcess(session, false);
+      if (sessions.get(session.id) === session) sessions.delete(session.id);
+      emit({ type: "process-closed", sessionId: session.id });
+    }
+  };
+
+  let sweeperTimer: ReturnType<typeof setInterval> | undefined;
+  if (sweepIntervalMs > 0) {
+    sweeperTimer = setInterval(() => {
+      void sweepIdleSessions().catch((error: unknown) => {
+        console.error("pi 进程回收失败", error);
+      });
+    }, sweepIntervalMs);
+    sweeperTimer.unref?.();
+  }
+
   return {
     async create(input) {
       const project = getProject(db, input.projectPath);
@@ -718,6 +779,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         title: input.title ?? DEFAULT_SESSION_TITLE, createdAt: timestamp(),
         revision: 0, view: createViewState(), closing: false,
         state, commands, lastCommandsKey: JSON.stringify(commands),
+        lastUsedAt: now(),
         dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
       };
       sessions.set(id, session);
@@ -759,6 +821,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const session = sessions.get(sessionId);
       return session === undefined ? null : session.revision;
     },
+
+    sweepIdleSessions,
 
     markRead(sessionId) {
       const updated = markSessionRead(db, sessionId, timestamp());
@@ -1050,6 +1114,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     },
 
     async shutdown() {
+      if (sweeperTimer !== undefined) clearInterval(sweeperTimer);
+      sweeperTimer = undefined;
       // 优雅退出时 closeProcess 会把 running 落为 false；但 spec 4.8 要求服务重启后
       // 把当时仍在运行的会话标记「上次运行被中断」。因此先记下运行中的会话，关闭进程
       // 后再把 running 恢复为 true，交给下次启动的 markInterruptedOnStartup 处理。
