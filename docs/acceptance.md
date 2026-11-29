@@ -262,18 +262,29 @@ npm run smoke:pi
 - `npm run test:e2e` 的 Chromium 回归通过 10 项，覆盖 390px 内容块横向拖动与键盘滚动、长正文换行、桌面两栏独立滚动、强制色模式下的滚动条和输入框焦点、项目折叠、窄屏侧栏关闭后的焦点恢复、复制按钮布局与虚拟长对话回到底部。
 - `npm run test:e2e -- e2e/idea-dark.spec.ts --browser=firefox` 通过 4 项，强制色模拟用例跳过。Chromium 窄屏触控模拟中，代码横滑与会话纵滑均通过。Firefox 覆盖式滑块拖动与实体触屏仍待手动验收。
 
-## 6. V2 供应商设置手工冒烟（待执行）
+## 6. V2 供应商设置手工冒烟（2026-11-29，PASS）
 
 日期：2026-11-29
 范围：V2「设置 / provider 管理」与模型选择器（不属于 V1 验收结论）
-状态：**PENDING（待操作者在真实 pi + CLIProxyAPI 环境执行）**。本任务只完成自动化 e2e 与文档回写，没有在真实供应商环境里运行以下步骤，不能据此声称通过。
+状态：**PASS**。在临时 `PI_CODING_AGENT_DIR` + 真实 CLIProxyAPI（`127.0.0.1:8317`）上执行；真实 `~/.pi/agent/models.json` 未改动，临时目录已清理。
+
+实测记录：
+
+- 隔离启动：临时 config（端口 8788）+ 空 agent 目录；`GET /v1/models` 返回 200，5 个模型（`deepseek-flash`、`deepseek-flash(high)`、`deepseek-flash(medium)`、`glm-5.3-flash`、`glm-5.3-flash(high)`）。
+- 创建配置 → `models.json` 状态 `managed`，带 `$m-pi` 标记。
+- 拉取模型：5 个；供应商响应不含上下文/价格，models.dev 同 id 多供应商值冲突，按设计不猜，`contextWindow/maxTokens` 用默认 128000/16384，`reasoning` 标目录来源。
+- 保存 `smoke-relay` / `deepseek-flash`：写盘 + 回读通过；`pi --list-models` 显示 `smoke-relay deepseek-flash 128K 16.4K`。
+- 测试模型：m-pi 直连返回 `ok:true`，回复含「你好！」，约 477ms。
+- 新会话默认：设置 `smoke-relay/deepseek-flash` 后新建会话，`model-state.current` 即该模型；`providers` 里 `smoke-relay` 标 `managed:true` 并带显示名。
+- 真实一轮：`PI_CODING_AGENT_DIR=<tmp> pi --provider smoke-relay --model deepseek-flash --no-tools --no-session -p '请只回复：冒烟通过'` → `冒烟通过`。
+- 说明：本次保存的是最小模型字段（id/name），pi 默认 `reasoning=false`，所以 `thinkingLevels` 只有 `off`；UI 从目录预填时会带上 `reasoning:true`，不影响连通性结论。
 
 自动化已覆盖的部分（可重复执行，使用假 pi 与假上游 `127.0.0.1:4174`）：
 
 - `e2e/providers.spec.ts` → 创建配置、拉取模型、保存、测试模型、返回会话切模型；接管 dry-run 的丢弃项预览；外部修改后的 drift 横幅与「覆盖」恢复。
 - 命令：`npm run test:e2e`。
 
-真实环境手工步骤（建议先在临时 agent 目录执行，避免改动真实 `~/.pi/agent/models.json`）：
+可重复的真实环境步骤（建议先在临时 agent 目录执行，避免改动真实 `~/.pi/agent/models.json`）：
 
 1. 以临时配置启动 m-pi，并设置 `PI_CODING_AGENT_DIR` 指向新的空目录（例如 `mktemp -d`），然后在浏览器打开设置 → 创建配置 → 添加供应商，Base URL 填真实 CLIProxyAPI 的 `http://127.0.0.1:8317/v1`。
 2. 点「获取模型列表」，确认拉取到真实模型；勾选一个，保存，确认页面显示「models.json 由 m-pi 管理」且重新打开设置后供应商仍在。
