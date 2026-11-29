@@ -174,6 +174,61 @@ it("历史工具按 toolCallId 关联参数与结果，无结果为 unknown", as
   expect(detailsArguments(read)).toEqual(detailsArguments(liveRead));
 });
 
+it("旧记录的 message.text 与条目级 content 仍显示为正文", () => {
+  const chat = entriesToChat([
+    { id: "legacy-text", parentId: null, type: "message", message: { role: "assistant", text: "旧正文。" } },
+    {
+      id: "legacy-content",
+      parentId: "legacy-text",
+      type: "message",
+      role: "assistant",
+      message: { role: "assistant" },
+      content: [{ type: "text", text: "条目级正文。" }],
+    },
+    {
+      id: "legacy-tool",
+      parentId: "legacy-content",
+      type: "message",
+      message: { role: "assistant" },
+      content: [
+        { type: "text", text: "只读文字。" },
+        { type: "toolCall", id: "call-orphan", name: "bash", arguments: { command: "ls" } },
+      ],
+    },
+  ]);
+  expect(chat.map((entry) => entry.text)).toEqual(["旧正文。", "条目级正文。", "只读文字。"]);
+  // 没有终止原因的旧记录不足以证明工具关联，不能把正文归入执行过程。
+  expect(chat.map((entry) => entry.assistantEnd)).toEqual([undefined, undefined, undefined]);
+});
+
+it("未关联调用块的失败结果保留 isError 且保持独立条目", () => {
+  const chat = entriesToChat([
+    {
+      id: "orphan-result",
+      parentId: null,
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-gone",
+        toolName: "bash",
+        content: [{ type: "text", text: "boom" }],
+        details: { command: "npm test", exitCode: 1 },
+        isError: true,
+      },
+    },
+  ]);
+  expect(chat).toHaveLength(1);
+  expect(chat[0]).toMatchObject({
+    id: "orphan-result",
+    type: "tool",
+    toolName: "bash",
+    toolCallId: "call-gone",
+    text: "boom",
+    toolPhase: "finished",
+  });
+  expect(chat[0]!.details).toMatchObject({ command: "npm test", exitCode: 1, isError: true });
+});
+
 it("没有工具关联的旧正文保持可见且不标记 assistantEnd", () => {
   const chat = entriesToChat(legacyAssistantEntries());
   expect(chat).toHaveLength(1);

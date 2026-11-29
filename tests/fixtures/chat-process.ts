@@ -170,6 +170,49 @@ export function chatProcessEntries(): PiEntry[] {
   ];
 }
 
+export const EDIT_CALL_ID = "call-edit";
+export const EDIT_DIFF = "--- a/src/login.ts\n+++ b/src/login.ts\n-before\n+after";
+const EDIT_ARGUMENTS = { path: "src/login.ts", oldText: "before", newText: "after" };
+const EDIT_RESULT_DETAILS = { path: "src/login.ts", diff: EDIT_DIFF };
+
+/** 带 diff 的 edit 工具：重新打开后卡片仍应从历史里读到 diff 与参数。 */
+export function chatProcessEditEntries(): PiEntry[] {
+  return [
+    {
+      id: "user-edit",
+      parentId: null,
+      type: "message",
+      message: { role: "user", content: "把登录跳转改掉。" },
+    },
+    {
+      id: "assistant-edit",
+      parentId: "user-edit",
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "改。" },
+          { type: "toolCall", id: EDIT_CALL_ID, name: "edit", arguments: EDIT_ARGUMENTS },
+        ],
+        stopReason: "toolUse",
+      },
+    },
+    {
+      id: "tool-result-edit",
+      parentId: "assistant-edit",
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: EDIT_CALL_ID,
+        toolName: "edit",
+        content: [{ type: "text", text: "已修改" }],
+        details: EDIT_RESULT_DETAILS,
+        isError: false,
+      },
+    },
+  ];
+}
+
 /** 旧记录：正文没有终止原因，也没有任何工具关联。 */
 export function legacyAssistantEntries(): PiEntry[] {
   return [{

@@ -3,6 +3,13 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { ChatEntryView } from "../../client/src/components/ChatEntryView.js";
 import { ChatView } from "../../client/src/components/ChatView.js";
+import { entriesToChat } from "../../src/server/sessions/history.js";
+import {
+  BASH_CALL_ID,
+  chatProcessEditEntries,
+  chatProcessEntries,
+  EDIT_DIFF,
+} from "../fixtures/chat-process.js";
 import { TOOL_RESULT_FIXTURES } from "../fixtures/tool-results.js";
 
 it("助手 Markdown 渲染表格与代码高亮，思考默认折叠", async () => {
@@ -74,6 +81,23 @@ it("bash 完成后展开仍显示命令与结果", () => {
   fireEvent.click(details!.querySelector("summary")!);
   expect(screen.getAllByText(/npm test/).length).toBeGreaterThan(0);
   expect(screen.getByText("ok")).toBeVisible();
+});
+
+it("重新打开后 edit 工具卡仍显示 diff", () => {
+  const edit = entriesToChat(chatProcessEditEntries()).find((entry) => entry.type === "tool")!;
+  const { container } = render(<ChatEntryView entry={edit} />);
+  fireEvent.click(container.querySelector("summary")!);
+  expect(screen.getByText("-before")).toBeInTheDocument();
+  expect(screen.getByText("+after")).toBeInTheDocument();
+});
+
+it("重新打开后 bash 工具卡仍显示退出码与结果", () => {
+  const bash = entriesToChat(chatProcessEntries()).find((entry) => entry.toolCallId === BASH_CALL_ID)!;
+  const { container } = render(<ChatEntryView entry={bash} />);
+  fireEvent.click(container.querySelector("summary")!);
+  expect(screen.getAllByText(/npm test/).length).toBeGreaterThan(0);
+  expect(screen.getByText("tests failed")).toBeInTheDocument();
+  expect(screen.getByText("退出码 1")).toBeInTheDocument();
 });
 
 it("bash 规范字段渲染退出码、耗时与红色 stderr", () => {

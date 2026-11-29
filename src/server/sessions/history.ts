@@ -136,8 +136,11 @@ function toolToChat(call: AssistantToolCall, result: ToolResultRecord | undefine
     toolName: call.name,
     toolPhase: result === undefined ? "unknown" : "finished",
   };
-  const details: UnknownRecord = { arguments: call.arguments };
+  // 现有工具卡直接从 details 读取 diff/patch/exitCode/stderr 等工具字段。
+  const details: UnknownRecord = { ...(result === undefined ? {} : record(result.message.details) ?? {}) };
+  if (call.arguments !== undefined) details.arguments = call.arguments;
   if (result !== undefined) {
+    // 同时保留 pi 的原始结果形状（content + details），失败标志放在可直接读取的位置。
     details.result = { content: result.message.content, details: result.message.details };
     if (typeof result.message.isError === "boolean") details.isError = result.message.isError;
   }
@@ -151,7 +154,9 @@ function assistantToChat(
   results: Map<string, ToolResultRecord>,
 ): ChatEntry[] {
   const content = readAssistantContent(message.content);
-  const chat: ChatEntry = { id: entry.id, type: "assistant", text: content.text };
+  // 旧记录可能把正文放在 message.text 或条目级 content 上，不能因解析为空而丢掉正文。
+  const text = content.text !== "" ? content.text : entryText(entry, message);
+  const chat: ChatEntry = { id: entry.id, type: "assistant", text };
   if (content.thinking !== "") chat.thinking = content.thinking;
   if (message.details !== undefined) chat.details = message.details;
   const assistantEnd = readAssistantEnd(message.stopReason, message.content);
@@ -159,10 +164,13 @@ function assistantToChat(
   return [chat, ...content.tools.map((call) => toolToChat(call, results.get(call.id)))];
 }
 
-/** 未关联到调用块的 toolResult 仍按原条目展示。 */
+/** 未关联到调用块的 toolResult 仍按原条目展示，并保留可确认的失败标志。 */
 function toolResultToChat(entry: PiEntry, message: UnknownRecord): ChatEntry {
   const chat = chatEntry(entry.id, "tool", entryText(entry, message), message);
   chat.toolPhase = "finished";
+  if (typeof message.isError === "boolean") {
+    chat.details = { ...(record(message.details) ?? {}), isError: message.isError };
+  }
   return chat;
 }
 
