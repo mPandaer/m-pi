@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { normalizeModelFields } from "../../shared/model.js";
 import {
   mergeEntries,
   statusFromEvents,
@@ -15,7 +16,7 @@ import {
   type SessionState,
 } from "../../shared/session.js";
 import { DEFAULT_SESSION_TITLE, isUnread, type SessionSummary } from "../../shared/types.js";
-import type { Config } from "../config.js";
+import type { Config, NewSessionDefaults } from "../config.js";
 import type { Db } from "../db.js";
 import { getProject } from "../repositories/projects.js";
 import { getSession, insertSession, listSessions, markSessionRead, updateSession } from "../repositories/sessions.js";
@@ -43,6 +44,9 @@ import { mergeCommands } from "../ws/app-commands.js";
 
 export type { ModelOption, ModelState } from "../../shared/session.js";
 
+/** 默认模型启动失败、回退到 pi 默认时写进会话状态与摘要的提示。 */
+const DEFAULT_MODEL_FALLBACK = "默认模型不可用，已回退 pi 默认";
+
 export type ManagerEvent =
   | { type: "ops"; sessionId: string; revision: number; ops: PatchOp[]; state: SessionState }
   | { type: "process-closed"; sessionId: string }
@@ -65,7 +69,12 @@ export interface ManagerOptions {
 }
 
 export interface SessionManager {
-  create(input: { projectPath: string; title?: string }): Promise<SessionSummary>;
+  create(input: {
+    projectPath: string;
+    title?: string;
+    /** 覆盖配置里的新会话默认模型；未传时沿用 `config.newSessionDefaults`。 */
+    defaults?: NewSessionDefaults | null;
+  }): Promise<SessionSummary>;
   open(sessionId: string): Promise<SessionSnapshot>;
   getSnapshot(sessionId: string): SessionSnapshot | null;
   getRevision(sessionId: string): number | null;
@@ -168,7 +177,11 @@ function toModelOption(model: UnknownRecord | null): ModelOption | null {
     ? model.modelId
     : typeof model.id === "string" && model.id !== "" ? model.id : null;
   if (modelId === null) return null;
-  const option: ModelOption = { provider: model.provider, modelId };
+  const option: ModelOption = {
+    provider: model.provider,
+    modelId,
+    ...normalizeModelFields(model),
+  };
   if (typeof model.label === "string" && model.label !== "") option.label = model.label;
   else if (typeof model.name === "string" && model.name !== "") option.label = model.name;
   return option;
@@ -508,6 +521,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       cwd: launcher.cwd ?? session.projectPath,
       sessionArgs,
       logPath: join(config.logDir, `${session.id}.log`),
+      agentDir: config.piAgentDir,
       onLine: (line) => handleLine(session, line),
       onRequest: (id, type) => {
         if (type === "prompt") session.promptRequestId = id;
@@ -783,15 +797,44 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
       };
       sessions.set(id, session);
+      const defaults = input.defaults ?? config.newSessionDefaults ?? null;
+      const defaultArgs = defaults === null ? [] : [
+        "--provider", defaults.provider,
+        "--model", defaults.modelId,
+        ...(defaults.thinkingLevel ? ["--thinking", defaults.thinkingLevel] : []),
+      ];
+      let fellBack = false;
       try {
         await version();
-        const proc = startProcess(session, [
+        const baseArgs = [
           "--mode", "rpc", "--session-id", id,
           ...helperArgs(),
           ...(input.title === undefined || input.title === "" ? [] : ["--name", input.title]),
           ...trustArgs(input.projectPath),
-        ]);
-        session.sessionFile = (await readState(proc.client)).sessionFile;
+        ];
+        try {
+          const proc = startProcess(session, [...baseArgs, ...defaultArgs]);
+          session.sessionFile = (await readState(proc.client)).sessionFile;
+        } catch (error) {
+          if (defaults === null) throw error;
+          // 保留 session 对象：默认模型被 pi 拒绝时，先关掉失败的进程，
+          // 再不带默认参数重试一次；只有重试也失败才删除会话。
+          if (session.proc !== undefined) {
+            await closePi(session.proc);
+            session.proc = undefined;
+          }
+          try {
+            const proc = startProcess(session, baseArgs);
+            session.sessionFile = (await readState(proc.client)).sessionFile;
+            fellBack = true;
+          } catch (retryError) {
+            if (session.proc !== undefined) {
+              await closePi(session.proc);
+              session.proc = undefined;
+            }
+            throw retryError;
+          }
+        }
         // 新会话立即拿到命令表与 reload helper 能力标记。
         await refreshCommands(id);
       } catch (error) {
@@ -799,11 +842,13 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         sessions.delete(id);
         throw error;
       }
+      if (fellBack) session.view.error = DEFAULT_MODEL_FALLBACK;
       emitSessionsChanged();
       return {
         id, sessionFile: session.sessionFile, projectPath: input.projectPath,
         title: session.title, createdAt: session.createdAt, lastActivityAt: session.createdAt,
-        lastCompletedAt: null, lastReadAt: null, running: true, lastError: null,
+        lastCompletedAt: null, lastReadAt: null, running: true,
+        lastError: fellBack ? DEFAULT_MODEL_FALLBACK : null,
         titleSyncPending: false,
       };
     },

@@ -1,0 +1,144 @@
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import type { ProviderSources } from "../../shared/providers.js";
+
+/** state 文件里的逐字段来源；与 shared `ProviderSources` 同形，不在本模块重复定义。 */
+export type SourceMap = ProviderSources;
+
+export interface FileStateRecord {
+  lastWrittenHash: string;
+  lastWrittenAt: string;
+  sources?: SourceMap;
+}
+
+export interface ProviderStateFile {
+  version: 1;
+  files: Record<string, FileStateRecord>;
+}
+
+function emptyState(): ProviderStateFile {
+  // 空原型：文件路径与来源键来自 JSON，不能借 `__proto__` 改动对象原型。
+  return { version: 1, files: Object.create(null) as Record<string, FileStateRecord> };
+}
+
+/** 读取状态文件；文件不存在或内容非法时返回空状态。 */
+export function readStateFile(path: string): ProviderStateFile {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return emptyState();
+    throw error;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return emptyState();
+  }
+
+  if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.files)) {
+    return emptyState();
+  }
+
+  const files: Record<string, FileStateRecord> = Object.create(null);
+  for (const [filePath, rawRecord] of Object.entries(parsed.files)) {
+    // 文件路径不可能是 "__proto__"；跳过以杜绝原型污染。
+    if (filePath === "__proto__" || filePath === "constructor" || filePath === "prototype") {
+      continue;
+    }
+    if (!isRecord(rawRecord)) continue;
+    if (typeof rawRecord.lastWrittenHash !== "string"
+      || typeof rawRecord.lastWrittenAt !== "string") {
+      continue;
+    }
+    const record: FileStateRecord = {
+      lastWrittenHash: rawRecord.lastWrittenHash,
+      lastWrittenAt: rawRecord.lastWrittenAt,
+    };
+    if (isRecord(rawRecord.sources)) {
+      record.sources = rawRecord.sources as ProviderSources;
+    }
+    files[filePath] = record;
+  }
+
+  return { version: 1, files };
+}
+
+/** 原子写状态文件（同目录临时文件 → fsync → rename）。 */
+export function writeStateFileAtomic(path: string, state: ProviderStateFile): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const text = `${JSON.stringify(state, null, 2)}\n`;
+  const temp = join(dirname(path), `.tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
+
+  let fd: number | null = null;
+  try {
+    fd = openSync(temp, "w", existingMode(path));
+    writeFileSync(fd, text, "utf8");
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
+    renameSync(temp, path);
+  } catch (error) {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // 忽略关闭失败，保留原始错误。
+      }
+    }
+    try {
+      rmSync(temp, { force: true });
+    } catch {
+      // 忽略清理失败，保留原始错误。
+    }
+    throw error;
+  }
+}
+
+/** 按绝对路径取该文件的记录。 */
+export function getFileRecord(
+  state: ProviderStateFile,
+  path: string,
+): FileStateRecord | undefined {
+  return Object.hasOwn(state.files, path) ? state.files[path] : undefined;
+}
+
+/** 按绝对路径写入该文件的记录（就地修改）。 */
+export function setFileRecord(
+  state: ProviderStateFile,
+  path: string,
+  record: FileStateRecord,
+): void {
+  state.files[path] = record;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isMissing(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+function existingMode(path: string): number {
+  try {
+    return statSync(path).mode & 0o777;
+  } catch (error) {
+    if (isMissing(error)) return 0o600;
+    throw error;
+  }
+}

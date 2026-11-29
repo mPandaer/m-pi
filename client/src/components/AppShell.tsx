@@ -12,12 +12,13 @@ import { useSessionStore } from "../store/session.js";
 import { ChatView } from "./ChatView.js";
 import { EmptyState } from "./EmptyState.js";
 import { ExtensionModals } from "./ExtensionModals.js";
-import { ModelPicker } from "./ModelPicker.js";
+import { ModelPicker, type ModelAnchor } from "./ModelPicker.js";
 import { ProjectDialog, type ProjectDialogSubmit } from "./ProjectDialog.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { Sidebar } from "./Sidebar.js";
 import { sessionStatus } from "./SessionRow.js";
 import { TakeoverBanner } from "./TakeoverBanner.js";
+import { SettingsShell } from "./settings/SettingsShell.js";
 
 const NARROW_BREAKPOINT = 768;
 
@@ -170,7 +171,8 @@ export function AppShell() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerOpenerRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [pageView, setPageView] = useState<"sessions" | "settings">("sessions");
+  const [modelPickerAnchor, setModelPickerAnchor] = useState<ModelAnchor | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [error, setError] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -215,17 +217,13 @@ export function AppShell() {
   }, [narrow, drawerOpen]);
 
   useEffect(() => {
-    setModelPickerOpen(false);
+    setModelPickerAnchor(null);
   }, [selectedSessionId]);
 
-  useEffect(() => {
-    if (!modelPickerOpen) return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setModelPickerOpen(false);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [modelPickerOpen]);
+  function openModelPicker(anchor?: ModelAnchor): void {
+    // 命令触发时没有按钮位置：退化为页面顶部一角的锚点。
+    setModelPickerAnchor(anchor ?? { top: 64, left: 16, width: 0, height: 0 });
+  }
 
   // 应用命令的结果由 SessionStore 按 requestId 还原出命令名，这里执行界面动作。
   useEffect(() => {
@@ -436,6 +434,10 @@ export function AppShell() {
     narrow && !drawerOpen ? "-translate-x-full pointer-events-none" : "translate-x-0",
   ].join(" ");
 
+  if (pageView === "settings") {
+    return <SettingsShell onBack={() => setPageView("sessions")} />;
+  }
+
   return (
     <div className="mpi-workspace flex h-screen overflow-hidden">
       {narrow && drawerOpen ? (
@@ -484,6 +486,7 @@ export function AppShell() {
             onRenameSession={handleRenameSession}
             onCloseSession={handleCloseSession}
             onRemoveSession={handleRemoveSession}
+            onOpenSettings={() => setPageView("settings")}
           />
         </div>
 
@@ -592,7 +595,7 @@ export function AppShell() {
             projectPath={selectedSession.projectPath}
             status={headerStatus}
             error={snapshotMatches ? view.state.error : selectedSession.lastError}
-            onOpenModel={() => setModelPickerOpen(true)}
+            onOpenModel={openModelPicker}
             onStop={() => abort()}
             onReconnect={() => reconnectSession(selectedSession.id)}
             onRename={() => handleRenameSession(selectedSession)}
@@ -638,8 +641,8 @@ export function AppShell() {
               onSend={sendMessage}
               onStop={abort}
               onRunCommand={runCommand}
-              onOpenModel={() => setModelPickerOpen(true)}
-              onOpenThinking={() => setModelPickerOpen(true)}
+              onOpenModel={openModelPicker}
+              onOpenThinking={openModelPicker}
             />
           ) : (
             <EmptyState className="flex-1" title="正在加载会话…" />
@@ -657,16 +660,12 @@ export function AppShell() {
         />
       )}
 
-      {modelPickerOpen && selectedSessionId !== null ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-          role="presentation"
-          onClick={() => setModelPickerOpen(false)}
-        >
-          <div onClick={(event) => event.stopPropagation()}>
-            <ModelPicker sessionId={selectedSessionId} onClose={() => setModelPickerOpen(false)} />
-          </div>
-        </div>
+      {modelPickerAnchor !== null && selectedSessionId !== null ? (
+        <ModelPicker
+          sessionId={selectedSessionId}
+          anchor={modelPickerAnchor}
+          onClose={() => setModelPickerAnchor(null)}
+        />
       ) : null}
 
       <ExtensionModals

@@ -1,5 +1,12 @@
 export type SessionStatus = "running" | "completed-unread" | "completed-read";
 
+/** 新会话默认模型；`null` 表示跟随 pi 默认。 */
+export interface NewSessionDefaults {
+  provider: string;
+  modelId: string;
+  thinkingLevel?: string;
+}
+
 export type ChatEntryType = "user" | "assistant" | "tool" | "system" | "compaction";
 
 export interface ChatEntry {
@@ -51,6 +58,19 @@ export interface ModelOption {
   provider: string;
   modelId: string;
   label?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: Array<"text" | "image">;
+  reasoning?: boolean;
+  cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  thinkingLevelMap?: Record<string, string | null>;
+}
+
+/** 模型所属供应商的展示信息；`managed` 表示该供应商由 m-pi 接管管理。 */
+export interface ModelProviderInfo {
+  id: string;
+  name?: string;
+  managed: boolean;
 }
 
 export interface ModelState {
@@ -58,6 +78,8 @@ export interface ModelState {
   current: ModelOption | null;
   thinkingLevels: string[];
   currentThinkingLevel: string | null;
+  /** 仅 model-state 接口补充；WebSocket 回执可能省略，客户端需保留旧值。 */
+  providers?: ModelProviderInfo[];
 }
 
 export interface SessionState {

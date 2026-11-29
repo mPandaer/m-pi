@@ -1,4 +1,15 @@
-import type { ModelState } from "@shared/session.js";
+import type {
+  BackupInfo,
+  FetchedModel,
+  FetchModelsRequest,
+  ProviderConfig,
+  ProviderSources,
+  ProvidersResponse,
+  SaveResult,
+  TakeoverPreview,
+  TestModelResponse,
+} from "@shared/providers.js";
+import type { ModelState, NewSessionDefaults } from "@shared/session.js";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -63,4 +74,112 @@ export function me(): Promise<{ authenticated: true }> {
 /** 模型/思考级别是会话级状态，只读接口；写操作走 WebSocket。 */
 export function fetchModelState(sessionId: string): Promise<ModelState> {
   return api<ModelState>("GET", `/api/sessions/${encodeURIComponent(sessionId)}/model-state`);
+}
+
+/** 新会话默认模型；null 表示跟随 pi 默认。 */
+export function fetchNewSessionDefault(): Promise<NewSessionDefaults | null> {
+  return api<NewSessionDefaults | null>("GET", "/api/settings/new-session-default");
+}
+
+export function setNewSessionDefault(
+  defaults: NewSessionDefaults | null,
+): Promise<NewSessionDefaults | null> {
+  return api<NewSessionDefaults | null>("PUT", "/api/settings/new-session-default", defaults);
+}
+
+export function fetchProviders(): Promise<ProvidersResponse> {
+  return api<ProvidersResponse>("GET", "/api/providers");
+}
+
+export function fetchProvider(id: string): Promise<ProviderConfig> {
+  return api<ProviderConfig>("GET", `/api/providers/${encodeURIComponent(id)}`);
+}
+
+export interface TakeoverProvidersInput {
+  dryRun?: boolean;
+  revision?: string | null;
+}
+
+/** `dryRun` 时只返回将被丢弃的字段，不写入文件。 */
+export function takeoverProviders(
+  input: TakeoverProvidersInput = {},
+): Promise<TakeoverPreview> {
+  return api<TakeoverPreview>("POST", "/api/providers/takeover", input);
+}
+
+export function createProvider(
+  provider: ProviderConfig,
+  revision: string,
+  sources?: ProviderSources,
+): Promise<SaveResult> {
+  return api<SaveResult>(
+    "POST",
+    "/api/providers",
+    sources === undefined ? { provider, revision } : { provider, revision, sources },
+  );
+}
+
+export function updateProvider(
+  id: string,
+  provider: ProviderConfig,
+  revision: string,
+  sources?: ProviderSources,
+): Promise<SaveResult> {
+  return api<SaveResult>(
+    "PUT",
+    `/api/providers/${encodeURIComponent(id)}`,
+    sources === undefined ? { provider, revision } : { provider, revision, sources },
+  );
+}
+
+export function deleteProvider(id: string, revision: string): Promise<SaveResult> {
+  return api<SaveResult>("DELETE", `/api/providers/${encodeURIComponent(id)}`, { revision });
+}
+
+/** drift 状态下用完整列表覆盖外部修改；服务端会先备份 `overwrite-external`。 */
+export function overwriteProviders(
+  providers: ProviderConfig[],
+  revision: string,
+  sources?: ProviderSources,
+): Promise<SaveResult> {
+  return api<SaveResult>(
+    "POST",
+    "/api/providers/overwrite",
+    sources === undefined ? { providers, revision } : { providers, revision, sources },
+  );
+}
+
+export function listProviderBackups(): Promise<BackupInfo[]> {
+  return api<BackupInfo[]>("GET", "/api/providers/backups");
+}
+
+export function restoreProviderBackup(name: string): Promise<ProvidersResponse> {
+  return api<ProvidersResponse>(
+    "POST",
+    `/api/providers/backups/${encodeURIComponent(name)}/restore`,
+    { name },
+  );
+}
+
+/** 拉取供应商模型列表；服务端合并供应商/目录/默认三层来源。 */
+export function fetchProviderModels(
+  request: FetchModelsRequest,
+): Promise<{ models: FetchedModel[]; warnings: string[] }> {
+  return api<{ models: FetchedModel[]; warnings: string[] }>(
+    "POST",
+    "/api/providers/fetch-models",
+    request,
+  );
+}
+
+/** 由服务端直连供应商，用固定提示测试已保存的模型。 */
+export function testProviderModel(
+  id: string,
+  modelId: string,
+): Promise<TestModelResponse> {
+  return api<TestModelResponse>(
+    "POST",
+    `/api/providers/${encodeURIComponent(id)}/test`,
+    { modelId },
+  );
 }

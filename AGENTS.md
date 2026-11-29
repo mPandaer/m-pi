@@ -34,7 +34,7 @@ npm run build          # 编译服务端到 dist/ 并构建前端到 dist/client
 npm run build:client   # 只构建前端
 npm start              # 运行编译产物
 npm test               # Vitest 全量测试（含 tests/performance 归约基准）
-npm run test:e2e       # Playwright 端到端测试（自动构建前端并启动假 pi 服务）
+npm run test:e2e       # Playwright 端到端测试（自动构建前端，启动假 pi 与假供应商上游）
 npm run smoke:pi       # 隔离真实 pi 冒烟：扩展 confirm、/reload、export_html、abort（<1.6 自动 SKIP）
 npm run smoke:pi:model # 真实 provider 冒烟：模型调用、bash 工具与 abort 后 settled
 ```
@@ -54,6 +54,7 @@ e2e/                           Playwright 端到端测试与 e2e 测试服务
 public/                        回退静态页（无 dist/client 时使用）
 scripts/                       真实 pi 契约探测与冒烟脚本
 src/server/                    服务端源码
+src/server/providers/          供应商配置：models.json 读写/接管/备份、拉取与测试模型
 src/shared/                    前后端共享类型
 tests/                         单元与集成测试
 AGENTS.md                      本文件

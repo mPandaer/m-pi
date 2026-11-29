@@ -6,10 +6,14 @@ import { SESSION_COOKIE, verifySessionToken } from "./auth.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import { HttpError, sendError } from "./http-errors.js";
+import { createModelProbe } from "./providers/probe.js";
+import { createProviderService, type ProviderService } from "./providers/service.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerFsRoutes } from "./routes/fs.js";
 import { registerProjectRoutes } from "./routes/projects.js";
+import { registerProviderRoutes } from "./routes/providers.js";
 import { registerSessionRoutes } from "./routes/sessions.js";
+import { registerSettingsRoutes } from "./routes/settings.js";
 import type { SessionManager } from "./sessions/manager.js";
 import { registerWsRoutes } from "./ws/hub.js";
 import type { OutboundOptions } from "./ws/outbound.js";
@@ -22,6 +26,10 @@ export interface AppDeps {
   manager: SessionManager;
   /** 仅供测试注入出站队列参数。 */
   outboundOptions?: OutboundOptions;
+  /** 仅供测试注入替身；缺省时由 `buildApp` 创建真实服务。 */
+  providerService?: ProviderService;
+  /** 设置接口写回的文件；默认 `defaultConfigPath()`。 */
+  configPath?: string;
 }
 
 const CONTENT_SECURITY_POLICY = [
@@ -35,7 +43,7 @@ const CONTENT_SECURITY_POLICY = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-const WRITE_METHODS = new Set(["POST", "PATCH", "DELETE"]);
+const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 function checkOrigin(request: FastifyRequest): void {
   if (!WRITE_METHODS.has(request.method)) return;
@@ -77,7 +85,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.setErrorHandler((error: Error & { statusCode?: number }, _request, reply) => {
     if (error instanceof HttpError) {
-      sendError(reply, error.statusCode, error.code, error.message);
+      sendError(reply, error.statusCode, error.code, error.message, error.details);
       return;
     }
     if (error.statusCode === 400) {
@@ -109,7 +117,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerAuthRoutes(app, deps);
   registerFsRoutes(app, deps);
   registerProjectRoutes(app, deps);
-  registerSessionRoutes(app, deps);
+  const providerService = deps.providerService ?? createProviderService({
+    config: deps.config,
+    manager: deps.manager,
+    probe: createModelProbe(deps.config),
+  });
+  // model-state 接口需要 providerService 补充供应商名称与托管标记。
+  registerSessionRoutes(app, { ...deps, providerService });
+  registerProviderRoutes(app, { ...deps, providerService });
+  registerSettingsRoutes(app, deps);
   registerWsRoutes(app, deps);
 
   return app;

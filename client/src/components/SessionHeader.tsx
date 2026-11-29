@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { SessionStatus } from "@shared/session.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
+import type { ModelAnchor } from "./ModelPicker.js";
 import { SESSION_STATUS_LABEL } from "./SessionRow.js";
 
 export interface SessionHeaderProps {
@@ -9,8 +10,8 @@ export interface SessionHeaderProps {
   status: SessionStatus;
   /** 会话异常退出时由快照携带；非空且不在运行时显示“重新连接”。 */
   error?: string | null;
-  /** 打开模型与思考级别选择器。 */
-  onOpenModel?(): void;
+  /** 打开模型与思考级别选择器；参数为按钮的视口位置。 */
+  onOpenModel?(anchor: ModelAnchor): void;
   onStop?(): void;
   onReconnect?(): void;
   onRename?(): void;
@@ -82,7 +83,15 @@ export function SessionHeader({
           <button
             type="button"
             aria-label="模型与思考级别"
-            onClick={onOpenModel}
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              onOpenModel({
+                top: rect.top,
+                left: rect.left,
+                width: rect.width,
+                height: rect.height,
+              });
+            }}
             className="rounded-md border border-[var(--mpi-border)] px-2.5 py-1 text-xs text-neutral-200 transition hover:bg-[var(--mpi-hover)]"
           >
             模型

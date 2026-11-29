@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import type { ModelState } from "../../src/shared/session.js";
 import { Composer } from "../../client/src/components/Composer.js";
+import { useSessionStore } from "../../client/src/store/session.js";
 
 const DRAFT_KEY = "m-pi:draft:s1";
 
@@ -29,6 +31,7 @@ function setup(props: Partial<Parameters<typeof Composer>[0]> = {}) {
 
 beforeEach(() => {
   localStorage.clear();
+  useSessionStore.setState({ modelStates: new Map() });
 });
 
 it("输入文本按 Enter 调 onSend 并清空输入框", () => {
@@ -135,4 +138,46 @@ it("连接未打开时不发送，提示未发送并保留草稿", () => {
   expect(textarea.value).toBe("还没连上");
   expect(localStorage.getItem(DRAFT_KEY)).toBe("还没连上");
   expect(screen.getByRole("status").textContent).toContain("未连接，消息未发送");
+});
+
+it("chip 读取共享 modelStates 并随 store 更新", async () => {
+  const state: ModelState = {
+    models: [{ provider: "anthropic", modelId: "claude-sonnet-4" }],
+    current: { provider: "anthropic", modelId: "claude-sonnet-4" },
+    thinkingLevels: ["low", "high"],
+    currentThinkingLevel: "low",
+  };
+  useSessionStore.setState({ modelStates: new Map([["s1", state]]) });
+
+  render(
+    <Composer sessionId="s1" status="completed-read" onSend={vi.fn()} onStop={vi.fn()} />,
+  );
+
+  const chip = await screen.findByTestId("composer-model");
+  expect(chip).toHaveTextContent("anthropic/claude-sonnet-4 · 思考 low");
+
+  act(() => {
+    useSessionStore.setState({
+      modelStates: new Map([["s1", { ...state, currentThinkingLevel: "high" }]]),
+    });
+  });
+  expect(chip).toHaveTextContent("思考 high");
+});
+
+it("当前模型不可用时 chip 保留原值并标警告", async () => {
+  const state: ModelState = {
+    models: [{ provider: "anthropic", modelId: "claude-sonnet-4" }],
+    current: { provider: "relay", modelId: "ghost" },
+    thinkingLevels: [],
+    currentThinkingLevel: null,
+  };
+  useSessionStore.setState({ modelStates: new Map([["s1", state]]) });
+
+  render(
+    <Composer sessionId="s1" status="completed-read" onSend={vi.fn()} onStop={vi.fn()} />,
+  );
+
+  const chip = await screen.findByTestId("composer-model");
+  expect(chip).toHaveTextContent("relay/ghost");
+  expect(chip).toHaveAttribute("data-unavailable", "true");
 });

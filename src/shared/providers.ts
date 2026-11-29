@@ -1,0 +1,147 @@
+/** pi `models.json` 支持的供应商协议。 */
+export type ProviderApi =
+  | "openai-completions"
+  | "openai-responses"
+  | "anthropic-messages"
+  | "google-generative-ai"
+  | "azure-openai-responses";
+
+export interface ModelCost {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export interface ProviderModel {
+  id: string;
+  name?: string;
+  reasoning?: boolean;
+  input?: Array<"text" | "image">;
+  contextWindow?: number;
+  maxTokens?: number;
+  cost?: ModelCost;
+  thinkingLevelMap?: Record<string, string | null>;
+  /** 未建模字段；序列化时浅合并回模型对象。 */
+  advanced?: Record<string, unknown>;
+}
+
+export interface ProviderConfig {
+  id: string;
+  name?: string;
+  api: ProviderApi;
+  baseUrl: string;
+  apiKey?: string;
+  models: ProviderModel[];
+  /** 未建模字段；序列化时浅合并回供应商对象。 */
+  advanced?: Record<string, unknown>;
+}
+
+export type ValidationIssueLevel = "error" | "warning";
+
+export interface ValidationIssue {
+  level: ValidationIssueLevel;
+  /** 例如 `id`、`baseUrl`、`models[0].input`、`advanced.baseUrl`。 */
+  path: string;
+  message: string;
+}
+
+/** 数值字段的来源，仅用于 UI 徽章，不写进 models.json。 */
+export type SourceKind = "provider" | "catalog" | "default" | "manual";
+
+export type SourceField = "contextWindow" | "maxTokens" | "input" | "reasoning" | "cost";
+
+export type ProviderSources = {
+  [providerId: string]: {
+    [modelId: string]: Partial<Record<SourceField, SourceKind>>;
+  };
+};
+
+/** 拉取模型列表后归一化的模型，带主来源与逐字段来源。 */
+export interface FetchedModel {
+  id: string;
+  name?: string;
+  reasoning?: boolean;
+  input?: Array<"text" | "image">;
+  contextWindow?: number;
+  maxTokens?: number;
+  cost?: ModelCost;
+  thinkingLevelMap?: Record<string, string | null>;
+  source: SourceKind;
+  sources?: Record<string, SourceKind>;
+}
+
+export type ProviderFileState = "absent" | "unmanaged" | "managed" | "drift" | "invalid";
+
+export interface ProviderFileInfo {
+  path: string;
+  state: ProviderFileState;
+  /** 当前文件内容哈希；文件不存在或无法读取时为 null。 */
+  revision: string | null;
+  /** `invalid` 时的错误信息（已脱敏）。 */
+  error?: string;
+}
+
+export interface ExternalProvider {
+  id: string;
+  modelCount: number;
+  name?: string;
+}
+
+export type BackupReason =
+  | "takeover"
+  | "save"
+  | "overwrite-external"
+  | "before-restore"
+  | "failed-save";
+
+export interface BackupInfo {
+  name: string;
+  createdAt: string;
+  reason: BackupReason;
+  size: number;
+  /** 解析失败时为 null，UI 显示「无法解析」。 */
+  modelCount: number | null;
+}
+
+export interface ProvidersResponse {
+  file: ProviderFileInfo;
+  providers: ProviderConfig[];
+  external: ExternalProvider[];
+  backups: BackupInfo[];
+  /** 从 state 文件读，供重开页面后显示来源徽章。 */
+  sources: ProviderSources;
+  warnings?: string[];
+}
+
+export interface TakeoverPreview {
+  file: ProviderFileInfo;
+  /** 接管时将丢弃的字段路径。 */
+  dropped: string[];
+  /** 整条被丢弃的内置/扩展供应商覆盖条目。 */
+  overrides: string[];
+}
+
+export interface SaveResult {
+  file: ProviderFileInfo;
+  /** 非致命提示，例如凭据未在服务环境解析。 */
+  warnings: string[];
+  /** 运行中的会话 id；新配置对它们不立即生效。 */
+  affectedSessions: string[];
+}
+
+export interface FetchModelsRequest {
+  api?: ProviderApi;
+  baseUrl?: string;
+  apiKey?: string;
+  /** 已保存的供应商可以只传 id，服务端从当前文件读连接信息。 */
+  providerId?: string;
+}
+
+export interface TestModelResponse {
+  ok: boolean;
+  reply?: string;
+  latencyMs?: number;
+  model?: string;
+  error?: string;
+}

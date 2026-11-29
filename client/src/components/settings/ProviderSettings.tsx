@@ -1,0 +1,610 @@
+import { useCallback, useEffect, useState } from "react";
+import type {
+  ProviderConfig,
+  ProviderSources,
+  ProvidersResponse,
+  SaveResult,
+  TakeoverPreview,
+} from "@shared/providers.js";
+import {
+  ApiError,
+  createProvider,
+  deleteProvider,
+  fetchProviders,
+  overwriteProviders,
+  restoreProviderBackup,
+  takeoverProviders,
+  testProviderModel,
+  updateProvider,
+} from "../../lib/api.js";
+import { EmptyState } from "../EmptyState.js";
+import { BackupList } from "./BackupList.js";
+import {
+  ProviderList,
+  externalKey,
+  providerKey,
+} from "./ProviderList.js";
+import { ProviderDetail, type ProviderDetailSubject } from "./ProviderDetail.js";
+import { ProviderForm } from "./ProviderForm.js";
+import { TakeoverDialog } from "./TakeoverDialog.js";
+
+/** 与 `src/server/providers/schema.ts` 的内置清单保持一致，仅用于前端冲突提示。 */
+const CORE_PROVIDER_IDS: readonly string[] = [
+  "openai",
+  "anthropic",
+  "google",
+  "google-vertex",
+  "xai",
+  "groq",
+  "mistral",
+  "openrouter",
+  "deepseek",
+  "zai",
+  "qwen",
+  "moonshot",
+  "together",
+  "fireworks",
+  "cerebras",
+];
+
+export interface ProviderSettingsProps {
+  /** 测试注入：读取 `GET /api/providers`。 */
+  loadOverview?(): Promise<ProvidersResponse>;
+  /** 以下动作可由测试注入；缺省时调用真实 HTTP API。 */
+  onCreate?(): void;
+  onTakeover?(): void;
+  onReload?(): void;
+  onOverwrite?(): void;
+  onRestore?(): void;
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) return error.message;
+  if (error instanceof Error && error.message) return error.message;
+  return "供应商配置加载失败";
+}
+
+interface SaveNotice {
+  verb: string;
+  warnings: string[];
+  affectedSessions: string[];
+}
+
+function ActionButton({
+  label,
+  title,
+  onClick,
+}: {
+  label: string;
+  title?: string;
+  onClick?: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      onClick={onClick}
+      disabled={onClick === undefined}
+      className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      {label}
+    </button>
+  );
+}
+
+function StateBanner({
+  data,
+  onCreate,
+  onTakeover,
+  onReload,
+  onOverwrite,
+  onRestore,
+}: {
+  data: ProvidersResponse;
+  onCreate?: () => void;
+  onTakeover?: () => void;
+  onReload?: () => void;
+  onOverwrite?: () => void;
+  onRestore?: () => void;
+}) {
+  switch (data.file.state) {
+    case "absent":
+      return (
+        <div role="status" className="border-b border-neutral-800 bg-neutral-900 px-4 py-2 text-sm text-neutral-300">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>尚未创建 models.json，创建配置后将由 m-pi 管理。</span>
+            <ActionButton label="创建配置" onClick={onCreate} />
+          </div>
+        </div>
+      );
+    case "unmanaged":
+      return (
+        <div role="status" className="border-b border-amber-900 bg-amber-950/60 px-4 py-2 text-sm text-amber-200">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>现有 models.json 不由 m-pi 管理；接管前会先备份原文件。</span>
+            <ActionButton label="备份并接管" onClick={onTakeover} />
+          </div>
+        </div>
+      );
+    case "drift":
+      return (
+        <div role="status" className="border-b border-amber-900 bg-amber-950/60 px-4 py-2 text-sm text-amber-200">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>models.json 已在 m-pi 之外被修改，请选择如何处理。</span>
+            <div className="flex gap-2">
+              <ActionButton label="重新加载" onClick={onReload} />
+              <ActionButton label="覆盖" title="覆盖（先备份）" onClick={onOverwrite} />
+              <ActionButton label="还原" title="还原备份" onClick={onRestore} />
+            </div>
+          </div>
+        </div>
+      );
+    case "invalid":
+      return (
+        <div role="alert" className="border-b border-red-900 bg-red-950/60 px-4 py-2 text-sm text-red-200">
+          <p className="font-medium">models.json 解析失败</p>
+          <p className="mt-0.5 break-words text-red-300">
+            {data.file.error ?? "文件内容不是有效的 JSON。"}
+          </p>
+        </div>
+      );
+    case "managed":
+      return (
+        <div role="status" className="border-b border-neutral-800 bg-neutral-900 px-4 py-2 text-sm text-neutral-300">
+          models.json 由 m-pi 管理
+        </div>
+      );
+  }
+}
+
+function resolveSubject(
+  data: ProvidersResponse,
+  selectedKey: string | null,
+): ProviderDetailSubject | null {
+  if (selectedKey === null) return null;
+  const provider = data.providers.find((item) => selectedKey === providerKey(item.id));
+  if (provider !== undefined) return { kind: "provider", provider };
+  const external = data.external.find((item) => selectedKey === externalKey(item.id));
+  if (external !== undefined) return { kind: "external", external };
+  return null;
+}
+
+function reservedProviderIds(data: ProvidersResponse): Set<string> {
+  return new Set<string>([
+    ...CORE_PROVIDER_IDS,
+    ...data.external.map((item) => item.id),
+  ]);
+}
+
+export function ProviderSettings({
+  loadOverview,
+  onCreate,
+  onTakeover,
+  onReload,
+  onOverwrite,
+  onRestore,
+}: ProviderSettingsProps) {
+  const [data, setData] = useState<ProvidersResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const [takeover, setTakeover] = useState<TakeoverPreview | null>(null);
+  const [showBackups, setShowBackups] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<SaveNotice | null>(null);
+  const [pendingEdit, setPendingEdit] = useState<{
+    id: string;
+    provider: ProviderConfig;
+    sources: ProviderSources;
+  } | null>(null);
+  /** 新建表单的草稿；drift 重载会卸载表单，用它恢复并供「覆盖」提交。 */
+  const [newDraft, setNewDraft] = useState<{
+    provider: ProviderConfig;
+    sources: ProviderSources;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    const load = loadOverview ?? fetchProviders;
+    void Promise.resolve()
+      .then(() => load())
+      .then(
+        (value) => {
+          if (cancelled) return;
+          setData(value);
+          setLoading(false);
+        },
+        (err: unknown) => {
+          if (cancelled) return;
+          setError(errorMessage(err));
+          setLoading(false);
+        },
+      );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loadOverview, reloadToken]);
+
+  const reload = useCallback((): void => {
+    setReloadToken((token) => token + 1);
+  }, []);
+
+  if (loading) {
+    return <EmptyState className="flex-1" title="正在加载供应商配置…" />;
+  }
+
+  if (error !== null || data === null) {
+    return (
+      <div
+        role="alert"
+        className="flex items-center justify-between gap-3 bg-red-950/70 px-4 py-2 text-sm text-red-200"
+      >
+        <span className="min-w-0 break-words">{error ?? "供应商配置加载失败"}</span>
+        <button
+          type="button"
+          onClick={reload}
+          className="shrink-0 rounded border border-red-800 px-2 py-0.5 hover:bg-red-900"
+        >
+          重试
+        </button>
+      </div>
+    );
+  }
+
+  const sources: ProviderSources = data.sources ?? {};
+  const overview = data;
+  const subject = resolveSubject(data, selectedKey);
+  const revision = data.file.revision;
+  const canEdit = data.file.state === "managed" && revision !== null;
+  const reservedIds = reservedProviderIds(data);
+  const existingIds = new Set(data.providers.map((provider) => provider.id));
+
+  async function beginTakeover(): Promise<void> {
+    setActionError(null);
+    try {
+      const preview = await takeoverProviders({
+        dryRun: true,
+        revision: overview.file.revision,
+      });
+      setTakeover(preview);
+    } catch (takeoverError) {
+      setActionError(errorMessage(takeoverError));
+    }
+  }
+
+  async function confirmTakeover(): Promise<void> {
+    setActionError(null);
+    try {
+      await takeoverProviders({
+        dryRun: false,
+        revision: overview.file.revision,
+      });
+      setTakeover(null);
+      reload();
+    } catch (takeoverError) {
+      setActionError(errorMessage(takeoverError));
+      setTakeover(null);
+    }
+  }
+
+  function noticeFrom(verb: string, result: SaveResult): void {
+    setNotice({
+      verb,
+      warnings: result.warnings ?? [],
+      affectedSessions: result.affectedSessions ?? [],
+    });
+  }
+
+  /** 保存时遇到 409 drift：重新加载概览（草稿仍在 pendingEdit/newDraft 里），让恢复条出现。 */
+  function reloadOnDrift(error: unknown): void {
+    if (error instanceof ApiError && error.code === "drift") reload();
+  }
+
+  async function saveNewProvider(
+    provider: ProviderConfig,
+    nextSources: ProviderSources,
+  ): Promise<SaveResult> {
+    if (revision === null) throw new Error("当前文件不可写");
+    setNotice(null);
+    try {
+      const result = await createProvider(provider, revision, nextSources);
+      setCreating(false);
+      setNewDraft(null);
+      setSelectedKey(providerKey(provider.id));
+      noticeFrom("已保存", result);
+      reload();
+      return result;
+    } catch (saveError) {
+      // 新建草稿还留在 newDraft，drift 的「覆盖」可以提交它。
+      reloadOnDrift(saveError);
+      throw saveError;
+    }
+  }
+
+  async function saveExistingProvider(
+    provider: ProviderConfig,
+    nextSources: ProviderSources,
+  ): Promise<SaveResult> {
+    if (subject?.kind !== "provider" || revision === null) {
+      throw new Error("当前文件不可写");
+    }
+    const originalId = subject.provider.id;
+    setNotice(null);
+    try {
+      const result = await updateProvider(originalId, provider, revision, nextSources);
+      setPendingEdit(null);
+      setSelectedKey(providerKey(provider.id));
+      noticeFrom("已保存", result);
+      reload();
+      return result;
+    } catch (saveError) {
+      // 保留 pendingEdit：drift 恢复条的「覆盖」会带上这份草稿。
+      reloadOnDrift(saveError);
+      throw saveError;
+    }
+  }
+
+  async function deleteSelectedProvider(): Promise<void> {
+    if (subject?.kind !== "provider" || revision === null) {
+      throw new Error("当前文件不可写");
+    }
+    setNotice(null);
+    try {
+      const result = await deleteProvider(subject.provider.id, revision);
+      setPendingEdit(null);
+      setSelectedKey(null);
+      noticeFrom("已删除", result);
+      reload();
+    } catch (deleteError) {
+      reloadOnDrift(deleteError);
+      throw deleteError;
+    }
+  }
+
+  function selectProvider(key: string | null): void {
+    setSelectedKey(key);
+    setPendingEdit(null);
+    setNotice(null);
+  }
+
+  function handleDraftChange(
+    provider: ProviderConfig,
+    nextSources: ProviderSources,
+  ): void {
+    if (subject?.kind !== "provider") return;
+    setPendingEdit({ id: subject.provider.id, provider, sources: nextSources });
+  }
+
+  async function overwriteDrift(): Promise<void> {
+    setActionError(null);
+    if (revision === null) {
+      setActionError("当前文件不可写");
+      return;
+    }
+    // 完整列表 = 已加载的 overview + 尚未保存的当前编辑/新建草稿。
+    const nextProviders = overview.providers.map((existing) =>
+      (pendingEdit !== null && pendingEdit.id === existing.id
+        ? pendingEdit.provider
+        : existing));
+    let draftProviderId: string | null = null;
+    let draftSources: ProviderSources[string] | undefined;
+    if (creating && newDraft !== null) {
+      // 新建供应商不在 overview 里：drift 重载后按草稿追加。
+      if (!nextProviders.some((provider) => provider.id === newDraft.provider.id)) {
+        nextProviders.push(newDraft.provider);
+      }
+      draftProviderId = newDraft.provider.id;
+      draftSources = newDraft.sources[draftProviderId];
+    } else if (pendingEdit !== null) {
+      draftProviderId = pendingEdit.provider.id;
+      draftSources = pendingEdit.sources[draftProviderId];
+    }
+    // 外部修改后旧来源已失效（spec §9.3）：只带草稿自己在本次编辑中产生的来源。
+    const nextSources = draftProviderId === null || draftSources === undefined
+      || Object.keys(draftSources).length === 0
+      ? undefined
+      : { [draftProviderId]: draftSources };
+    try {
+      const result = await overwriteProviders(nextProviders, revision, nextSources);
+      setPendingEdit(null);
+      setNewDraft(null);
+      setCreating(false);
+      noticeFrom("已覆盖", result);
+      reload();
+    } catch (overwriteError) {
+      reloadOnDrift(overwriteError);
+      setActionError(errorMessage(overwriteError));
+    }
+  }
+
+  async function restoreBackup(name: string): Promise<void> {
+    setActionError(null);
+    try {
+      await restoreProviderBackup(name);
+      setShowBackups(false);
+      reload();
+    } catch (restoreError) {
+      setActionError(errorMessage(restoreError));
+    }
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-start justify-between gap-3 border-b border-neutral-800 px-4 py-3">
+        <div className="min-w-0">
+          <h1 className="text-sm font-semibold text-neutral-100">供应商</h1>
+          <p className="mt-0.5 break-all font-mono text-xs text-neutral-500">{data.file.path}</p>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          {canEdit ? (
+            <button
+              type="button"
+              onClick={() => {
+                setCreating(true);
+                setNewDraft(null);
+                setActionError(null);
+              }}
+              className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800"
+            >
+              新建供应商
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setShowBackups(true)}
+            className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800"
+          >
+            备份{data.backups.length === 0 ? "" : `（${data.backups.length}）`}
+          </button>
+        </div>
+      </div>
+
+      <StateBanner
+        data={data}
+        onCreate={onCreate ?? (() => void beginTakeover())}
+        onTakeover={onTakeover ?? (() => void beginTakeover())}
+        onReload={onReload ?? reload}
+        onOverwrite={onOverwrite ?? (() => void overwriteDrift())}
+        onRestore={onRestore ?? (() => setShowBackups(true))}
+      />
+
+      {actionError === null ? null : (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-red-900 bg-red-950/60 px-4 py-2 text-sm text-red-200"
+        >
+          <span className="min-w-0 break-words">{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="shrink-0 rounded border border-red-800 px-2 py-0.5 hover:bg-red-900"
+          >
+            关闭
+          </button>
+        </div>
+      )}
+
+      {notice === null ? null : (
+        <div
+          role="status"
+          className="border-b border-emerald-900 bg-emerald-950/40 px-4 py-2 text-sm text-emerald-200"
+        >
+          <p className="font-medium">{notice.verb}。新会话生效</p>
+          {notice.warnings.length === 0 ? null : (
+            <ul className="mt-1 space-y-1 text-xs text-amber-200">
+              {notice.warnings.map((warning, index) => (
+                <li key={`${index}:${warning}`} className="break-words">{warning}</li>
+              ))}
+            </ul>
+          )}
+          {notice.affectedSessions.length === 0 ? null : (
+            <p className="mt-1 text-xs text-amber-200">
+              受影响的运行中会话：{notice.affectedSessions.join("、")}。请重开这些会话（不会自动中断）。
+            </p>
+          )}
+        </div>
+      )}
+
+      {data.warnings === undefined || data.warnings.length === 0 ? null : (
+        <ul className="border-b border-amber-900 bg-amber-950/40 px-4 py-2 text-xs text-amber-200">
+          {data.warnings.map((warning, index) => (
+            <li key={`${index}:${warning}`} className="break-words">{warning}</li>
+          ))}
+        </ul>
+      )}
+
+      <div className="flex min-h-0 flex-1">
+        <div className="w-64 shrink-0">
+          <ProviderList
+            providers={data.providers}
+            external={data.external}
+            selectedKey={selectedKey}
+            sources={sources}
+            fileState={data.file.state}
+            onSelect={selectProvider}
+          />
+        </div>
+        <div className="min-w-0 flex-1 overflow-y-auto">
+          {creating ? (
+            <ProviderForm
+              initial={null}
+              draftSeed={newDraft?.provider}
+              sources={newDraft === null ? sources : { ...sources, ...newDraft.sources }}
+              reservedIds={reservedIds}
+              existingIds={existingIds}
+              onSave={saveNewProvider}
+              onCancel={() => {
+                setCreating(false);
+                setNewDraft(null);
+              }}
+              onDraftChange={(provider, draftSources) =>
+                setNewDraft({ provider, sources: draftSources })}
+            />
+          ) : subject === null ? (
+            <EmptyState title="选择一个供应商查看详情" />
+          ) : (
+            <ProviderDetail
+              key={selectedKey ?? "none"}
+              subject={subject}
+              sources={sources}
+              reservedIds={reservedIds}
+              existingIds={existingIds}
+              onSave={canEdit ? saveExistingProvider : undefined}
+              onDelete={canEdit ? deleteSelectedProvider : undefined}
+              onDraftChange={canEdit ? handleDraftChange : undefined}
+              onDraftDiscard={canEdit ? () => setPendingEdit(null) : undefined}
+              onTestModel={
+                subject.kind === "provider"
+                  ? (modelId) => testProviderModel(subject.provider.id, modelId)
+                  : undefined
+              }
+              hasUnsavedChanges={pendingEdit !== null}
+            />
+          )}
+        </div>
+      </div>
+
+      {takeover === null ? null : (
+        <TakeoverDialog
+          preview={takeover}
+          onConfirm={confirmTakeover}
+          onCancel={() => setTakeover(null)}
+        />
+      )}
+
+      {showBackups ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="backups-title"
+            className="max-h-[80vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-neutral-700 bg-neutral-900 p-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="backups-title" className="text-base font-semibold text-neutral-100">
+                备份
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowBackups(false)}
+                className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 hover:bg-neutral-800"
+              >
+                关闭
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-neutral-500">备份不会自动清理，需要时可手动还原。</p>
+            <div className="mt-3">
+              <BackupList backups={data.backups} onRestore={restoreBackup} />
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

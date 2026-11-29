@@ -47,14 +47,17 @@ test("命令面板、模型选择器、终端命令提示与扩展确认", async
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
 
-  // `/model` 打开模型与思考级别选择器。
+  // `/model` 打开模型与思考级别选择器（锚定两栏浮层）。
   await composer.fill("/model");
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
   await page.keyboard.press("Enter");
   const modelDialog = page.getByRole("dialog", { name: "模型与思考级别" });
   await expect(modelDialog).toBeVisible();
-  await expect(modelDialog.getByRole("combobox", { name: "模型" })).toHaveValue("0");
+  await expect(modelDialog.getByRole("listbox", { name: "模型" })).toBeVisible();
+  await expect(
+    modelDialog.getByRole("option", { name: /anthropic\/claude-sonnet-4/ }),
+  ).toBeVisible();
   await modelDialog.getByRole("button", { name: "关闭模型选择器" }).click();
   await expect(modelDialog).toBeHidden();
 
