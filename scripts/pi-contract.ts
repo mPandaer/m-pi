@@ -104,6 +104,7 @@ function probeConfig(piPath: string, dbPath: string, logDir: string): Config {
     dbPath,
     logDir,
     secureCookie: false,
+    piAgentDir: join(homedir(), ".pi", "agent"),
   };
 }
 

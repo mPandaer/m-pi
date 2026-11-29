@@ -4,9 +4,16 @@ import { dirname, isAbsolute, join } from "node:path";
 
 export interface PasswordRecord { algo: "scrypt"; salt: string; hash: string }
 
+export interface NewSessionDefaults {
+  provider: string;
+  modelId: string;
+  thinkingLevel?: string;
+}
+
 export interface ConfigFile {
   host: string; port: number; password?: PasswordRecord; cookieSecret: string;
   piPath: string; dbPath: string; logDir: string; secureCookie: boolean;
+  piAgentDir: string; newSessionDefaults?: NewSessionDefaults | null;
 }
 
 export type Config = ConfigFile & { password: PasswordRecord };
@@ -63,6 +70,8 @@ function baseConfig(): ConfigFile {
     logDir: "~/.local/state/m-pi/logs",
     cookieSecret: randomBytes(32).toString("base64url"),
     secureCookie: false,
+    // 占位；默认值依赖 HOME 或 PI_CODING_AGENT_DIR，在 defaultConfig/loadConfig 中解析。
+    piAgentDir: "",
   };
 }
 
@@ -72,6 +81,7 @@ export function defaultConfig(env: NodeJS.ProcessEnv = process.env): ConfigFile 
     ...defaults,
     dbPath: expandHome(defaults.dbPath, env),
     logDir: expandHome(defaults.logDir, env),
+    piAgentDir: env.PI_CODING_AGENT_DIR ?? join(homeDir(env), ".pi", "agent"),
   };
 }
 
@@ -94,6 +104,27 @@ function validatePassword(raw: Record<string, unknown>, path: string, requirePas
     throw invalid(path, "password 必须是含非空 salt 与 hash 的 scrypt 记录");
   }
   return { algo: "scrypt", salt: value.salt, hash: value.hash };
+}
+
+function validateNewSessionDefaults(raw: unknown, path: string): NewSessionDefaults | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (!isRecord(raw)) throw invalid(path, "newSessionDefaults 必须是对象或 null");
+  if (typeof raw.provider !== "string" || raw.provider.length === 0) {
+    throw invalid(path, "newSessionDefaults.provider 必须是非空字符串");
+  }
+  if (typeof raw.modelId !== "string" || raw.modelId.length === 0) {
+    throw invalid(path, "newSessionDefaults.modelId 必须是非空字符串");
+  }
+  if (raw.thinkingLevel !== undefined &&
+      (typeof raw.thinkingLevel !== "string" || raw.thinkingLevel.length === 0)) {
+    throw invalid(path, "newSessionDefaults.thinkingLevel 必须是非空字符串");
+  }
+  return {
+    provider: raw.provider,
+    modelId: raw.modelId,
+    ...(raw.thinkingLevel === undefined ? {} : { thinkingLevel: raw.thinkingLevel }),
+  };
 }
 
 export function loadConfig(configPath?: string, options: LoadConfigOptions = {}): ConfigFile {
@@ -123,6 +154,16 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
   if (!isAbsolute(dbPath)) throw invalid(path, "dbPath 必须是绝对路径或以 ~/ 开头");
   if (!isAbsolute(logDir)) throw invalid(path, "logDir 必须是绝对路径或以 ~/ 开头");
 
+  let piAgentDir: string;
+  if (parsed.piAgentDir === undefined) {
+    piAgentDir = env.PI_CODING_AGENT_DIR ?? join(homeDir(env), ".pi", "agent");
+  } else {
+    piAgentDir = expandHome(stringField(parsed, "piAgentDir", "", path), env);
+  }
+  if (!isAbsolute(piAgentDir)) throw invalid(path, "piAgentDir 必须是绝对路径或以 ~/ 开头");
+
+  const newSessionDefaults = validateNewSessionDefaults(parsed.newSessionDefaults, path);
+
   const port = parsed.port === undefined ? defaults.port : parsed.port;
   if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw invalid(path, "port 必须是 1 至 65535 的整数");
@@ -139,7 +180,8 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
   const config: ConfigFile = {
     ...defaults,
     ...(parsed as Partial<ConfigFile>),
-    host, port, dbPath, logDir, piPath, secureCookie, cookieSecret,
+    host, port, dbPath, logDir, piPath, secureCookie, cookieSecret, piAgentDir,
+    ...(newSessionDefaults === undefined ? {} : { newSessionDefaults }),
     ...(password ? { password } : {}),
   };
   if (missingSecret) saveConfig(path, config);

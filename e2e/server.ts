@@ -189,6 +189,7 @@ const config: Config = {
   dbPath,
   logDir,
   secureCookie: false,
+  piAgentDir: join(tempDir, "agent"),
 };
 
 const db = openDatabase(dbPath);

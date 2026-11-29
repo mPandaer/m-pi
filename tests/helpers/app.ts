@@ -37,6 +37,8 @@ export function makeTestContext(options: { scenario?: unknown; outboundOptions?:
     dbPath,
     logDir,
     secureCookie: false,
+    piAgentDir: join(dir, "agent"),
+    newSessionDefaults: null,
   };
   const db = openDatabase(dbPath);
   let nowMs = Date.parse("2026-01-01T00:00:00.000Z");

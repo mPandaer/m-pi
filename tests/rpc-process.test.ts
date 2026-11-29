@@ -7,6 +7,7 @@ import {
   assertPiVersion,
   closePi,
   helperExtensionPath,
+  piEnv,
   spawnPi,
   UnsupportedPiError,
 } from "../src/server/rpc/process.js";
@@ -47,6 +48,14 @@ it("stderr 写入会话日志，进程组随 close 一起结束", async () => {
     expect(alive).toBe(false);
   }
 }, 15_000);
+
+it("agentDir 注入 PI_CODING_AGENT_DIR，且不覆盖显式 env", () => {
+  expect(piEnv({ FOO: "1" } as NodeJS.ProcessEnv, "/tmp/agent"))
+    .toEqual({ FOO: "1", PI_CODING_AGENT_DIR: "/tmp/agent" });
+  expect(piEnv({ PI_CODING_AGENT_DIR: "/old" } as NodeJS.ProcessEnv, "/new"))
+    .toEqual({ PI_CODING_AGENT_DIR: "/new" });
+  expect(piEnv({ FOO: "1" } as NodeJS.ProcessEnv, undefined)).toEqual({ FOO: "1" });
+});
 
 it("helper 路径指向安装目录内的固定文件", () => {
   expect(helperExtensionPath()).toMatch(/extensions\/m-pi-helper\.js$/);

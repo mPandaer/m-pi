@@ -24,6 +24,8 @@ export interface SpawnPiOptions {
   logPath: string;
   // 子进程环境；默认继承当前进程。隔离冒烟用它注入临时 HOME。
   env?: NodeJS.ProcessEnv;
+  // pi agent 目录；用于注入 PI_CODING_AGENT_DIR，避免会话与设置页读写不同文件。
+  agentDir?: string;
   onLine: (line: string) => void;
   onRequest?: (id: number, type: string) => void;
   onExit: (code: number | null, signal: NodeJS.Signals | null) => void;
@@ -48,13 +50,18 @@ export class UnsupportedPiError extends Error {
   }
 }
 
+export function piEnv(env: NodeJS.ProcessEnv, agentDir: string | undefined): NodeJS.ProcessEnv {
+  if (agentDir === undefined) return env;
+  return { ...env, PI_CODING_AGENT_DIR: agentDir };
+}
+
 export function spawnPi(options: SpawnPiOptions): PiProcess {
   const child = spawn(
     options.launcher.path,
     [...options.launcher.args, ...options.sessionArgs],
     {
       cwd: options.cwd,
-      env: options.env ?? process.env,
+      env: piEnv(options.env ?? process.env, options.agentDir),
       stdio: ["pipe", "pipe", "pipe"],
       detached: true,
     },

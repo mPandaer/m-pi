@@ -513,6 +513,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       cwd: launcher.cwd ?? session.projectPath,
       sessionArgs,
       logPath: join(config.logDir, `${session.id}.log`),
+      agentDir: config.piAgentDir,
       onLine: (line) => handleLine(session, line),
       onRequest: (id, type) => {
         if (type === "prompt") session.promptRequestId = id;

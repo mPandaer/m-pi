@@ -94,10 +94,12 @@ describe("loadConfig", () => {
       cookieSecret: "s",
       dbPath: "/var/lib/m-pi/m-pi.db",
       logDir: "/var/log/m-pi",
+      piAgentDir: "/var/lib/m-pi/agent",
     });
     const cfg = loadConfig(undefined, { env: { M_PI_CONFIG: file } });
     expect(cfg.dbPath).toBe("/var/lib/m-pi/m-pi.db");
     expect(cfg.logDir).toBe("/var/log/m-pi");
+    expect(cfg.piAgentDir).toBe("/var/lib/m-pi/agent");
   });
 
   it("拒绝相对 dbPath、相对 logDir 和越界端口", () => {
@@ -129,6 +131,42 @@ describe("loadConfig", () => {
     expect(() => loadConfig(bad, { requirePassword: false })).toThrow(ConfigError);
     const emptyHash = writeConfig({ cookieSecret: "s", password: { algo: "scrypt", salt: "x", hash: "" } });
     expect(() => loadConfig(emptyHash)).toThrow(ConfigError);
+  });
+});
+
+describe("piAgentDir", () => {
+  it("piAgentDir 默认 ~/.pi/agent，可显式覆盖", () => {
+    const defaults = defaultConfig({ HOME: "/home/u" } as NodeJS.ProcessEnv);
+    expect(defaults.piAgentDir).toBe("/home/u/.pi/agent");
+    expect(defaultConfig({ HOME: "/home/u", PI_CODING_AGENT_DIR: "/srv/agent" }).piAgentDir)
+      .toBe("/srv/agent");
+    const file = writeConfig({
+      password, cookieSecret: "s", dbPath: "/tmp/m-pi.db", logDir: "/tmp/m-pi-logs",
+      piAgentDir: "~/custom-agent",
+    });
+    expect(loadConfig(file, { env: { HOME: "/home/u" } as NodeJS.ProcessEnv }).piAgentDir)
+      .toBe("/home/u/custom-agent");
+  });
+});
+
+describe("newSessionDefaults", () => {
+  it("newSessionDefaults 只接受 provider/modelId/可选 thinkingLevel", () => {
+    const ok = writeConfig({
+      password, cookieSecret: "s", dbPath: "/tmp/m-pi.db", logDir: "/tmp/m-pi-logs",
+      newSessionDefaults: { provider: "relay", modelId: "m1" },
+    });
+    expect(loadConfig(ok).newSessionDefaults).toEqual({ provider: "relay", modelId: "m1" });
+    const withThinking = writeConfig({
+      password, cookieSecret: "s", dbPath: "/tmp/m-pi.db", logDir: "/tmp/m-pi-logs",
+      newSessionDefaults: { provider: "relay", modelId: "m1", thinkingLevel: "high", extra: true },
+    });
+    expect(loadConfig(withThinking).newSessionDefaults)
+      .toEqual({ provider: "relay", modelId: "m1", thinkingLevel: "high" });
+    const bad = writeConfig({
+      password, cookieSecret: "s", dbPath: "/tmp/m-pi.db", logDir: "/tmp/m-pi-logs",
+      newSessionDefaults: { provider: 1 },
+    });
+    expect(() => loadConfig(bad)).toThrow(/newSessionDefaults/);
   });
 });
 
