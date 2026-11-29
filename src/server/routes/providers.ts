@@ -2,16 +2,37 @@ import { basename } from "node:path";
 import type { FastifyInstance } from "fastify";
 import type { AppDeps } from "../app.js";
 import { HttpError } from "../http-errors.js";
+import {
+  createModelsDevCatalog,
+  type ModelCatalog,
+} from "../providers/catalog.js";
+import {
+  fetchModelsFromProvider,
+  type FetchModelsResult,
+} from "../providers/fetch.js";
+import { modelsDevCachePath } from "../providers/paths.js";
+import { PROVIDER_APIS } from "../providers/schema.js";
 import type { ProviderService } from "../providers/service.js";
 import type {
+  FetchModelsRequest,
+  ProviderApi,
   ProviderConfig,
   ProviderSources,
 } from "../../shared/providers.js";
 
 type Body = Record<string, unknown>;
+type FetchModels = (
+  request: FetchModelsRequest,
+  options: { catalog?: ModelCatalog },
+) => Promise<FetchModelsResult>;
 
 /** 路由需要已装配好的 provider 服务；`buildApp` 负责补默认实现。 */
-export type ProviderRouteDeps = AppDeps & { providerService: ProviderService };
+export type ProviderRouteDeps = AppDeps & {
+  providerService: ProviderService;
+  /** 测试注入：目录与拉取实现。 */
+  modelsCatalog?: ModelCatalog;
+  fetchModels?: FetchModels;
+};
 
 function readBody(value: unknown): Body {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -39,6 +60,66 @@ function optionalRevision(body: Body): string | null | undefined {
     throw new HttpError(400, "invalid-body", "revision 必须是字符串或 null");
   }
   return value;
+}
+
+function optionalString(body: Body, key: string): string | undefined {
+  const value = body[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") {
+    throw new HttpError(400, "invalid-body", `${key} 必须是字符串`);
+  }
+  return value;
+}
+
+const PROVIDER_API_SET: ReadonlySet<string> = new Set(PROVIDER_APIS);
+
+/** fetch-models 请求只做形状校验；连接是否完整在解析后统一校验。 */
+function parseFetchModelsRequest(body: Body): FetchModelsRequest {
+  const request: FetchModelsRequest = {};
+  const providerId = optionalString(body, "providerId");
+  if (providerId !== undefined) {
+    if (providerId === "") throw new HttpError(400, "invalid-body", "providerId 不能为空");
+    request.providerId = providerId;
+  }
+  const api = optionalString(body, "api");
+  if (api !== undefined) {
+    if (!PROVIDER_API_SET.has(api)) {
+      throw new HttpError(400, "invalid-body", "api 不是支持的协议");
+    }
+    request.api = api as ProviderApi;
+  }
+  const baseUrl = optionalString(body, "baseUrl");
+  if (baseUrl !== undefined) request.baseUrl = baseUrl;
+  const apiKey = optionalString(body, "apiKey");
+  if (apiKey !== undefined) request.apiKey = apiKey;
+  return request;
+}
+
+/**
+ * 已保存供应商可以只传 id；请求里显式给出的字段覆盖已保存的连接信息。
+ * 显式空字符串也算「给出」，用于清空已保存的 key。
+ */
+async function resolveFetchModelsRequest(
+  input: FetchModelsRequest,
+  service: ProviderService,
+): Promise<FetchModelsRequest> {
+  let resolved = input;
+  if (input.providerId !== undefined) {
+    const provider = await service.getProvider(input.providerId);
+    if (provider === null) throw new HttpError(404, "not-found", "供应商不存在");
+    resolved = { api: provider.api, baseUrl: provider.baseUrl };
+    if (provider.apiKey !== undefined) resolved.apiKey = provider.apiKey;
+    if (input.api !== undefined) resolved.api = input.api;
+    if (input.baseUrl !== undefined) resolved.baseUrl = input.baseUrl;
+    if (input.apiKey !== undefined) resolved.apiKey = input.apiKey;
+  }
+  if (resolved.api === undefined) {
+    throw new HttpError(400, "validation-failed", "请选择供应商协议");
+  }
+  if (resolved.baseUrl === undefined || resolved.baseUrl.trim() === "") {
+    throw new HttpError(400, "validation-failed", "请填写 Base URL");
+  }
+  return resolved;
 }
 
 function optionalBoolean(body: Body, key: string): boolean | undefined {
@@ -106,6 +187,11 @@ function requireBackupName(body: Body): string {
 
 export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRouteDeps): void {
   const service = deps.providerService;
+  // 目录在进程内复用：首次查找时读缓存/联网，之后不再重复拉取。
+  const catalog = deps.modelsCatalog ?? createModelsDevCatalog({
+    cachePath: modelsDevCachePath(deps.config),
+  });
+  const fetchModels = deps.fetchModels ?? fetchModelsFromProvider;
 
   app.get("/api/providers", async () => {
     return service.getOverview();
@@ -114,6 +200,12 @@ export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRoute
   // 静态路由比 `:id` 更具体，Fastify 会优先匹配；先注册以明确意图。
   app.get("/api/providers/backups", async () => {
     return service.listBackups();
+  });
+
+  app.post("/api/providers/fetch-models", async (request) => {
+    const input = parseFetchModelsRequest(readBody(request.body));
+    const resolved = await resolveFetchModelsRequest(input, service);
+    return fetchModels(resolved, { catalog });
   });
 
   app.get("/api/providers/:id", async (request) => {

@@ -1,0 +1,567 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { HttpError } from "../src/server/http-errors.js";
+import {
+  assertSafeProviderUrl,
+  fetchModelsFromProvider,
+  resolveApiKey,
+} from "../src/server/providers/fetch.js";
+import {
+  createModelsDevCatalog,
+  type ModelCatalog,
+} from "../src/server/providers/catalog.js";
+import type { ProviderService } from "../src/server/providers/service.js";
+import type {
+  BackupInfo,
+  ProviderConfig,
+  ProviderFileInfo,
+  ProvidersResponse,
+  SaveResult,
+  TakeoverPreview,
+} from "../src/shared/providers.js";
+import { login, makeTestContext } from "./helpers/app.js";
+
+const HOST = "localhost:8787";
+const ORIGIN = `http://${HOST}`;
+const DAY = 24 * 60 * 60 * 1000;
+
+function json(body: unknown, init: ResponseInit = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+    ...init,
+  });
+}
+
+function headersOf(init: RequestInit | undefined): Headers {
+  return new Headers(init?.headers);
+}
+
+function tempCachePath(): string {
+  return join(mkdtempSync(join(tmpdir(), "m-pi-models-dev-")), "models-dev.json");
+}
+
+function fakeCatalog(
+  hit: Awaited<ReturnType<ModelCatalog["lookup"]>>,
+): ModelCatalog {
+  return { lookup: async () => hit };
+}
+
+const EMPTY_CATALOG: ModelCatalog = { lookup: async () => null };
+
+it("openai-completions 带 Bearer 并解析 data[].id", async () => {
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const result = await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://127.0.0.1:8317/v1", apiKey: "k" },
+    {
+      catalog: EMPTY_CATALOG,
+      fetchImpl: async (input, init) => {
+        calls.push({ url: String(input), init });
+        return json({ data: [{ id: "m1" }] });
+      },
+    },
+  );
+
+  expect(calls[0]?.url).toBe("http://127.0.0.1:8317/v1/models");
+  expect(headersOf(calls[0]?.init).get("authorization")).toBe("Bearer k");
+  expect(calls[0]?.init?.redirect).toBe("manual");
+  expect(result.models.map((model) => model.id)).toEqual(["m1"]);
+  expect(result.warnings).toEqual([]);
+});
+
+it("openai-responses 使用同一 models 端点与 Bearer", async () => {
+  let requested = "";
+  const result = await fetchModelsFromProvider(
+    { api: "openai-responses", baseUrl: "http://x/v1/", apiKey: "k" },
+    {
+      catalog: EMPTY_CATALOG,
+      fetchImpl: async (input) => {
+        requested = String(input);
+        return json({ data: [{ id: "resp-1" }] });
+      },
+    },
+  );
+  expect(requested).toBe("http://x/v1/models");
+  expect(result.models[0]?.id).toBe("resp-1");
+});
+
+it("anthropic 带 x-api-key + anthropic-version，解析 max_input_tokens", async () => {
+  let requested = "";
+  let init: RequestInit | undefined;
+  const result = await fetchModelsFromProvider(
+    { api: "anthropic-messages", baseUrl: "http://127.0.0.1:8317/v1", apiKey: "sk-ant" },
+    {
+      catalog: EMPTY_CATALOG,
+      fetchImpl: async (input, requestInit) => {
+        requested = String(input);
+        init = requestInit;
+        return json({
+          data: [{
+            id: "claude-x",
+            display_name: "Claude X",
+            max_input_tokens: 200000,
+            max_tokens: 8192,
+          }],
+        });
+      },
+    },
+  );
+
+  expect(requested).toBe("http://127.0.0.1:8317/v1/models");
+  const headers = headersOf(init);
+  expect(headers.get("x-api-key")).toBe("sk-ant");
+  expect(headers.get("anthropic-version")).toBe("2023-06-01");
+  expect(headers.get("authorization")).toBeNull();
+  expect(result.models[0]).toMatchObject({
+    id: "claude-x",
+    name: "Claude X",
+    contextWindow: 200000,
+    maxTokens: 8192,
+    source: "provider",
+  });
+  expect(result.models[0]?.sources).toMatchObject({
+    contextWindow: "provider",
+    maxTokens: "provider",
+  });
+});
+
+it("google-generative-ai 把 key 放查询串并解析 models[]", async () => {
+  let requested = new URL("http://unset");
+  const result = await fetchModelsFromProvider(
+    {
+      api: "google-generative-ai",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      apiKey: "g-key",
+    },
+    {
+      catalog: EMPTY_CATALOG,
+      fetchImpl: async (input) => {
+        requested = new URL(String(input));
+        return json({
+          models: [{
+            name: "models/gemini-2.5-pro",
+            displayName: "Gemini 2.5 Pro",
+            inputTokenLimit: 1048576,
+            outputTokenLimit: 65536,
+          }],
+        });
+      },
+    },
+  );
+
+  expect(requested.pathname).toBe("/v1beta/models");
+  expect(requested.searchParams.get("key")).toBe("g-key");
+  expect(result.models[0]).toMatchObject({
+    id: "gemini-2.5-pro",
+    name: "Gemini 2.5 Pro",
+    contextWindow: 1048576,
+    maxTokens: 65536,
+    source: "provider",
+  });
+});
+
+it("azure-openai-responses 使用 api-key 头并保留 baseUrl 查询串", async () => {
+  let requested = new URL("http://unset");
+  let init: RequestInit | undefined;
+  const result = await fetchModelsFromProvider(
+    {
+      api: "azure-openai-responses",
+      baseUrl: "https://res.openai.azure.com/openai/deployments/dep?api-version=2024-10-21",
+      apiKey: "az-key",
+    },
+    {
+      catalog: EMPTY_CATALOG,
+      fetchImpl: async (input, requestInit) => {
+        requested = new URL(String(input));
+        init = requestInit;
+        return json({ data: [{ id: "az-1" }] });
+      },
+    },
+  );
+
+  expect(requested.pathname).toBe("/openai/deployments/dep/models");
+  expect(requested.searchParams.get("api-version")).toBe("2024-10-21");
+  const headers = headersOf(init);
+  expect(headers.get("api-key")).toBe("az-key");
+  expect(headers.get("authorization")).toBeNull();
+  expect(result.models[0]?.id).toBe("az-1");
+});
+
+it("没有 key 时发无认证请求，且不传 client_version", async () => {
+  let requested = new URL("http://unset");
+  let init: RequestInit | undefined;
+  await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://127.0.0.1:8317/v1" },
+    {
+      catalog: EMPTY_CATALOG,
+      fetchImpl: async (input, requestInit) => {
+        requested = new URL(String(input));
+        init = requestInit;
+        return json({ data: [] });
+      },
+    },
+  );
+  expect(requested.searchParams.has("client_version")).toBe(false);
+  expect(headersOf(init).get("authorization")).toBeNull();
+});
+
+it("$VAR / ${VAR} 从服务环境解析；未设置时不发请求并给出警告", async () => {
+  const seen: Array<string | null> = [];
+  const fetcher = async (_input: string | URL | Request, init?: RequestInit) => {
+    seen.push(headersOf(init).get("authorization"));
+    return json({ data: [] });
+  };
+
+  await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://x/v1", apiKey: "$TEST_KEY" },
+    { catalog: EMPTY_CATALOG, fetchImpl: fetcher, env: { TEST_KEY: "resolved" } },
+  );
+  await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://x/v1", apiKey: "${TEST_KEY}" },
+    { catalog: EMPTY_CATALOG, fetchImpl: fetcher, env: { TEST_KEY: "resolved" } },
+  );
+  expect(seen).toEqual(["Bearer resolved", "Bearer resolved"]);
+
+  const missingFetch = vi.fn(async () => json({ data: [] }));
+  const missing = await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://x/v1", apiKey: "$MISSING_KEY" },
+    { catalog: EMPTY_CATALOG, fetchImpl: missingFetch, env: {} },
+  );
+  expect(missingFetch).not.toHaveBeenCalled();
+  expect(missing.models).toEqual([]);
+  expect(missing.warnings.join("")).toContain("MISSING_KEY");
+});
+
+it("!command 凭据不执行，返回包含「临时」的警告", async () => {
+  const fetchMock = vi.fn(async () => json({ data: [] }));
+  const result = await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://x/v1", apiKey: "!echo key" },
+    { catalog: EMPTY_CATALOG, fetchImpl: fetchMock },
+  );
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(result.warnings.join("")).toContain("临时");
+});
+
+it("resolveApiKey 覆盖字面量、环境变量与命令形式", () => {
+  expect(resolveApiKey("literal", {})).toEqual({ value: "literal" });
+  expect(resolveApiKey("", {})).toEqual({ value: null });
+  expect(resolveApiKey(undefined, {})).toEqual({ value: null });
+  expect(resolveApiKey("$A", { A: "x" })).toEqual({ value: "x" });
+  expect(resolveApiKey("${A}", { A: "x" })).toEqual({ value: "x" });
+  expect(resolveApiKey("$A", {})).toMatchObject({ value: null });
+  expect(resolveApiKey("$A", {}).warning).toContain("A");
+  expect(resolveApiKey("!op read key", {}).warning).toContain("临时");
+});
+
+it("assertSafeProviderUrl 只允许无凭据、无 fragment 的 http(s)", () => {
+  expect(() => assertSafeProviderUrl(new URL("http://127.0.0.1:8317/v1"))).not.toThrow();
+  expect(() => assertSafeProviderUrl(new URL("https://example.com/v1"))).not.toThrow();
+  expect(() => assertSafeProviderUrl(new URL("ftp://example.com/v1"))).toThrow();
+  expect(() => assertSafeProviderUrl(new URL("file:///etc/passwd"))).toThrow();
+  expect(() => assertSafeProviderUrl(new URL("http://user:pass@example.com/v1"))).toThrow();
+  expect(() => assertSafeProviderUrl(new URL("http://example.com/v1#frag"))).toThrow();
+});
+
+it("上游错误、重定向和超大响应都映射为 upstream-error", async () => {
+  const upstream = async (response: Response): Promise<HttpError> => {
+    try {
+      await fetchModelsFromProvider(
+        { api: "openai-completions", baseUrl: "http://x/v1" },
+        { catalog: EMPTY_CATALOG, fetchImpl: async () => response },
+      );
+    } catch (error) {
+      expect(error).toBeInstanceOf(HttpError);
+      return error as HttpError;
+    }
+    throw new Error("预期抛错");
+  };
+
+  const failure = await upstream(new Response("nope", { status: 500 }));
+  expect(failure.statusCode).toBe(502);
+  expect(failure.code).toBe("upstream-error");
+
+  const redirect = await upstream(
+    new Response(null, { status: 302, headers: { location: "http://elsewhere/v1/models" } }),
+  );
+  expect(redirect.statusCode).toBe(502);
+
+  const huge = await upstream(new Response("x".repeat(2 * 1024 * 1024 + 1)));
+  expect(huge.statusCode).toBe(502);
+  expect(huge.message).not.toContain("http://x");
+});
+
+it("目录按 id 全局查找；冲突字段不返回值并标 ambiguous", async () => {
+  const cachePath = tempCachePath();
+  const catalog = createModelsDevCatalog({
+    cachePath,
+    now: () => new Date("2026-01-01T00:00:00.000Z"),
+    fetchImpl: async () => json({
+      alpha: {
+        models: {
+          m1: {
+            id: "m1",
+            name: "M1",
+            reasoning: true,
+            modalities: { input: ["text", "image"] },
+            limit: { context: 1000, output: 100 },
+            cost: { input: 1, output: 2, cache_read: 0.5, cache_write: 0.6 },
+          },
+        },
+      },
+      beta: {
+        models: {
+          m1: { id: "m1", limit: { context: 2000, output: 100 } },
+        },
+      },
+    }),
+  });
+
+  const hit = await catalog.lookup("m1");
+  expect(hit?.ambiguous).toBe(true);
+  // context 冲突 -> 调用方不自动填；output 一致 -> 保留。
+  expect(hit?.values.contextWindow).toBeUndefined();
+  expect(hit?.values.maxTokens).toBe(100);
+  expect(hit?.values.input).toEqual(["text", "image"]);
+  expect(hit?.values.reasoning).toBe(true);
+  expect(hit?.values.cost).toEqual({
+    input: 1,
+    output: 2,
+    cacheRead: 0.5,
+    cacheWrite: 0.6,
+  });
+});
+
+it("目录字段映射完整，缺失的 cost 项补 0", async () => {
+  const catalog = createModelsDevCatalog({
+    cachePath: tempCachePath(),
+    fetchImpl: async () => json({
+      p: {
+        models: {
+          "m2": {
+            id: "m2",
+            limit: { context: 64000, output: 4096 },
+            modalities: { input: ["text"] },
+            reasoning: false,
+            cost: { input: 3, output: 4 },
+          },
+        },
+      },
+    }),
+  });
+  const hit = await catalog.lookup("m2");
+  expect(hit).toEqual({
+    ambiguous: false,
+    ambiguousFields: [],
+    values: {
+      contextWindow: 64000,
+      maxTokens: 4096,
+      input: ["text"],
+      reasoning: false,
+      cost: { input: 3, output: 4, cacheRead: 0, cacheWrite: 0 },
+    },
+  });
+  expect(await catalog.lookup("unknown")).toBeNull();
+});
+
+it("目录缓存 7 天：新鲜缓存不联网，过期后用旧缓存兜底", async () => {
+  const cachePath = tempCachePath();
+  let calls = 0;
+  let offline = false;
+  const fetchImpl = async () => {
+    calls += 1;
+    if (offline) throw new Error("offline");
+    return json({ p: { models: { m1: { id: "m1", limit: { context: 10, output: 5 } } } } });
+  };
+  const start = Date.parse("2026-01-01T00:00:00.000Z");
+
+  const first = createModelsDevCatalog({
+    cachePath,
+    fetchImpl,
+    now: () => new Date(start),
+  });
+  expect((await first.lookup("m1"))?.values.contextWindow).toBe(10);
+  expect(calls).toBe(1);
+  const cache = JSON.parse(readFileSync(cachePath, "utf8")) as { fetchedAt: string };
+  expect(cache.fetchedAt).toBe("2026-01-01T00:00:00.000Z");
+
+  const fresh = createModelsDevCatalog({
+    cachePath,
+    fetchImpl,
+    now: () => new Date(start + DAY),
+  });
+  expect((await fresh.lookup("m1"))?.values.contextWindow).toBe(10);
+  expect(calls).toBe(1);
+
+  offline = true;
+  const stale = createModelsDevCatalog({
+    cachePath,
+    fetchImpl,
+    now: () => new Date(start + 8 * DAY),
+  });
+  expect((await stale.lookup("m1"))?.values.contextWindow).toBe(10);
+  expect(calls).toBe(2);
+});
+
+it("没有缓存且网络失败时目录返回 null", async () => {
+  const catalog = createModelsDevCatalog({
+    cachePath: tempCachePath(),
+    fetchImpl: async () => {
+      throw new Error("offline");
+    },
+  });
+  expect(await catalog.lookup("m1")).toBeNull();
+});
+
+it("三层来源：供应商有值优先，其次目录，最后 pi 默认", async () => {
+  const fetchImpl = async () => json({ data: [{ id: "m1" }] });
+  const catalog = fakeCatalog({
+    ambiguous: false,
+    ambiguousFields: [],
+    values: {
+      contextWindow: 64000,
+      maxTokens: 4096,
+      input: ["text"],
+      reasoning: true,
+      cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+    },
+  });
+
+  const fromCatalog = await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://x/v1" },
+    { catalog, fetchImpl },
+  );
+  expect(fromCatalog.models[0]).toMatchObject({
+    id: "m1",
+    contextWindow: 64000,
+    maxTokens: 4096,
+    input: ["text"],
+    reasoning: true,
+    cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+    source: "catalog",
+    sources: {
+      contextWindow: "catalog",
+      maxTokens: "catalog",
+      input: "catalog",
+      reasoning: "catalog",
+      cost: "catalog",
+    },
+  });
+
+  const fromDefaults = await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://x/v1" },
+    { catalog: EMPTY_CATALOG, fetchImpl },
+  );
+  expect(fromDefaults.models[0]).toMatchObject({
+    id: "m1",
+    contextWindow: 128000,
+    maxTokens: 16384,
+    source: "default",
+    sources: { contextWindow: "default", maxTokens: "default" },
+  });
+  expect(fromDefaults.models[0]?.input).toBeUndefined();
+
+  const provider = await fetchModelsFromProvider(
+    { api: "anthropic-messages", baseUrl: "http://x/v1", apiKey: "k" },
+    {
+      catalog,
+      fetchImpl: async () => json({
+        data: [{ id: "claude", max_input_tokens: 200000, max_tokens: 8192 }],
+      }),
+    },
+  );
+  expect(provider.models[0]).toMatchObject({
+    id: "claude",
+    contextWindow: 200000,
+    maxTokens: 8192,
+    source: "provider",
+    sources: { contextWindow: "provider", maxTokens: "provider", input: "catalog" },
+  });
+});
+
+it("目录冲突时只用无冲突字段并给出警告", async () => {
+  const catalog = fakeCatalog({
+    ambiguous: true,
+    ambiguousFields: ["contextWindow"],
+    values: { maxTokens: 4096 },
+  });
+  const result = await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://x/v1" },
+    { catalog, fetchImpl: async () => json({ data: [{ id: "m1" }] }) },
+  );
+  expect(result.models[0]).toMatchObject({
+    id: "m1",
+    contextWindow: 128000,
+    maxTokens: 4096,
+    source: "catalog",
+    sources: { contextWindow: "default", maxTokens: "catalog" },
+  });
+  expect(result.warnings.join("")).toContain("m1");
+});
+
+it("POST /api/providers/fetch-models 从已保存供应商读连接信息", async () => {
+  const file: ProviderFileInfo = { path: "/tmp/models.json", state: "managed", revision: "r" };
+  const provider: ProviderConfig = {
+    id: "relay",
+    api: "openai-completions",
+    baseUrl: "http://127.0.0.1:8317/v1",
+    models: [],
+  };
+  const emptyOverview: ProvidersResponse = {
+    file,
+    providers: [provider],
+    external: [],
+    backups: [],
+    sources: {},
+  };
+  const stub: ProviderService = {
+    getOverview: async () => emptyOverview,
+    getProvider: async (id) => (id === "relay" ? provider : null),
+    getProviderNames: async () => new Map(),
+    takeover: async (): Promise<TakeoverPreview> => ({ file, dropped: [], overrides: [] }),
+    listBackups: async (): Promise<BackupInfo[]> => [],
+    restore: async () => emptyOverview,
+    create: async (): Promise<SaveResult> => ({ file, warnings: [], affectedSessions: [] }),
+    update: async (): Promise<SaveResult> => ({ file, warnings: [], affectedSessions: [] }),
+    overwrite: async (): Promise<SaveResult> => ({ file, warnings: [], affectedSessions: [] }),
+    remove: async (): Promise<SaveResult> => ({ file, warnings: [], affectedSessions: [] }),
+  };
+
+  const providerCalls: Array<{ url: string; headers: Headers }> = [];
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
+    async (input, init) => {
+      const url = String(input);
+      if (url.startsWith("https://models.dev/")) return json({});
+      providerCalls.push({ url, headers: new Headers(init?.headers) });
+      return json({ data: [{ id: "m1" }] });
+    },
+  );
+
+  const ctx = makeTestContext({ providerService: stub });
+  try {
+    const cookie = await login(ctx.app);
+    const res = await ctx.app.inject({
+      method: "POST",
+      url: "/api/providers/fetch-models",
+      headers: { cookie, origin: ORIGIN, host: HOST },
+      payload: { providerId: "relay" },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { models: Array<{ id: string }>; warnings: string[] };
+    expect(body.models.map((model) => model.id)).toEqual(["m1"]);
+    expect(providerCalls).toHaveLength(1);
+    expect(providerCalls[0]?.url).toBe("http://127.0.0.1:8317/v1/models");
+
+    const missing = await ctx.app.inject({
+      method: "POST",
+      url: "/api/providers/fetch-models",
+      headers: { cookie, origin: ORIGIN, host: HOST },
+      payload: { providerId: "nope" },
+    });
+    expect(missing.statusCode).toBe(404);
+  } finally {
+    fetchMock.mockRestore();
+    await ctx.close();
+  }
+});

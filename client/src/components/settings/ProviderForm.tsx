@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type {
+  FetchedModel,
+  FetchModelsRequest,
   ModelCost,
   ProviderApi,
   ProviderConfig,
@@ -8,6 +10,7 @@ import type {
   SourceField,
   SourceKind,
 } from "@shared/providers.js";
+import { fetchProviderModels } from "../../lib/api.js";
 import { AdvancedJson } from "./AdvancedJson.js";
 import {
   ModelRow,
@@ -48,6 +51,10 @@ export interface ProviderFormProps {
   sources?: ProviderSources;
   reservedIds: ReadonlySet<string>;
   existingIds: ReadonlySet<string>;
+  /** 测试注入：拉取模型列表；缺省调用真实 HTTP API。 */
+  fetchModels?(
+    request: FetchModelsRequest,
+  ): Promise<{ models: FetchedModel[]; warnings: string[] }>;
   onSave(provider: ProviderConfig, sources: ProviderSources): Promise<void>;
   onCancel(): void;
   onDelete?(): Promise<void>;
@@ -121,7 +128,8 @@ function buildSources(
 ): ProviderSources {
   const perModel: ProviderSources[string] = {};
   for (const draft of drafts) {
-    const previous = base?.[draft.originalId ?? draft.id] ?? {};
+    // 优先当前 id（拉取预填按新 id 记录），再回退到已保存的原始 id。
+    const previous = base?.[draft.id] ?? base?.[draft.originalId ?? draft.id] ?? {};
     const fields: Partial<Record<SourceField, SourceKind>> = {};
     for (const field of SOURCE_FIELDS) {
       const kind = draft.manual[field] === true ? "manual" : previous[field];
@@ -138,6 +146,7 @@ export function ProviderForm({
   sources,
   reservedIds,
   existingIds,
+  fetchModels,
   onSave,
   onCancel,
   onDelete,
@@ -163,6 +172,19 @@ export function ProviderForm({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [idUnlocked, setIdUnlocked] = useState(initial === null);
   const [confirmUnlock, setConfirmUnlock] = useState(false);
+
+  // 拉取模型列表：候选、选中状态与逐字段预填来源（按草稿 key 索引）。
+  const [candidates, setCandidates] = useState<FetchedModel[] | null>(null);
+  const [selectedCandidates, setSelectedCandidates] = useState<Set<string>>(new Set());
+  const [addedByFetch, setAddedByFetch] = useState<Set<string>>(new Set());
+  const [localSources, setLocalSources] = useState<
+    Record<string, Partial<Record<SourceField, SourceKind>>>
+  >({});
+  const [fetching, setFetching] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [fetchWarnings, setFetchWarnings] = useState<string[]>([]);
+  const [keyPrompt, setKeyPrompt] = useState(false);
+  const [temporaryKey, setTemporaryKey] = useState("");
 
   const idIssue = ((): string | null => {
     if (id === "") return "标识不能为空";
@@ -231,6 +253,165 @@ export function ProviderForm({
     });
   }
 
+  /** 已保存来源 + 本次拉取预填来源；手改状态由 ModelRow 的 manual 覆盖。 */
+  function sourcesForDraft(draft: ModelDraft): Partial<Record<SourceField, SourceKind>> {
+    const saved = providerSources?.[draft.originalId ?? draft.id]
+      ?? providerSources?.[draft.id]
+      ?? {};
+    return { ...saved, ...(localSources[draft.key] ?? {}) };
+  }
+
+  /** 保存时按当前 id 汇总来源，供 buildSources 查已保存/预填值。 */
+  function mergedSourcesForSave(): ProviderSources[string] {
+    const base: ProviderSources[string] = {};
+    for (const draft of models) {
+      const saved = providerSources?.[draft.originalId ?? draft.id]
+        ?? providerSources?.[draft.id]
+        ?? {};
+      base[draft.id] = { ...saved, ...(localSources[draft.key] ?? {}) };
+    }
+    return base;
+  }
+
+  function recordSources(
+    key: string,
+    fields: Partial<Record<SourceField, SourceKind>>,
+  ): void {
+    if (Object.keys(fields).length === 0) return;
+    setLocalSources((current) => ({
+      ...current,
+      [key]: { ...(current[key] ?? {}), ...fields },
+    }));
+  }
+
+  function sourceOf(
+    candidate: FetchedModel,
+    field: SourceField,
+  ): SourceKind {
+    return candidate.sources?.[field] ?? candidate.source;
+  }
+
+  /** 勾选候选：新模型直接创建并预填；已有模型只补空字段，不覆盖手填内容。 */
+  function applyCandidate(candidate: FetchedModel): void {
+    const existing = models.find((draft) => draft.id === candidate.id);
+    if (existing === undefined) {
+      const draft: ModelDraft = {
+        ...toModelDraft(candidate),
+        originalId: undefined,
+        key: newDraftKey(),
+      };
+      setModels((current) => [...current, draft]);
+      setAddedByFetch((current) => new Set(current).add(candidate.id));
+      setLocalSources((current) => ({
+        ...current,
+        [draft.key]: { ...(candidate.sources ?? {}) },
+      }));
+      setExpanded((current) => new Set(current).add(draft.key));
+      return;
+    }
+
+    const next: ModelDraft = { ...existing, cost: { ...existing.cost } };
+    const filled: Partial<Record<SourceField, SourceKind>> = {};
+    if (next.name.trim() === "" && candidate.name !== undefined) {
+      next.name = candidate.name;
+    }
+    if (next.contextWindow === "" && candidate.contextWindow !== undefined) {
+      next.contextWindow = String(candidate.contextWindow);
+      filled.contextWindow = sourceOf(candidate, "contextWindow");
+    }
+    if (next.maxTokens === "" && candidate.maxTokens !== undefined) {
+      next.maxTokens = String(candidate.maxTokens);
+      filled.maxTokens = sourceOf(candidate, "maxTokens");
+    }
+    if (!next.inputText && !next.inputImage && candidate.input !== undefined) {
+      next.inputText = candidate.input.includes("text");
+      next.inputImage = candidate.input.includes("image");
+      filled.input = sourceOf(candidate, "input");
+    }
+    if (!next.reasoningWasDefined && candidate.reasoning !== undefined) {
+      next.reasoning = candidate.reasoning;
+      next.reasoningWasDefined = true;
+      filled.reasoning = sourceOf(candidate, "reasoning");
+    }
+    const costEmpty = Object.values(next.cost).every((value) => value.trim() === "");
+    if (costEmpty && candidate.cost !== undefined) {
+      next.cost = {
+        input: String(candidate.cost.input),
+        output: String(candidate.cost.output),
+        cacheRead: String(candidate.cost.cacheRead),
+        cacheWrite: String(candidate.cost.cacheWrite),
+      };
+      filled.cost = sourceOf(candidate, "cost");
+    }
+    setModels((current) =>
+      current.map((draft) => (draft.key === existing.key ? next : draft)));
+    recordSources(existing.key, filled);
+  }
+
+  function handleCandidateToggle(candidate: FetchedModel, checked: boolean): void {
+    setSelectedCandidates((current) => {
+      const next = new Set(current);
+      if (checked) next.add(candidate.id);
+      else next.delete(candidate.id);
+      return next;
+    });
+    if (checked) {
+      applyCandidate(candidate);
+      return;
+    }
+    // 只移除由本次拉取新增的行；原本存在的模型保持不动。
+    if (!addedByFetch.has(candidate.id)) return;
+    const draft = models.find((item) => item.id === candidate.id);
+    if (draft !== undefined) removeModel(draft.key);
+    setAddedByFetch((current) => {
+      const next = new Set(current);
+      next.delete(candidate.id);
+      return next;
+    });
+    if (draft !== undefined) {
+      setLocalSources((current) => {
+        const next = { ...current };
+        delete next[draft.key];
+        return next;
+      });
+    }
+  }
+
+  async function runFetch(keyOverride?: string): Promise<void> {
+    setFetching(true);
+    setFetchError(null);
+    setFetchWarnings([]);
+    try {
+      const fetcher = fetchModels ?? fetchProviderModels;
+      const effectiveKey = keyOverride ?? apiKey;
+      const request: FetchModelsRequest = {
+        api,
+        baseUrl: baseUrl.trim(),
+      };
+      if (effectiveKey !== "") request.apiKey = effectiveKey;
+      const result = await fetcher(request);
+      setCandidates(result.models);
+      setSelectedCandidates(new Set());
+      setAddedByFetch(new Set());
+      setFetchWarnings(result.warnings);
+      setKeyPrompt(false);
+      setTemporaryKey("");
+    } catch (fetchFailure) {
+      setFetchError(messageOf(fetchFailure));
+    } finally {
+      setFetching(false);
+    }
+  }
+
+  function beginFetch(): void {
+    // `!command` 不能执行：要求用户当场输入仅用于本次请求的明文 key。
+    if (apiKey.trim().startsWith("!")) {
+      setKeyPrompt(true);
+      return;
+    }
+    void runFetch();
+  }
+
   function buildProvider(): ProviderConfig {
     const provider: ProviderConfig = {
       id: id.trim(),
@@ -251,7 +432,7 @@ export function ProviderForm({
     setError(null);
     try {
       const provider = buildProvider();
-      await onSave(provider, buildSources(provider.id, models, providerSources));
+      await onSave(provider, buildSources(provider.id, models, mergedSourcesForSave()));
     } catch (submitError) {
       setError(messageOf(submitError));
     } finally {
@@ -272,10 +453,10 @@ export function ProviderForm({
   }
 
   useEffect(() => {
-    onDraftChange?.(buildProvider(), buildSources(id.trim(), models, providerSources));
+    onDraftChange?.(buildProvider(), buildSources(id.trim(), models, mergedSourcesForSave()));
     // 草稿回调只随表单值变化触发；回调本身的变化不重置草稿。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, id, api, baseUrl, apiKey, models, providerAdvanced]);
+  }, [name, id, api, baseUrl, apiKey, models, providerAdvanced, localSources]);
 
   return (
     <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4 p-4">
@@ -354,18 +535,23 @@ export function ProviderForm({
         <label htmlFor="provider-api" className="text-xs text-neutral-400">
           协议
         </label>
-        <select
-          id="provider-api"
-          value={api}
-          onChange={(event) => setApi(event.target.value as ProviderApi)}
-          className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-200 outline-none focus:border-neutral-500"
-        >
-          {PROVIDER_APIS.map((value) => (
-            <option key={value} value={value}>
-              {value}
-            </option>
-          ))}
-        </select>
+        <div>
+          <select
+            id="provider-api"
+            value={api}
+            onChange={(event) => setApi(event.target.value as ProviderApi)}
+            className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-200 outline-none focus:border-neutral-500"
+          >
+            {PROVIDER_APIS.map((value) => (
+              <option key={value} value={value}>
+                {value === "openai-completions" ? value : `${value}（实验）`}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-[11px] text-neutral-500">
+            只有 openai-completions 已在真实 CLIProxyAPI 上验证；其他协议为实验性适配。
+          </p>
+        </div>
       </div>
 
       <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
@@ -405,6 +591,66 @@ export function ProviderForm({
 
       <fieldset>
         <legend className="text-xs font-medium text-neutral-400">模型</legend>
+
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={beginFetch}
+            disabled={fetching}
+            className="rounded border border-neutral-700 px-2 py-1 text-xs text-neutral-200 hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {fetching ? "获取中…" : "获取模型列表"}
+          </button>
+          <span className="text-[11px] text-neutral-500">
+            从供应商拉取，缺失字段按 models.dev 目录与 pi 默认补齐。
+          </span>
+        </div>
+
+        {fetchError === null ? null : (
+          <p role="alert" className="mt-2 rounded border border-red-900 bg-red-950/60 px-2 py-1 text-xs text-red-200">
+            {fetchError}
+          </p>
+        )}
+
+        {fetchWarnings.length === 0 ? null : (
+          <ul role="status" className="mt-2 space-y-1 rounded border border-amber-900 bg-amber-950/40 px-2 py-1 text-xs text-amber-200">
+            {fetchWarnings.map((warning, index) => (
+              <li key={`${index}:${warning}`} className="break-words">{warning}</li>
+            ))}
+          </ul>
+        )}
+
+        {candidates === null ? null : (
+          <div className="mt-2 rounded border border-neutral-800 bg-neutral-900/60 px-2 py-2">
+            <p className="text-xs text-neutral-400">
+              候选模型（{candidates.length}）；勾选后按来源逐字段预填。
+            </p>
+            {candidates.length === 0 ? (
+              <p className="mt-1 text-xs text-neutral-500">供应商没有返回模型。</p>
+            ) : (
+              <ul className="mt-1 space-y-1">
+                {candidates.map((candidate) => (
+                  <li key={candidate.id}>
+                    <label className="flex items-center gap-2 text-xs text-neutral-300">
+                      <input
+                        type="checkbox"
+                        aria-label={`选择模型 ${candidate.id}`}
+                        checked={selectedCandidates.has(candidate.id)}
+                        onChange={(event) =>
+                          handleCandidateToggle(candidate, event.target.checked)}
+                      />
+                      <span className="font-mono">{candidate.id}</span>
+                      {candidate.name === undefined || candidate.name === candidate.id ? null : (
+                        <span className="text-neutral-500">{candidate.name}</span>
+                      )}
+                    </label>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
         {models.length === 0 ? (
           <p className="mt-2 text-sm text-neutral-500">还没有配置模型。</p>
         ) : (
@@ -414,7 +660,7 @@ export function ProviderForm({
                 key={draft.key}
                 index={index}
                 draft={draft}
-                sources={providerSources?.[draft.originalId ?? draft.id]}
+                sources={sourcesForDraft(draft)}
                 expanded={expanded.has(draft.key)}
                 onToggle={() => toggleModel(draft.key)}
                 onChange={(next) => updateModel(draft.key, next)}
@@ -505,6 +751,55 @@ export function ProviderForm({
           </button>
         )}
       </div>
+
+      {keyPrompt ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="provider-temp-key-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+        >
+          <div className="w-full max-w-md rounded-lg border border-neutral-700 bg-neutral-900 p-4 shadow-xl">
+            <h2 id="provider-temp-key-title" className="text-sm font-semibold text-neutral-100">
+              需要临时 API Key
+            </h2>
+            <p className="mt-1 text-xs text-neutral-400">
+              当前 Api Key 使用 !command 引用；出于安全考虑不会执行命令。
+              请输入只在本次拉取使用的明文 Key，它不会被保存。
+            </p>
+            <label htmlFor="provider-temp-key" className="mt-3 block text-xs text-neutral-400">
+              临时 API Key
+            </label>
+            <input
+              id="provider-temp-key"
+              type="password"
+              value={temporaryKey}
+              onChange={(event) => setTemporaryKey(event.target.value)}
+              className="mt-1 w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 font-mono text-sm text-neutral-200 outline-none focus:border-neutral-500"
+            />
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setKeyPrompt(false);
+                  setTemporaryKey("");
+                }}
+                className="rounded border border-neutral-700 px-2 py-1 text-xs text-neutral-300 hover:bg-neutral-800"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={temporaryKey.trim() === "" || fetching}
+                onClick={() => void runFetch(temporaryKey.trim())}
+                className="rounded border border-neutral-600 bg-neutral-200 px-2 py-1 text-xs font-medium text-neutral-900 hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                使用临时 Key 获取
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </form>
   );
 }

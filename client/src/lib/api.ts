@@ -1,5 +1,7 @@
 import type {
   BackupInfo,
+  FetchedModel,
+  FetchModelsRequest,
   ProviderConfig,
   ProviderSources,
   ProvidersResponse,
@@ -144,5 +146,16 @@ export function restoreProviderBackup(name: string): Promise<ProvidersResponse> 
     "POST",
     `/api/providers/backups/${encodeURIComponent(name)}/restore`,
     { name },
+  );
+}
+
+/** 拉取供应商模型列表；服务端合并供应商/目录/默认三层来源。 */
+export function fetchProviderModels(
+  request: FetchModelsRequest,
+): Promise<{ models: FetchedModel[]; warnings: string[] }> {
+  return api<{ models: FetchedModel[]; warnings: string[] }>(
+    "POST",
+    "/api/providers/fetch-models",
+    request,
   );
 }
