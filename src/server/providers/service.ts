@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import type {
   BackupInfo,
@@ -7,7 +7,9 @@ import type {
   ProviderFileInfo,
   ProviderSources,
   ProvidersResponse,
+  SaveResult,
   TakeoverPreview,
+  ValidationIssue,
 } from "../../shared/providers.js";
 import type { SessionSummary } from "../../shared/types.js";
 import type { Config } from "../config.js";
@@ -18,6 +20,7 @@ import {
   listBackups as listBackupFiles,
   readModelsFile,
   restoreBackup,
+  writeIfUnchanged,
   writeModelsFileAtomic,
   type ModelsFileContents,
 } from "./models-file.js";
@@ -28,12 +31,14 @@ import {
   ModelsFileError,
   normalizeModelsFile,
   serializeModelsFile,
+  validateProviderConfig,
 } from "./schema.js";
 import {
   getFileRecord,
   readStateFile,
   setFileRecord,
   writeStateFileAtomic,
+  type FileStateRecord,
 } from "./state.js";
 
 /** pi 可用模型探针；Task 7 提供真实实现，Task 5/6 用假实现。 */
@@ -65,6 +70,18 @@ export interface ProviderService {
   takeover(input?: TakeoverInput): Promise<TakeoverPreview>;
   listBackups(): Promise<BackupInfo[]>;
   restore(name: string): Promise<ProvidersResponse>;
+  create(
+    provider: ProviderConfig,
+    revision: string,
+    sources?: ProviderSources,
+  ): Promise<SaveResult>;
+  update(
+    id: string,
+    provider: ProviderConfig,
+    revision: string,
+    sources?: ProviderSources,
+  ): Promise<SaveResult>;
+  remove(id: string, revision: string): Promise<SaveResult>;
 }
 
 interface CurrentFile {
@@ -208,6 +225,132 @@ function writeFingerprint(statePath: string, path: string, text: string, at: Dat
     lastWrittenAt: at.toISOString(),
   });
   writeStateFileAtomic(statePath, state);
+}
+
+/**
+ * 保存专用指纹更新：`sources` 传了就以它为准（只进 state，不进 models.json），
+ * 没传则沿用保存前的来源，避免普通 CRUD 把来源徽章清空。
+ */
+function writeSaveFingerprint(
+  statePath: string,
+  path: string,
+  text: string,
+  at: Date,
+  sources: ProviderSources | undefined,
+  previousSources: ProviderSources | undefined,
+): void {
+  const state = readStateFile(statePath);
+  // 请求里的 sources 覆盖对应 provider 的来源，其余 provider 保留原值。
+  const chosen = sources === undefined
+    ? previousSources
+    : previousSources === undefined
+      ? sources
+      : { ...previousSources, ...sources };
+  const record: FileStateRecord = {
+    lastWrittenHash: hashText(text),
+    lastWrittenAt: at.toISOString(),
+  };
+  if (chosen !== undefined) record.sources = chosen;
+  setFileRecord(state, path, record);
+  writeStateFileAtomic(statePath, state);
+}
+
+/** 删除某个文件的指纹记录；首次保存回滚删文件时一并清理。 */
+function removeFileRecord(statePath: string, path: string): void {
+  const state = readStateFile(statePath);
+  delete state.files[path];
+  writeStateFileAtomic(statePath, state);
+}
+
+/** 运行期对象可能夹带 `sources`；它只属于 state 文件，序列化前剥掉。 */
+function stripSources(provider: ProviderConfig): ProviderConfig {
+  if (!("sources" in provider)) return provider;
+  const { sources: _sources, ...rest } = provider as ProviderConfig & { sources?: unknown };
+  return rest;
+}
+
+interface WrittenProvider {
+  id: string;
+  apiKey?: string;
+  /** 非空模型 id。 */
+  models: string[];
+}
+
+/** 从写入后的 models.json 文本里收集供应商/模型 id 与实际写入的 apiKey。 */
+function collectWrittenProviders(parsed: unknown): WrittenProvider[] {
+  if (!isRecord(parsed) || !isRecord(parsed.providers)) return [];
+  const result: WrittenProvider[] = [];
+  for (const [id, rawProvider] of Object.entries(parsed.providers)) {
+    if (!isRecord(rawProvider)) continue;
+    const models: string[] = [];
+    if (Array.isArray(rawProvider.models)) {
+      for (const rawModel of rawProvider.models) {
+        if (!isRecord(rawModel)) continue;
+        const modelId = rawModel.id;
+        if (typeof modelId === "string" && modelId.trim() !== "") models.push(modelId);
+      }
+    }
+    const written: WrittenProvider = { id, models };
+    if (typeof rawProvider.apiKey === "string") written.apiKey = rawProvider.apiKey;
+    result.push(written);
+  }
+  return result;
+}
+
+/** 字面量 key 表示凭据就在文件里；`$`/`!` 引用取决于运行环境。 */
+function isLiteralCredential(apiKey: string | undefined): boolean {
+  if (apiKey === undefined || apiKey.length === 0) return false;
+  return !apiKey.startsWith("$") && !apiKey.startsWith("!");
+}
+
+interface ReadbackOutcome {
+  /** 字面量 key 且回读看不到的供应商：必须回滚。 */
+  failures: string[];
+  /** 无 key 或引用型 key 且回读看不到的供应商：保留文件并警告。 */
+  unresolved: string[];
+}
+
+/**
+ * 回读校验：写入后的 `provider/modelId` 是否出现在 pi 的可用模型里。
+ *
+ * 供应商「缺失」定义为它没有任何一个写入的模型出现在可用集合里；探针失败
+ * （抛错或返回非 Set）时无法确认，一律按缺失处理，不能静默报告成功。
+ */
+async function verifyReadback(
+  probe: ProviderProbe,
+  written: WrittenProvider[],
+): Promise<ReadbackOutcome> {
+  if (!written.some((provider) => provider.models.length > 0)) {
+    return { failures: [], unresolved: [] };
+  }
+
+  let available: Set<string> | null;
+  try {
+    const result = await probe.probeAvailableModels();
+    available = result instanceof Set ? result : null;
+  } catch {
+    available = null;
+  }
+
+  const failures: string[] = [];
+  const unresolved: string[] = [];
+  for (const provider of written) {
+    if (provider.models.length === 0) continue;
+    const visible = available !== null
+      && provider.models.some((modelId) => available!.has(`${provider.id}/${modelId}`));
+    if (visible) continue;
+    if (isLiteralCredential(provider.apiKey)) failures.push(provider.id);
+    else unresolved.push(provider.id);
+  }
+  return { failures, unresolved };
+}
+
+function unresolvedWarnings(action: string, unresolved: string[]): string[] {
+  if (unresolved.length === 0) return [];
+  return [
+    `${action}，但凭据未在服务环境解析：${unresolved.join("、")}；`
+      + "当前环境看不到这些供应商的模型，请检查服务环境变量",
+  ];
 }
 
 function isSafeBackupName(name: string): boolean {
@@ -366,6 +509,187 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     return listBackupFiles(backupDir);
   }
 
+  // 保存串行化：revision 检查、写入与回读必须在同一临界区里，否则并发保存会互相插队。
+  let saveQueue: Promise<unknown> = Promise.resolve();
+  function serialized<T>(task: () => Promise<T>): Promise<T> {
+    const run = saveQueue.then(task, task);
+    saveQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  interface ManagedSnapshot {
+    hash: string;
+    schema: string;
+    providers: ProviderConfig[];
+    providerIds: Set<string>;
+    sources?: ProviderSources;
+  }
+
+  /** 保存前读取并校验当前可写状态；任何非 managed 或 revision 不符都拒绝。 */
+  function readManagedSnapshot(revision: string): ManagedSnapshot {
+    const current = readCurrentFile(file, statePath);
+    if (current.info.state === "invalid") {
+      throw new HttpError(
+        422,
+        "file-invalid",
+        current.info.error ?? "models.json 不是有效的配置对象",
+      );
+    }
+    if (current.info.state !== "managed") {
+      if (current.info.state === "drift") {
+        throw new HttpError(409, "drift", "文件已被外部修改，请先处理");
+      }
+      throw new HttpError(409, "not-managed", "models.json 尚未接管，请先接管");
+    }
+    const parsed = current.contents?.parsed;
+    if (!isRecord(parsed) || !isRecord(parsed.providers)) {
+      throw new HttpError(422, "file-invalid", "models.json 不是有效的配置对象");
+    }
+    const hash = current.info.revision;
+    if (hash === null || revision !== hash) {
+      throw new HttpError(409, "drift", "文件已被外部修改，请先处理");
+    }
+    // 保存要保留文件里的每一条供应商；这里不按内置 id 过滤，避免写回时丢数据。
+    const normalized = normalizeModelsFile(parsed, { managed: true, reservedIds: new Set<string>() });
+    const record = getFileRecord(readStateFile(statePath), file);
+    return {
+      hash,
+      schema: normalized.schema ?? DEFAULT_MODELS_SCHEMA_URL,
+      providers: normalized.providers,
+      providerIds: new Set(Object.keys(parsed.providers)),
+      sources: record?.sources,
+    };
+  }
+
+  function affectedSessions(): string[] {
+    return options.manager.listSummaries()
+      .filter((session) => session.running)
+      .map((session) => session.id);
+  }
+
+  function validateAll(nextProviders: ProviderConfig[], providerIds: ReadonlySet<string>): void {
+    const issues: ValidationIssue[] = [];
+    for (const provider of nextProviders) {
+      issues.push(...validateProviderConfig(provider, {
+        reservedIds: CORE_PROVIDER_IDS,
+        existingIds: providerIds,
+        // 每个 provider 以自身 id 为当前编辑对象，避免把未改动的条目判成重名。
+        currentId: provider.id,
+      }));
+    }
+    const errors = issues.filter((issue) => issue.level === "error");
+    if (errors.length > 0) {
+      throw new HttpError(
+        400,
+        "validation-failed",
+        errors.map((issue) => `${issue.path}: ${issue.message}`).join("；"),
+        issues,
+      );
+    }
+  }
+
+  /** 回读失败时的回滚：首次创建删文件留 failed-save，否则还原保存前备份。 */
+  function rollbackFailedSave(
+    snapshot: ManagedSnapshot,
+    backupPath: string,
+    failures: string[],
+  ): never {
+    const ids = failures.join("、");
+    if (snapshot.providers.length === 0) {
+      // 首次创建：原本没有可回滚的供应商内容；把尝试写入的文本留档后删除新文件。
+      backupModelsFile(file, backupDir, "failed-save", now());
+      rmSync(file, { force: true });
+      removeFileRecord(statePath, file);
+      throw new HttpError(
+        422,
+        "readback-failed",
+        `回读失败：供应商 ${ids} 在写入后不可见（apiKey 为字面量），`
+          + "已删除新文件并保留 failed-save 备份",
+        { providers: failures },
+      );
+    }
+    restoreBackup(backupPath, file);
+    writeSaveFingerprint(
+      statePath,
+      file,
+      readFileSync(file, "utf8"),
+      now(),
+      undefined,
+      snapshot.sources,
+    );
+    throw new HttpError(
+      422,
+      "readback-failed",
+      `回读失败：供应商 ${ids} 在写入后不可见（apiKey 为字面量），已还原保存前的配置`,
+      { providers: failures },
+    );
+  }
+
+  async function saveSnapshot(
+    snapshot: ManagedSnapshot,
+    nextProviders: ProviderConfig[],
+    sources?: ProviderSources,
+  ): Promise<SaveResult> {
+    validateAll(nextProviders, snapshot.providerIds);
+
+    const text = serializeModelsFile(nextProviders, snapshot.schema);
+    const backupPath = backupModelsFile(file, backupDir, "save", now());
+    if (!writeIfUnchanged(file, snapshot.hash, text)) {
+      throw new HttpError(409, "drift", "文件已被外部修改，请先处理");
+    }
+    writeSaveFingerprint(statePath, file, text, now(), sources, snapshot.sources);
+
+    const outcome = await verifyReadback(probe, collectWrittenProviders(JSON.parse(text)));
+    if (outcome.failures.length > 0) {
+      rollbackFailedSave(snapshot, backupPath, outcome.failures);
+    }
+    return {
+      file: readCurrentFile(file, statePath).info,
+      warnings: unresolvedWarnings("已保存", outcome.unresolved),
+      affectedSessions: affectedSessions(),
+    };
+  }
+
+  async function create(
+    provider: ProviderConfig,
+    revision: string,
+    sources?: ProviderSources,
+  ): Promise<SaveResult> {
+    return serialized(async () => {
+      const snapshot = readManagedSnapshot(revision);
+      return saveSnapshot(snapshot, [...snapshot.providers, stripSources(provider)], sources);
+    });
+  }
+
+  async function update(
+    id: string,
+    provider: ProviderConfig,
+    revision: string,
+    sources?: ProviderSources,
+  ): Promise<SaveResult> {
+    return serialized(async () => {
+      const snapshot = readManagedSnapshot(revision);
+      const index = snapshot.providers.findIndex((existing) => existing.id === id);
+      if (index < 0) throw new HttpError(404, "not-found", "供应商不存在");
+      const next = snapshot.providers.map((existing, current) =>
+        (current === index ? stripSources({ ...provider, id }) : existing));
+      return saveSnapshot(snapshot, next, sources);
+    });
+  }
+
+  async function remove(id: string, revision: string): Promise<SaveResult> {
+    return serialized(async () => {
+      const snapshot = readManagedSnapshot(revision);
+      const index = snapshot.providers.findIndex((existing) => existing.id === id);
+      if (index < 0) throw new HttpError(404, "not-found", "供应商不存在");
+      const next = snapshot.providers.filter((_, current) => current !== index);
+      // 删掉该供应商的来源徽章；其余 provider 的来源保持不变。
+      const sources = snapshot.sources === undefined ? undefined : { ...snapshot.sources };
+      if (sources !== undefined) delete sources[id];
+      return saveSnapshot(snapshot, next, sources);
+    });
+  }
+
   async function restore(name: string): Promise<ProvidersResponse> {
     if (!isSafeBackupName(name)) {
       throw new HttpError(400, "invalid-path", "备份名不合法");
@@ -380,14 +704,50 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       throw new HttpError(404, "not-found", "备份不存在");
     }
 
-    // 有当前文件就先留一份，供回读失败时回滚（Task 6 接入回读）。
-    if (existsSync(file)) {
-      backupModelsFile(file, backupDir, "before-restore", now());
-    }
+    const previousRecord = getFileRecord(readStateFile(statePath), file);
+    // 有当前文件就先留一份，回读失败时用它回滚。
+    const beforeRestore = existsSync(file)
+      ? backupModelsFile(file, backupDir, "before-restore", now())
+      : null;
     restoreBackup(backupPath, file);
     // 还原内容可能没有标记，重新判定后自然回到 unmanaged。
     writeFingerprint(statePath, file, restoredText, now());
-    return getOverview();
+
+    let written: WrittenProvider[] = [];
+    try {
+      written = collectWrittenProviders(JSON.parse(restoredText));
+    } catch {
+      // 备份不是合法 JSON 时无法回读；文件照常还原，getOverview 会报告 invalid。
+    }
+    const outcome = await verifyReadback(probe, written);
+    if (outcome.failures.length > 0) {
+      const ids = outcome.failures.join("、");
+      if (beforeRestore !== null) {
+        restoreBackup(beforeRestore, file);
+        writeSaveFingerprint(
+          statePath,
+          file,
+          readFileSync(file, "utf8"),
+          now(),
+          undefined,
+          previousRecord?.sources,
+        );
+      } else {
+        rmSync(file, { force: true });
+        removeFileRecord(statePath, file);
+      }
+      throw new HttpError(
+        422,
+        "readback-failed",
+        `回读失败：还原后的供应商 ${ids} 不可见（apiKey 为字面量），已回滚到还原前的配置`,
+        { providers: outcome.failures },
+      );
+    }
+
+    const overview = await getOverview();
+    const warnings = unresolvedWarnings("已还原", outcome.unresolved);
+    if (warnings.length > 0) overview.warnings = [...(overview.warnings ?? []), ...warnings];
+    return overview;
   }
 
   return {
@@ -397,5 +757,8 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     takeover,
     listBackups,
     restore,
+    create,
+    update,
+    remove,
   };
 }

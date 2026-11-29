@@ -2,7 +2,12 @@ import type { FastifyReply } from "fastify";
 import type { ApiErrorCode } from "../shared/types.js";
 
 export class HttpError extends Error {
-  constructor(readonly statusCode: number, readonly code: ApiErrorCode, message: string) {
+  constructor(
+    readonly statusCode: number,
+    readonly code: ApiErrorCode,
+    message: string,
+    readonly details?: unknown,
+  ) {
     super(message);
     this.name = "HttpError";
   }

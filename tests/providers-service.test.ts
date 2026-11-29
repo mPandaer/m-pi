@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, it } from "vitest";
@@ -13,7 +13,7 @@ import {
   readStateFile,
   writeStateFileAtomic,
 } from "../src/server/providers/state.js";
-import type { ProviderSources } from "../src/shared/providers.js";
+import type { ProviderConfig, ProviderSources } from "../src/shared/providers.js";
 
 let dir: string;
 let file: string;
@@ -231,4 +231,211 @@ it("还原前备份当前文件，非法名称与缺失备份被拒绝", async (
     .rejects.toMatchObject({ code: "invalid-path" });
   await expect(service.restore("models-20260101-000000-000-takeover.json"))
     .rejects.toMatchObject({ code: "not-found" });
+});
+
+const myrelayProvider: ProviderConfig = {
+  id: "myrelay",
+  name: "My Relay",
+  api: "openai-completions",
+  baseUrl: "http://relay.local/v1",
+  models: [{ id: "m1" }],
+};
+
+function mutableProbe(initial: string[] = []): ProviderProbe & { next: Set<string> } {
+  const probe = {
+    next: new Set<string>(initial),
+    probeAvailableModels: async () => probe.next,
+  };
+  return probe;
+}
+
+/** 预置一个已接管的非空文件，用来验证「还原保存前备份」而不是「首次创建删除」。 */
+async function serviceWithBaseProvider(
+  probe: ProviderProbe,
+  manager?: ProviderSessionManager,
+) {
+  const service = makeService({
+    fileText: JSON.stringify({
+      providers: {
+        base: {
+          name: "Base",
+          api: "openai-completions",
+          baseUrl: "http://base.local/v1",
+          models: [{ id: "m1" }],
+        },
+      },
+    }),
+    probe,
+    manager,
+  });
+  await service.takeover({ dryRun: false, revision: null });
+  const revision = (await service.getOverview()).file.revision!;
+  return { service, revision };
+}
+
+it("保存成功返回新 revision，并回写 sources", async () => {
+  const service = makeService({ fileText: null });
+  await service.takeover({ dryRun: false, revision: null });
+  const revision = (await service.getOverview()).file.revision!;
+  const sources: ProviderSources = { myrelay: { m1: { contextWindow: "provider" } } };
+  const result = await service.create(myrelayProvider, revision, sources);
+  expect(result.file.state).toBe("managed");
+  expect(result.file.revision).not.toBe(revision);
+  expect(readFileSync(file, "utf8")).toContain("\"myrelay\"");
+  expect((await service.getOverview()).sources).toEqual(sources);
+  expect(readFileSync(file, "utf8")).not.toContain("\"sources\"");
+});
+
+it("回读失败：字面量 key 自动还原；引用型 key 保留并给警告", async () => {
+  const probe = mutableProbe();
+  const { service, revision } = await serviceWithBaseProvider(probe);
+
+  const literal = { ...myrelayProvider, apiKey: "sk-test" };
+  probe.next = new Set();
+  await expect(service.create(literal, revision)).rejects.toMatchObject({ code: "readback-failed" });
+  expect(readFileSync(file, "utf8")).not.toContain("\"myrelay\"");
+  expect((await service.getOverview()).file.revision).toBe(revision);
+
+  const ref = { ...myrelayProvider, apiKey: "$MY_KEY" };
+  const result = await service.create(ref, revision);
+  expect(result.warnings.join("")).toContain("凭据");
+  expect(readFileSync(file, "utf8")).toContain("$MY_KEY");
+
+  const noKey = { ...myrelayProvider, apiKey: undefined };
+  const nextRevision = (await service.getOverview()).file.revision!;
+  const third = await service.create(noKey, nextRevision);
+  expect(third.warnings.join("")).toContain("凭据");
+});
+
+it("首次创建回读失败：删除新文件并留下 failed-save 备份", async () => {
+  const probe = mutableProbe();
+  const service = makeService({ fileText: null, probe });
+  await service.takeover({ dryRun: false, revision: null });
+  const revision = (await service.getOverview()).file.revision!;
+
+  probe.next = new Set();
+  await expect(service.create({ ...myrelayProvider, apiKey: "sk-test" }, revision))
+    .rejects.toMatchObject({ code: "readback-failed" });
+
+  expect(existsSync(file)).toBe(false);
+  const failed = (await service.listBackups()).find((backup) => backup.reason === "failed-save");
+  expect(failed).toBeDefined();
+  expect((await service.getOverview()).file.state).toBe("absent");
+});
+
+it("探针抛错时按字面量/引用 key 分类，不静默成功", async () => {
+  const probe: ProviderProbe = {
+    probeAvailableModels: async () => {
+      throw new Error("boom");
+    },
+  };
+  const { service, revision } = await serviceWithBaseProvider(probe);
+
+  const referenced = await service.create({ ...myrelayProvider, apiKey: "$MY_KEY" }, revision);
+  expect(referenced.warnings.join("")).toContain("凭据");
+
+  const nextRevision = (await service.getOverview()).file.revision!;
+  await expect(service.create({ ...myrelayProvider, id: "literal", apiKey: "sk-x" }, nextRevision))
+    .rejects.toMatchObject({ code: "readback-failed" });
+  expect(readFileSync(file, "utf8")).not.toContain("\"literal\"");
+});
+
+it("保存前校验所有供应商，错误返回 validation-failed 与 issues", async () => {
+  const service = makeService({ fileText: null });
+  await service.takeover({ dryRun: false, revision: null });
+  const revision = (await service.getOverview()).file.revision!;
+  await expect(service.create({ ...myrelayProvider, id: "openai" }, revision))
+    .rejects.toMatchObject({ code: "validation-failed", details: expect.any(Array) });
+  expect(readFileSync(file, "utf8")).not.toContain("openai");
+});
+
+it("update 替换同 id，缺失 404；remove 允许清空 providers", async () => {
+  const service = makeService({ fileText: null });
+  await service.takeover({ dryRun: false, revision: null });
+  let revision = (await service.getOverview()).file.revision!;
+  await service.create(myrelayProvider, revision);
+  revision = (await service.getOverview()).file.revision!;
+
+  await expect(service.update("missing", myrelayProvider, revision))
+    .rejects.toMatchObject({ code: "not-found" });
+
+  const updated = await service.update("myrelay", { ...myrelayProvider, name: "Renamed" }, revision);
+  expect(updated.file.state).toBe("managed");
+  expect((await service.getProvider("myrelay"))?.name).toBe("Renamed");
+  const text = readFileSync(file, "utf8");
+  expect(text.match(/"myrelay"/g)).toHaveLength(1);
+
+  revision = updated.file.revision!;
+  const removed = await service.remove("myrelay", revision);
+  expect(removed.file.state).toBe("managed");
+  expect(readFileSync(file, "utf8")).toMatch(/"providers": \{\}/);
+  expect(await service.getProvider("myrelay")).toBeNull();
+});
+
+it("返回受影响的运行中会话", async () => {
+  const manager = {
+    listSummaries: () => [
+      { id: "s1", running: true },
+      { id: "s2", running: false },
+      { id: "s3", running: true },
+    ],
+  } as unknown as ProviderSessionManager;
+  const service = makeService({ fileText: null, manager });
+  await service.takeover({ dryRun: false, revision: null });
+  const revision = (await service.getOverview()).file.revision!;
+  const result = await service.create(myrelayProvider, revision);
+  expect(result.affectedSessions.sort()).toEqual(["s1", "s3"]);
+});
+
+it("外部修改后保存返回 409，不覆盖", async () => {
+  const service = makeService({ fileText: null });
+  await service.takeover({ dryRun: false, revision: null });
+  const stale = (await service.getOverview()).file.revision!;
+  writeFileSync(file, readFileSync(file, "utf8").replace("\"providers\"", "\"providers\" "));
+  await expect(service.create(myrelayProvider, stale)).rejects.toMatchObject({ code: "drift" });
+  expect(readFileSync(file, "utf8")).toContain("\"providers\" ");
+});
+
+it("两个并发保存只有一个成功", async () => {
+  const service = makeService({ fileText: null });
+  await service.takeover({ dryRun: false, revision: null });
+  const revision = (await service.getOverview()).file.revision!;
+  const providerA = { ...myrelayProvider, id: "relaya" };
+  const providerB = { ...myrelayProvider, id: "relayb" };
+  const [a, b] = await Promise.allSettled([
+    service.create(providerA, revision),
+    service.create(providerB, revision),
+  ]);
+  expect([a.status, b.status].sort()).toEqual(["fulfilled", "rejected"]);
+  expect(([a, b].find((x) => x.status === "rejected") as PromiseRejectedResult).reason)
+    .toMatchObject({ code: "drift" });
+});
+
+it("还原回读失败时用 before-restore 备份回滚", async () => {
+  const legacy: ProviderConfig = {
+    id: "legacy",
+    name: "Legacy",
+    api: "openai-completions",
+    baseUrl: "http://legacy.local/v1",
+    apiKey: "sk-legacy",
+    models: [{ id: "m1" }],
+  };
+  const probe = mutableProbe(["legacy/m1"]);
+  const service = makeService({
+    fileText: JSON.stringify({ providers: { legacy } }),
+    probe,
+  });
+  await service.takeover({ dryRun: false, revision: null });
+  const managedText = readFileSync(file, "utf8");
+  const takeoverBackup = (await service.listBackups())
+    .find((backup) => backup.reason === "takeover")!;
+
+  probe.next = new Set();
+  await expect(service.restore(takeoverBackup.name))
+    .rejects.toMatchObject({ code: "readback-failed" });
+
+  expect(readFileSync(file, "utf8")).toBe(managedText);
+  expect((await service.getOverview()).file.state).toBe("managed");
+  expect((await service.listBackups()).some((backup) => backup.reason === "before-restore"))
+    .toBe(true);
 });

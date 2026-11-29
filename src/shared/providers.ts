@@ -122,6 +122,14 @@ export interface TakeoverPreview {
   overrides: string[];
 }
 
+export interface SaveResult {
+  file: ProviderFileInfo;
+  /** 非致命提示，例如凭据未在服务环境解析。 */
+  warnings: string[];
+  /** 运行中的会话 id；新配置对它们不立即生效。 */
+  affectedSessions: string[];
+}
+
 export interface FetchModelsRequest {
   api?: ProviderApi;
   baseUrl?: string;
