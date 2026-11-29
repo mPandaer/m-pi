@@ -108,6 +108,37 @@ function handleCommand(command) {
     process.stdout.write("", () => process.exit(exitCodeAfterEvents));
   }
 
+  // 可选流式输出：按固定间隔发 text_delta，最后 message_end + agent_settled。
+  const stream = step?.stream;
+  if (stream !== null && typeof stream === "object") {
+    writeLine({ type: "agent_start" });
+    writeLine({ type: "message_start", message: { role: "assistant", content: [] } });
+    const count = Number(stream.count ?? 40);
+    const intervalMs = Number(stream.intervalMs ?? 25);
+    const prefix = typeof stream.prefix === "string" ? stream.prefix : "字";
+    let streamed = "";
+    let index = 0;
+    const timer = setInterval(() => {
+      if (index >= count) {
+        clearInterval(timer);
+        writeLine({
+          type: "message_end",
+          message: { role: "assistant", content: [{ type: "text", text: streamed }] },
+        });
+        writeLine({ type: "agent_settled" });
+        return;
+      }
+      const delta = `${prefix}${index} `;
+      streamed += delta;
+      writeLine({
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta },
+      });
+      index += 1;
+    }, intervalMs);
+    timer.unref?.();
+  }
+
   // 可选延迟事件：用于「会话在后台继续运行后完成」这类端到端场景。
   const delayed = step?.delayedEvents ?? [];
   if (delayed.length > 0) {

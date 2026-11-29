@@ -89,6 +89,12 @@ const scenario = {
     },
     {
       match: "prompt",
+      matchMessage: "后台流式",
+      response: { disposition: "accepted" },
+      stream: { count: 80, intervalMs: 25, prefix: "后台流式" },
+    },
+    {
+      match: "prompt",
       matchMessage: "触发扩展",
       response: { disposition: "accepted" },
       events: [
