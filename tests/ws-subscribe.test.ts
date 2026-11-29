@@ -184,7 +184,8 @@ it("订阅 A 时，B 的扩展请求只推送 sessionUpdate，不推送 patch �
   const received: any[] = [];
   socket.on("message", (data) => received.push(JSON.parse(String(data))));
   await ctx.manager.prompt(background.id, "hi");
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  // 侧栏摘要按 10Hz 合并，等过一个合并窗口。
+  await new Promise((resolve) => setTimeout(resolve, 250));
 
   const updates = received.filter(
     (message) => message.type === "sessionUpdate" && message.sessionId === background.id,
