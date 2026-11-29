@@ -13,6 +13,8 @@ export interface OutboundOptions {
   maxFrameBytes?: number;
   maxEntryBytes?: number;
   sessionQueueCap?: number;
+  /** 仅供测试注入：覆盖真实 socket 的 bufferedAmount。 */
+  bufferedAmount?(): number;
   now?(): number;
 }
 
@@ -46,7 +48,13 @@ function entryIdOf(op: PatchOp): string | null {
 }
 
 function measure(value: unknown): number {
-  return JSON.stringify(value).length;
+  return Buffer.byteLength(JSON.stringify(value), "utf8");
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
 }
 
 /**
@@ -169,32 +177,24 @@ export class OutboundQueue {
   }
 
   private takeFrame(pending: PendingSession): PatchOp[] {
-    if (measure(pending.ops) <= this.maxFrame) {
-      const ops = pending.ops;
-      pending.ops = [];
-      return ops;
-    }
-    // 单条 entry 可以超过软上限；优先把它单独发出去。
-    let largestIndex = 0;
-    let largestSize = 0;
-    for (let index = 0; index < pending.ops.length; index += 1) {
-      const size = measure(pending.ops[index]);
-      if (size > largestSize) {
-        largestSize = size;
-        largestIndex = index;
-      }
-    }
-    if (largestSize > this.maxFrame) {
-      const [largest] = pending.ops.splice(largestIndex, 1);
-      return largest === undefined ? [] : [largest];
-    }
-    const taken: PatchOp[] = [];
+    const ops: PatchOp[] = [];
+    let bytes = 2;
     while (pending.ops.length > 0) {
       const next = pending.ops[0]!;
-      if (taken.length > 0 && measure([...taken, next]) > this.maxFrame) break;
-      taken.push(pending.ops.shift()!);
+      const size = measure(next);
+      if (size > this.maxFrame) {
+        // 超大 op 只能单独发送，且必须等低水位；绝不把它挪到前面的 op 之前。
+        if (ops.length > 0) break;
+        if (this.hooks.bufferedAmount() >= this.low) return [];
+        pending.ops.shift();
+        return [next];
+      }
+      if (ops.length > 0 && bytes + size + 1 > this.maxFrame) break;
+      pending.ops.shift();
+      ops.push(next);
+      bytes += size + 1;
     }
-    return taken;
+    return ops;
   }
 
   private mergeOp(pending: PendingSession, op: PatchOp): void {
@@ -257,6 +257,48 @@ export class OutboundQueue {
 
   private prepareEntry(entry: ChatEntry): ChatEntry {
     if (measure(entry) <= this.maxEntry) return entry;
-    return { ...entry, text: entry.text.slice(0, this.maxEntry), truncated: true };
+    const details = record(entry.details);
+    let boundedDetails: unknown = details;
+    if (details !== null) {
+      const copy: Record<string, unknown> = { ...details };
+      const result = record(copy.result);
+      if (result !== null) {
+        const content = Array.isArray(result.content) ? result.content : [];
+        let preview = "";
+        for (const block of content) {
+          const item = record(block);
+          if (item !== null && typeof item.text === "string") preview += item.text;
+        }
+        const limit = Math.max(0, this.maxEntry);
+        copy.result = {
+          ...result,
+          content: preview === ""
+            ? []
+            : [{ type: "text", text: `${preview.slice(0, limit)}${preview.length > limit ? "…" : ""}` }],
+        };
+      }
+      for (const key of ["content", "stdout", "output", "text", "stderr"]) {
+        const value = copy[key];
+        if (typeof value === "string" && value.length > this.maxEntry) {
+          copy[key] = value.slice(0, this.maxEntry);
+        }
+      }
+      boundedDetails = copy;
+    }
+    const bounded: ChatEntry = {
+      ...entry,
+      text: entry.text.slice(0, Math.min(1024, this.maxEntry)),
+      details: boundedDetails,
+      truncated: true,
+    };
+    if (measure(bounded) <= this.maxEntry) return bounded;
+    // 最坏情况：只保留工具参数（命令/路径）与截断标记。
+    const args = details !== null && details.arguments !== undefined ? { arguments: details.arguments } : {};
+    return {
+      ...entry,
+      text: entry.text.slice(0, Math.min(256, this.maxEntry)),
+      details: { ...args, truncated: true },
+      truncated: true,
+    };
   }
 }

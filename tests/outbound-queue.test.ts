@@ -78,6 +78,55 @@ it("单条 entry 超过 maxEntryBytes 时截断文本并标记 truncated", () =>
   expect(patch.ops[0].entry.text.length).toBeLessThanOrEqual(32);
 });
 
+it("超大 op 不会抢到同 revision 前缀之前", () => {
+  const { queue, sent } = createQueue({ maxFrameBytes: 80, maxEntryBytes: 10_000 });
+  queue.setVisible("s");
+  queue.push("s", [
+    { op: "entry.begin", entry: { id: "a", type: "assistant", text: "", pending: true } },
+    { op: "entry.append", id: "a", field: "text", offset: 0, text: "你" },
+    {
+      op: "entry.upsert",
+      entry: {
+        id: "t", type: "tool", text: "bash",
+        details: { arguments: { command: "npm test" }, result: { content: [{ type: "text", text: "x".repeat(500) }], details: {} } },
+      },
+    },
+  ], 1);
+  for (let index = 0; index < 10 && queue.pendingBytes() > 0; index += 1) queue.flush();
+
+  const ops = sent.flatMap((message) => message.type === "patch" ? message.ops : []);
+  const beginAt = ops.findIndex((op) => op.op === "entry.begin");
+  const appendAt = ops.findIndex((op) => op.op === "entry.append");
+  const toolAt = ops.findIndex((op) => op.op === "entry.upsert");
+  expect(beginAt).toBeGreaterThanOrEqual(0);
+  expect(appendAt).toBeGreaterThan(beginAt);
+  expect(toolAt).toBeGreaterThan(appendAt);
+});
+
+it("details 里的超大工具结果也会被有界化", () => {
+  const { queue, sent } = createQueue({ maxEntryBytes: 512 });
+  queue.setVisible("s");
+  queue.push("s", [{
+    op: "entry.upsert",
+    entry: {
+      id: "t", type: "tool", text: "bash",
+      details: {
+        arguments: { command: "npm test" },
+        result: { content: [{ type: "text", text: "x".repeat(100_000) }], details: {} },
+        durationMs: 1200,
+      },
+    },
+  }], 1);
+  queue.flush();
+
+  const patch = sent[0];
+  if (patch?.type !== "patch" || patch.ops[0]?.op !== "entry.upsert") throw new Error("未发送 entry.upsert");
+  const serialized = JSON.stringify(patch.ops[0]);
+  expect(serialized.length).toBeLessThanOrEqual(2048);
+  expect(patch.ops[0].entry.truncated).toBe(true);
+  expect(serialized).toContain("npm test");
+});
+
 it("noteSnapshot 设置 baseRevision，后续 patch 从该 revision 续接", () => {
   const { queue, sent } = createQueue();
   queue.setVisible("s");

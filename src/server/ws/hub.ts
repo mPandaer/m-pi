@@ -31,6 +31,7 @@ interface ConnectionState {
   lastSummaryAt: Map<string, number>;
   latestSummary: Map<string, SessionState>;
   summaryTimer?: ReturnType<typeof setTimeout>;
+  flushTimer?: ReturnType<typeof setInterval>;
   outbound: OutboundQueue;
   // 连接建立即订阅 manager，随连接生命周期存续；退订会话只清 subscribedId。
   unsubscribeManager: (() => void) | null;
@@ -78,6 +79,8 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state.latestSummary.clear();
     if (state.summaryTimer !== undefined) clearTimeout(state.summaryTimer);
     state.summaryTimer = undefined;
+    if (state.flushTimer !== undefined) clearInterval(state.flushTimer);
+    state.flushTimer = undefined;
     state.unsubscribeManager?.();
     state.unsubscribeManager = null;
   }
@@ -461,12 +464,17 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     };
     state.outbound = new OutboundQueue({
       send: (message) => send(state, message),
-      bufferedAmount: () => socket.bufferedAmount,
+      bufferedAmount: options?.bufferedAmount ?? (() => socket.bufferedAmount),
       onInvalidate: (sessionId) => {
         state.needsSnapshot.add(sessionId);
         sendInvalidate(state, sessionId, "queue-overflow");
       },
     }, options);
+    // 链路恢复后即使没有新事件也要把排队的补丁补发出去。
+    state.flushTimer = setInterval(() => {
+      if (active === state) state.outbound.flush();
+    }, 16);
+    state.flushTimer.unref?.();
 
     if (active !== null && active.socket !== socket) {
       const previous = active;

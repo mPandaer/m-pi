@@ -108,6 +108,37 @@ it("协议版本不一致时回 protocol-mismatch，并拒绝后续帧", async (
   await ctx.close();
 });
 
+it("高水位暂停后，链路恢复时定时器补发排队补丁", async () => {
+  let buffered = 0;
+  const ctx = makeTestContext({
+    scenario: scenario("/tmp"),
+    outboundOptions: { bufferedAmount: () => buffered },
+  });
+  const project = `${ctx.dir}/project`;
+  mkdirSync(project);
+  insertProject(ctx.db, { path: project, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const session = await ctx.manager.create({ projectPath: project });
+  const cookie = await login(ctx.app);
+  const server = await listenForWs(ctx);
+  const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
+  await nextMessage(socket); // sessionsChanged
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  await nextOfType(socket, "hello");
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  await nextOfType(socket, "snapshot");
+
+  buffered = 2 * 1024 * 1024;
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "hi" }));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  // 没有新的 manager 事件，仅靠 16ms 重试把积压补丁发出来。
+  buffered = 0;
+  const patch = await nextOfType(socket, "patch");
+  expect(patch.sessionId).toBe(session.id);
+  await server.close();
+  await ctx.close();
+});
+
 it("队列溢出时发 invalidate，resync 后重新拿到 snapshot", async () => {
   const ctx = makeTestContext({
     scenario: scenario("/tmp"),
