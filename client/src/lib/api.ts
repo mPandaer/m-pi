@@ -7,6 +7,7 @@ import type {
   ProvidersResponse,
   SaveResult,
   TakeoverPreview,
+  TestModelResponse,
 } from "@shared/providers.js";
 import type { ModelState } from "@shared/session.js";
 
@@ -157,5 +158,17 @@ export function fetchProviderModels(
     "POST",
     "/api/providers/fetch-models",
     request,
+  );
+}
+
+/** 由服务端直连供应商，用固定提示测试已保存的模型。 */
+export function testProviderModel(
+  id: string,
+  modelId: string,
+): Promise<TestModelResponse> {
+  return api<TestModelResponse>(
+    "POST",
+    `/api/providers/${encodeURIComponent(id)}/test`,
+    { modelId },
   );
 }

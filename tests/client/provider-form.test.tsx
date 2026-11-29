@@ -10,6 +10,7 @@ import type {
 } from "../../src/shared/providers.js";
 import { AdvancedJson } from "../../client/src/components/settings/AdvancedJson.js";
 import { BackupList } from "../../client/src/components/settings/BackupList.js";
+import { ProviderDetail } from "../../client/src/components/settings/ProviderDetail.js";
 import { ProviderForm } from "../../client/src/components/settings/ProviderForm.js";
 import { ProviderSettings } from "../../client/src/components/settings/ProviderSettings.js";
 import { slugifyProviderName as clientSlug } from "../../client/src/components/settings/slug.js";
@@ -352,3 +353,75 @@ function initialProvider(): ProviderConfig {
     models: [{ id: "m1", contextWindow: 1000 }],
   };
 }
+
+it("模型行测试先确认固定提示，再行内显示回复与耗时", async () => {
+  const onTestModel = vi.fn(async () => ({
+    ok: true,
+    reply: "你好！".repeat(100),
+    latencyMs: 12,
+    model: "m1",
+  }));
+  render(
+    <ProviderDetail
+      subject={{ kind: "provider", provider: initialProvider() }}
+      onTestModel={onTestModel}
+    />,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "测试" }));
+  expect(
+    screen.getByText(/将发送『请回复你好』，可能产生少量费用/),
+  ).toBeInTheDocument();
+  expect(onTestModel).not.toHaveBeenCalled();
+
+  await userEvent.click(screen.getByRole("button", { name: "确认测试" }));
+  await waitFor(() => expect(onTestModel).toHaveBeenCalledWith("m1"));
+  const result = await screen.findByRole("status");
+  expect(result).toHaveTextContent("回复：你好！");
+  expect(result).toHaveTextContent("12 ms");
+  // 回复截断显示，避免长文本撑开表格。
+  expect(result.textContent).toContain("…");
+});
+
+it("有未保存改动时禁用测试并提示先保存", () => {
+  render(
+    <ProviderDetail
+      subject={{ kind: "provider", provider: initialProvider() }}
+      onTestModel={vi.fn()}
+      hasUnsavedChanges
+    />,
+  );
+  expect(screen.getByText(/先保存再测试/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "测试" })).toBeDisabled();
+});
+
+it("测试失败时行内显示脱敏错误", async () => {
+  const onTestModel = vi.fn(async () => ({
+    ok: false,
+    error: "上游返回 HTTP 401：invalid key ***",
+    model: "m1",
+  }));
+  render(
+    <ProviderDetail
+      subject={{ kind: "provider", provider: initialProvider() }}
+      onTestModel={onTestModel}
+    />,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "测试" }));
+  await userEvent.click(screen.getByRole("button", { name: "确认测试" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("测试失败：上游返回 HTTP 401");
+  expect(alert).not.toHaveTextContent("sk-");
+});
+
+it("外部供应商不显示测试按钮", () => {
+  render(
+    <ProviderDetail
+      subject={{ kind: "external", external: { id: "anthropic", modelCount: 2 } }}
+      onTestModel={vi.fn()}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "测试" })).toBeNull();
+});

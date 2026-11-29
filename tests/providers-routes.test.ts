@@ -52,6 +52,7 @@ function stubService(overrides: Partial<ProviderService> = {}): ProviderService 
     update: async () => saveResult,
     overwrite: async () => saveResult,
     remove: async () => saveResult,
+    testModel: async (_id, modelId) => ({ ok: true, reply: "hi", latencyMs: 1, model: modelId }),
     ...overrides,
   };
 }

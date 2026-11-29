@@ -13,6 +13,7 @@ import {
   overwriteProviders,
   restoreProviderBackup,
   takeoverProviders,
+  testProviderModel,
   updateProvider,
 } from "../../lib/api.js";
 import { EmptyState } from "../EmptyState.js";
@@ -460,6 +461,12 @@ export function ProviderSettings({
               onDelete={canEdit ? deleteSelectedProvider : undefined}
               onDraftChange={canEdit ? handleDraftChange : undefined}
               onDraftDiscard={canEdit ? () => setPendingEdit(null) : undefined}
+              onTestModel={
+                subject.kind === "provider"
+                  ? (modelId) => testProviderModel(subject.provider.id, modelId)
+                  : undefined
+              }
+              hasUnsavedChanges={pendingEdit !== null}
             />
           )}
         </div>

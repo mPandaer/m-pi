@@ -3,14 +3,20 @@ import type {
   FetchModelsRequest,
   ModelCost,
   ProviderApi,
+  ProviderConfig,
   SourceField,
   SourceKind,
+  TestModelResponse,
 } from "../../shared/providers.js";
 import { HttpError } from "../http-errors.js";
 import type { CatalogLookup, ModelCatalog } from "./catalog.js";
 
 const PROVIDER_TIMEOUT_MS = 10_000;
 const PROVIDER_MAX_BYTES = 2 * 1024 * 1024;
+
+export const TEST_MODEL_PROMPT = "请回复你好";
+export const TEST_MODEL_MAX_TOKENS = 32;
+export const TEST_MODEL_TIMEOUT_MS = 30_000;
 
 export const PI_DEFAULT_CONTEXT_WINDOW = 128_000;
 export const PI_DEFAULT_MAX_TOKENS = 16_384;
@@ -147,7 +153,7 @@ function buildHeaders(api: ProviderApi, key: string | null): Record<string, stri
 }
 
 /** 读取响应体并在超过上限时取消，避免恶意上游撑爆内存。 */
-async function readLimited(response: Response, limit: number): Promise<string> {
+export async function readLimited(response: Response, limit: number): Promise<string> {
   const body = response.body;
   if (body === null) return "";
   const reader = body.getReader();
@@ -410,4 +416,253 @@ export async function fetchModelsFromProvider(
     models.push(applySources(raw, hit, warnings));
   }
   return { models, warnings };
+}
+
+export interface TestProviderModelOptions {
+  fetchImpl?: typeof fetch;
+  env?: NodeJS.ProcessEnv;
+  /** 默认 30 秒；测试可缩短。 */
+  timeoutMs?: number;
+}
+
+export type TestProviderModelFn = (
+  provider: ProviderConfig,
+  modelId: string,
+  options?: TestProviderModelOptions,
+) => Promise<TestModelResponse>;
+
+class TestTimeoutError extends Error {}
+
+/** 错误文本脱敏：去掉 key 原文与查询串/头里的凭据。 */
+function sanitizeTestError(text: string, key: string | null): string {
+  let out = text;
+  const trimmed = out.trim();
+  if (trimmed.length > 300) out = `${trimmed.slice(0, 300)}…`;
+  out = out.replace(/([?&](?:key|api_key|api-key)=)[^&\s"']*/gi, "$1***");
+  out = out.replace(
+    /((?:authorization|x-api-key|api-key)\s*[:=]\s*)(?:Bearer\s+)?[^\s"',}]+/gi,
+    "$1***",
+  );
+  out = out.replace(/(Bearer\s+)[^\s"',}]+/gi, "$1***");
+  if (key !== null && key !== "") out = out.split(key).join("***");
+  return out;
+}
+
+function buildTestUrl(
+  api: ProviderApi,
+  baseUrl: string,
+  modelId: string,
+  key: string | null,
+): URL {
+  let url: URL;
+  try {
+    url = new URL(baseUrl.trim());
+  } catch {
+    throw new HttpError(400, "validation-failed", "Base URL 不是合法的 URL");
+  }
+  assertSafeProviderUrl(url);
+  const basePath = url.pathname.replace(/\/+$/, "");
+  url.hash = "";
+
+  switch (api) {
+    case "openai-completions":
+      url.pathname = `${basePath}/chat/completions`;
+      return url;
+    case "openai-responses":
+    case "azure-openai-responses":
+      url.pathname = `${basePath}/responses`;
+      return url;
+    case "anthropic-messages":
+      url.pathname = `${basePath}/messages`;
+      return url;
+    case "google-generative-ai":
+      url.pathname = `${basePath}/models/${encodeURIComponent(modelId)}:generateContent`;
+      if (key !== null) url.searchParams.set("key", key);
+      return url;
+  }
+}
+
+function buildTestBody(api: ProviderApi, modelId: string): unknown {
+  switch (api) {
+    case "openai-completions":
+      return {
+        model: modelId,
+        messages: [{ role: "user", content: TEST_MODEL_PROMPT }],
+        max_tokens: TEST_MODEL_MAX_TOKENS,
+        stream: false,
+      };
+    case "openai-responses":
+    case "azure-openai-responses":
+      return {
+        model: modelId,
+        input: TEST_MODEL_PROMPT,
+        max_output_tokens: TEST_MODEL_MAX_TOKENS,
+      };
+    case "anthropic-messages":
+      return {
+        model: modelId,
+        max_tokens: TEST_MODEL_MAX_TOKENS,
+        messages: [{ role: "user", content: TEST_MODEL_PROMPT }],
+      };
+    case "google-generative-ai":
+      return {
+        contents: [{ parts: [{ text: TEST_MODEL_PROMPT }] }],
+        generationConfig: { maxOutputTokens: TEST_MODEL_MAX_TOKENS },
+      };
+  }
+}
+
+/** 从各协议的响应里取第一段文本；拼合同一响应里的多段文本。 */
+function extractTestReply(api: ProviderApi, data: unknown): string {
+  if (!isRecord(data)) return "";
+  const collect = (value: unknown): string => (typeof value === "string" ? value : "");
+
+  switch (api) {
+    case "openai-completions": {
+      if (!Array.isArray(data.choices)) return "";
+      const first = data.choices[0];
+      if (!isRecord(first) || !isRecord(first.message)) return "";
+      return collect(first.message.content);
+    }
+    case "openai-responses":
+    case "azure-openai-responses": {
+      if (!Array.isArray(data.output)) return "";
+      const parts: string[] = [];
+      for (const item of data.output) {
+        if (!isRecord(item) || !Array.isArray(item.content)) continue;
+        for (const piece of item.content) {
+          if (isRecord(piece)) parts.push(collect(piece.text));
+        }
+      }
+      return parts.join("");
+    }
+    case "anthropic-messages": {
+      if (!Array.isArray(data.content)) return "";
+      const parts: string[] = [];
+      for (const item of data.content) {
+        if (isRecord(item)) parts.push(collect(item.text));
+      }
+      return parts.join("");
+    }
+    case "google-generative-ai": {
+      if (!Array.isArray(data.candidates)) return "";
+      const first = data.candidates[0];
+      if (!isRecord(first) || !isRecord(first.content)) return "";
+      if (!Array.isArray(first.content.parts)) return "";
+      const parts: string[] = [];
+      for (const piece of first.content.parts) {
+        if (isRecord(piece)) parts.push(collect(piece.text));
+      }
+      return parts.join("");
+    }
+  }
+}
+
+/** 上游错误响应里的可读原因；解析不出来就用截断后的原文。 */
+function upstreamErrorMessage(text: string): string {
+  try {
+    const data = JSON.parse(text) as unknown;
+    if (isRecord(data)) {
+      if (isRecord(data.error) && typeof data.error.message === "string") {
+        return data.error.message;
+      }
+      if (typeof data.message === "string") return data.message;
+    }
+  } catch {
+    // 非 JSON 响应，按原文处理。
+  }
+  return text.trim().slice(0, 200);
+}
+
+/**
+ * 由 m-pi 服务直接向供应商发一次最小请求，验证 endpoint、key 与 model 能响应。
+ *
+ * 只读连接信息，不写盘；失败统一返回 `{ ok: false, error }`，错误文本不含
+ * API Key 与带 `?key=` 的完整 URL。超时默认 30 秒。
+ */
+export async function testProviderModel(
+  provider: ProviderConfig,
+  modelId: string,
+  options: TestProviderModelOptions = {},
+): Promise<TestModelResponse> {
+  const { api, baseUrl } = provider;
+  const env = options.env ?? process.env;
+  const key = resolveApiKey(provider.apiKey, env);
+  if (provider.apiKey !== undefined && provider.apiKey !== "" && key.value === null) {
+    return {
+      ok: false,
+      model: modelId,
+      error: key.warning ?? "API Key 无法解析",
+    };
+  }
+  if (modelId.trim() === "") {
+    return { ok: false, model: modelId, error: "模型 ID 不能为空" };
+  }
+
+  let url: URL;
+  let requestBody: unknown;
+  try {
+    url = buildTestUrl(api, baseUrl, modelId, key.value);
+    requestBody = buildTestBody(api, modelId);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "测试请求参数不合法";
+    return { ok: false, model: modelId, error: sanitizeTestError(message, key.value) };
+  }
+
+  const headers = { ...buildHeaders(api, key.value), "content-type": "application/json" };
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? TEST_MODEL_TIMEOUT_MS;
+  const started = Date.now();
+
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new TestTimeoutError());
+    }, timeoutMs);
+  });
+
+  try {
+    const response = await Promise.race([
+      fetchImpl(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(requestBody),
+        redirect: "manual",
+        signal: controller.signal,
+      }),
+      timeout,
+    ]);
+
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error("上游返回重定向，已拒绝跟随");
+    }
+    const text = await readLimited(response, PROVIDER_MAX_BYTES);
+    if (!response.ok) {
+      const detail = upstreamErrorMessage(text);
+      throw new Error(
+        `上游返回 HTTP ${response.status}${detail === "" ? "" : `：${detail}`}`,
+      );
+    }
+
+    let data: unknown;
+    try {
+      data = JSON.parse(text) as unknown;
+    } catch {
+      throw new Error("上游响应不是合法 JSON");
+    }
+    const reply = extractTestReply(api, data);
+    if (reply === "") throw new Error("响应中没有可读取的文本内容");
+    return { ok: true, reply, latencyMs: Date.now() - started, model: modelId };
+  } catch (error) {
+    const message = error instanceof TestTimeoutError || controller.signal.aborted
+      ? "测试超时"
+      : error instanceof Error && error.message !== ""
+        ? error.message
+        : "测试请求失败";
+    return { ok: false, model: modelId, error: sanitizeTestError(message, key.value) };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }

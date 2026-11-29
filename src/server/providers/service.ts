@@ -9,11 +9,13 @@ import type {
   ProvidersResponse,
   SaveResult,
   TakeoverPreview,
+  TestModelResponse,
   ValidationIssue,
 } from "../../shared/providers.js";
 import type { SessionSummary } from "../../shared/types.js";
 import type { Config } from "../config.js";
 import { HttpError } from "../http-errors.js";
+import { testProviderModel, type TestProviderModelFn } from "./fetch.js";
 import {
   backupModelsFile,
   hashText,
@@ -56,6 +58,8 @@ export interface ProviderServiceOptions {
   manager: ProviderSessionManager;
   probe: ProviderProbe;
   now?: () => Date;
+  /** 测试注入：默认直接请求供应商 API。 */
+  testModel?: TestProviderModelFn;
 }
 
 export interface TakeoverInput {
@@ -88,6 +92,8 @@ export interface ProviderService {
     sources?: ProviderSources,
   ): Promise<SaveResult>;
   remove(id: string, revision: string): Promise<SaveResult>;
+  /** 读已保存的供应商配置，按协议直连供应商做一次最小请求。 */
+  testModel(providerId: string, modelId: string): Promise<TestModelResponse>;
 }
 
 interface CurrentFile {
@@ -380,9 +386,12 @@ function isSafeBackupName(name: string): boolean {
 export function createProviderService(options: ProviderServiceOptions): ProviderService {
   const { config, probe } = options;
   const now = options.now ?? (() => new Date());
+  const runTestModel = options.testModel ?? testProviderModel;
   const file = modelsJsonPath(config);
   const statePath = providersStatePath(config);
   const backupDir = backupsDir(config);
+  /** 同一供应商同一时间只允许一个连通性测试。 */
+  const inFlightTests = new Set<string>();
 
   async function getOverview(): Promise<ProvidersResponse> {
     const current = readCurrentFile(file, statePath);
@@ -868,6 +877,27 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     });
   }
 
+  async function testModel(
+    providerId: string,
+    modelId: string,
+  ): Promise<TestModelResponse> {
+    const provider = await getProvider(providerId);
+    if (provider === null) throw new HttpError(404, "not-found", "供应商不存在");
+    if (!provider.models.some((model) => model.id === modelId)) {
+      throw new HttpError(404, "not-found", "模型不存在或未配置");
+    }
+    if (inFlightTests.has(providerId)) {
+      return { ok: false, model: modelId, error: "该供应商正在测试，请稍候" };
+    }
+
+    inFlightTests.add(providerId);
+    try {
+      return await runTestModel(provider, modelId);
+    } finally {
+      inFlightTests.delete(providerId);
+    }
+  }
+
   async function restore(name: string): Promise<ProvidersResponse> {
     if (!isSafeBackupName(name)) {
       throw new HttpError(400, "invalid-path", "备份名不合法");
@@ -938,5 +968,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     update,
     overwrite,
     remove,
+    testModel,
   };
 }

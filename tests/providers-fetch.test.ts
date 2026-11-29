@@ -20,6 +20,7 @@ import type {
   ProvidersResponse,
   SaveResult,
   TakeoverPreview,
+  TestModelResponse,
 } from "../src/shared/providers.js";
 import { login, makeTestContext } from "./helpers/app.js";
 
@@ -526,6 +527,12 @@ it("POST /api/providers/fetch-models 从已保存供应商读连接信息", asyn
     update: async (): Promise<SaveResult> => ({ file, warnings: [], affectedSessions: [] }),
     overwrite: async (): Promise<SaveResult> => ({ file, warnings: [], affectedSessions: [] }),
     remove: async (): Promise<SaveResult> => ({ file, warnings: [], affectedSessions: [] }),
+    testModel: async (_id, modelId): Promise<TestModelResponse> => ({
+      ok: true,
+      reply: "hi",
+      latencyMs: 1,
+      model: modelId,
+    }),
   };
 
   const providerCalls: Array<{ url: string; headers: Headers }> = [];

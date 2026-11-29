@@ -208,6 +208,16 @@ export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRoute
     return fetchModels(resolved, { catalog });
   });
 
+  // 连通性测试：provider 存在性与模型是否已配置由 service 校验。
+  app.post("/api/providers/:id/test", async (request) => {
+    const id = providerId(request.params);
+    const modelId = requireString(readBody(request.body), "modelId");
+    if (modelId.trim() === "") {
+      throw new HttpError(400, "invalid-body", "modelId 不能为空");
+    }
+    return service.testModel(id, modelId);
+  });
+
   app.get("/api/providers/:id", async (request) => {
     const provider = await service.getProvider(providerId(request.params));
     if (provider === null) throw new HttpError(404, "not-found", "供应商不存在");

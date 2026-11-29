@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import type {
   ExternalProvider,
   ProviderConfig,
   ProviderSources,
+  TestModelResponse,
 } from "@shared/providers.js";
 import { ProviderForm } from "./ProviderForm.js";
 
@@ -22,6 +23,21 @@ export interface ProviderDetailProps {
   onDraftDiscard?(): void;
   reservedIds?: ReadonlySet<string>;
   existingIds?: ReadonlySet<string>;
+  /** 传入时才显示「测试」按钮；由调用方打到 `POST /api/providers/:id/test`。 */
+  onTestModel?(modelId: string): Promise<TestModelResponse>;
+  /** 有未保存的编辑时禁用测试，提示先保存。 */
+  hasUnsavedChanges?: boolean;
+}
+
+const TEST_PROMPT = "请回复你好";
+
+function truncate(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+function testErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message !== "") return error.message;
+  return "测试失败";
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -57,12 +73,34 @@ export function ProviderDetail({
   onDraftDiscard,
   reservedIds,
   existingIds,
+  onTestModel,
+  hasUnsavedChanges = false,
 }: ProviderDetailProps) {
   const [editing, setEditing] = useState(false);
+  const [confirmingModel, setConfirmingModel] = useState<string | null>(null);
+  const [testingModel, setTestingModel] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, TestModelResponse>>({});
 
   if (subject.kind === "external") return <ExternalDetail external={subject.external} />;
 
   const provider = subject.provider;
+
+  async function runTest(modelId: string): Promise<void> {
+    if (onTestModel === undefined) return;
+    setConfirmingModel(null);
+    setTestingModel(modelId);
+    try {
+      const result = await onTestModel(modelId);
+      setTestResults((previous) => ({ ...previous, [modelId]: result }));
+    } catch (error) {
+      setTestResults((previous) => ({
+        ...previous,
+        [modelId]: { ok: false, model: modelId, error: testErrorMessage(error) },
+      }));
+    } finally {
+      setTestingModel(null);
+    }
+  }
 
   if (editing && onSave !== undefined) {
     return (
@@ -125,6 +163,9 @@ export function ProviderDetail({
       </dl>
 
       <h3 className="mt-5 text-sm font-medium text-neutral-300">模型</h3>
+      {hasUnsavedChanges ? (
+        <p className="mt-1 text-xs text-amber-300">有未保存的改动，先保存再测试。</p>
+      ) : null}
       {provider.models.length === 0 ? (
         <p className="mt-2 text-sm text-neutral-500">还没有配置模型。</p>
       ) : (
@@ -136,19 +177,80 @@ export function ProviderDetail({
                 <th scope="col" className="px-3 py-2 font-medium">名称</th>
                 <th scope="col" className="px-3 py-2 font-medium">上下文</th>
                 <th scope="col" className="px-3 py-2 font-medium">最大输出</th>
+                {onTestModel === undefined ? null : (
+                  <th scope="col" className="px-3 py-2 font-medium">操作</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-800">
-              {provider.models.map((model) => (
-                <tr key={model.id}>
-                  <td className="px-3 py-2 font-mono text-xs text-neutral-200">
-                    {provider.id}/{model.id}
-                  </td>
-                  <td className="px-3 py-2 text-neutral-300">{model.name ?? "—"}</td>
-                  <td className="px-3 py-2 text-neutral-400">{model.contextWindow ?? "—"}</td>
-                  <td className="px-3 py-2 text-neutral-400">{model.maxTokens ?? "—"}</td>
-                </tr>
-              ))}
+              {provider.models.map((model) => {
+                const result = testResults[model.id];
+                return (
+                  <Fragment key={model.id}>
+                    <tr>
+                      <td className="px-3 py-2 font-mono text-xs text-neutral-200">
+                        {provider.id}/{model.id}
+                      </td>
+                      <td className="px-3 py-2 text-neutral-300">{model.name ?? "—"}</td>
+                      <td className="px-3 py-2 text-neutral-400">{model.contextWindow ?? "—"}</td>
+                      <td className="px-3 py-2 text-neutral-400">{model.maxTokens ?? "—"}</td>
+                      {onTestModel === undefined ? null : (
+                        <td className="px-3 py-2">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmingModel(model.id)}
+                            disabled={hasUnsavedChanges || testingModel !== null}
+                            title={hasUnsavedChanges ? "先保存再测试" : undefined}
+                            className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-200 transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {testingModel === model.id ? "测试中…" : "测试"}
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                    {confirmingModel === model.id ? (
+                      <tr className="bg-neutral-900/60">
+                        <td colSpan={onTestModel === undefined ? 4 : 5} className="px-3 py-2 text-xs text-neutral-300">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span>将发送『{TEST_PROMPT}』，可能产生少量费用</span>
+                            <button
+                              type="button"
+                              onClick={() => void runTest(model.id)}
+                              className="rounded border border-neutral-600 px-2 py-0.5 text-neutral-100 hover:bg-neutral-800"
+                            >
+                              确认测试
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmingModel(null)}
+                              className="rounded border border-neutral-700 px-2 py-0.5 text-neutral-300 hover:bg-neutral-800"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ) : null}
+                    {result === undefined ? null : (
+                      <tr>
+                        <td
+                          colSpan={onTestModel === undefined ? 4 : 5}
+                          role={result.ok ? "status" : "alert"}
+                          className={
+                            result.ok
+                              ? "px-3 py-2 text-xs text-emerald-300"
+                              : "px-3 py-2 text-xs text-red-300"
+                          }
+                        >
+                          {result.ok
+                            ? `回复：${truncate(result.reply ?? "", 200)}（${result.latencyMs ?? 0} ms）`
+                            : `测试失败：${result.error ?? "未知错误"}`}
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
