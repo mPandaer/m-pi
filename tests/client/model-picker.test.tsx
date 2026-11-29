@@ -36,8 +36,8 @@ const PROVIDERS: ModelProviderInfo[] = [
   { id: "other", managed: false },
 ];
 
-function seed(partial: Partial<ModelState> = {}): ModelState {
-  const state: ModelState = {
+function makeState(partial: Partial<ModelState> = {}): ModelState {
+  return {
     models: [M0, M1, M2],
     current: M0,
     thinkingLevels: ["low"],
@@ -45,6 +45,10 @@ function seed(partial: Partial<ModelState> = {}): ModelState {
     providers: PROVIDERS,
     ...partial,
   };
+}
+
+function seed(partial: Partial<ModelState> = {}): ModelState {
+  const state = makeState(partial);
   useSessionStore.setState({ modelStates: new Map([["s1", state]]) });
   return state;
 }
@@ -249,6 +253,37 @@ it("模型状态加载失败时显示错误", async () => {
   renderPicker();
 
   expect(await screen.findByRole("alert")).toHaveTextContent("加载模型失败");
+});
+
+it("store 为空时，loadModelState 完成后搜索框自动聚焦且键盘立即可用", async () => {
+  const { setModel } = installMocks();
+  let resolveLoad!: (state: ModelState) => void;
+  const loadModelState = vi.fn(
+    () => new Promise<ModelState>((resolve) => {
+      resolveLoad = resolve;
+    }),
+  );
+  useSessionStore.setState({ loadModelState });
+
+  const user = userEvent.setup();
+  renderPicker();
+
+  // 未预置 store：加载完成前列表尚未挂载。
+  expect(screen.getByText("正在加载模型状态…")).toBeInTheDocument();
+
+  const loadedState = makeState();
+  await act(async () => {
+    resolveLoad(loadedState);
+    // 模拟 store.loadModelState 在解析后写入共享状态。
+    useSessionStore.setState({ modelStates: new Map([["s1", loadedState]]) });
+  });
+
+  const search = await screen.findByLabelText("搜索模型");
+  await waitFor(() => expect(search).toHaveFocus());
+
+  // 无需先点击列表，键盘导航立即可用。
+  await user.keyboard("{ArrowDown}{Enter}");
+  await waitFor(() => expect(setModel).toHaveBeenCalledWith("s1", "relay", "m1"));
 });
 
 it("点击外部关闭浮层", async () => {

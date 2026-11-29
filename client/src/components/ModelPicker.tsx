@@ -193,10 +193,12 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // 搜索框自动聚焦；回到模型列表时重新聚焦。
+  // 搜索框自动聚焦；回到模型列表时重新聚焦。`hasState` 让浮层自己加载完、
+  // ModelList 首次挂载后也补一次聚焦（否则键盘导航在首次加载后无法开始）。
+  const hasState = state !== null;
   useEffect(() => {
     searchRef.current?.focus();
-  }, [narrow, narrowView]);
+  }, [narrow, narrowView, hasState]);
 
   // 点击浮层外部或按 Esc 关闭。
   useEffect(() => {
