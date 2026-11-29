@@ -217,7 +217,10 @@ function attachCandidate(state: SessionViewState, turnId: string): PatchOp[] {
 
 /** 运行开始：建立本轮条目，并在能唯一确认归属时挂到乐观用户气泡上。 */
 function startTurn(state: SessionViewState): PatchOp[] {
-  const ops = closeTurn(state);
+  // 还没确认的停止目标保持 stopping：结果由关闭流程按证据发布，不能被新运行改成 completed。
+  const stopping = state.stopRequest !== null && state.stopRequest.turnId === state.currentTurnId;
+  const ops = stopping ? [] : closeTurn(state);
+  if (stopping) state.currentTurnId = null;
   const turn: ChatEntry = {
     id: `turn-${randomUUID()}`,
     type: "turn",
@@ -262,23 +265,38 @@ export function beginStopTurn(state: SessionViewState): PatchOp[] {
   return [{ op: "entry.upsert", entry: { ...turn } }];
 }
 
+/** 只收束仍在运行或停止中的轮次；已经有结果的轮次保留原结果。 */
+function settleTurn(state: SessionViewState, id: string, turnState: TurnState): PatchOp[] {
+  const turn = findEntry(state, id);
+  if (turn === undefined) return [];
+  if (turn.turnState !== "running" && turn.turnState !== "stopping") return [];
+  turn.turnState = turnState;
+  return [{ op: "entry.upsert", entry: { ...turn } }];
+}
+
 /**
  * 关闭进程后发布轮次结果：pi 确认中止才是 stopped，确认自然完成才是 completed，
- * 没有确认（强制关闭、异常退出）只能记 interrupted。
+ * 没有确认（强制关闭、异常退出）只能记 interrupted。停止目标与之后独立启动的运行
+ * 分别收束：后者在关闭期间不会再有收尾事件，只能记 interrupted。
  */
 export function settleTurnAfterClose(state: SessionViewState): PatchOp[] {
   const stop = state.stopRequest;
   state.stopRequest = null;
-  const id = stop?.turnId ?? state.currentTurnId;
-  if (state.currentTurnId === id) state.currentTurnId = null;
+  const active = state.currentTurnId;
+  state.currentTurnId = null;
   const ops = settleUnknownTools(state);
-  if (id === null) return ops;
-  const turn = findEntry(state, id);
-  if (turn === undefined) return ops;
-  if (turn.turnState !== "running" && turn.turnState !== "stopping") return ops;
-  const aborted = stop !== null && stop.turnId === id ? stop.aborted : null;
-  turn.turnState = aborted === true ? "stopped" : aborted === false ? "completed" : "interrupted";
-  return [...ops, { op: "entry.upsert", entry: { ...turn } }];
+  if (stop !== null) {
+    const aborted = stop.aborted;
+    ops.push(...settleTurn(
+      state,
+      stop.turnId,
+      aborted === true ? "stopped" : aborted === false ? "completed" : "interrupted",
+    ));
+    if (active !== null && active !== stop.turnId) ops.push(...settleTurn(state, active, "interrupted"));
+    return ops;
+  }
+  if (active !== null) ops.push(...settleTurn(state, active, "interrupted"));
+  return ops;
 }
 
 /** pi 的 `started` 响应：这次 prompt 确定启动了一轮运行。 */
@@ -423,17 +441,21 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
       state.sawAgentStart = true;
       state.sawAgentSettled = false;
       return startTurn(state);
-    case "agent_settled":
+    case "agent_settled": {
       state.sawAgentSettled = true;
-      // 停止流程中的轮次等进程关闭后再发布结果（服务端确认且进程已关闭）。
-      if (state.stopRequest !== null && state.stopRequest.turnId === state.currentTurnId) {
-        state.stopRequest.aborted = data.aborted === true;
+      const stop = state.stopRequest;
+      if (stop !== null && stop.turnId === state.currentTurnId) {
+        // 停止目标已确认：先脱离活动运行指针，结果等进程关闭后再发布。
+        // 之后 pi 若独立启动新一轮，也改不到这条已确认的轮次上。
+        stop.aborted = data.aborted === true;
+        state.currentTurnId = null;
         return settleUnknownTools(state);
       }
       return [
         ...settleUnknownTools(state),
         ...closeTurn(state, data.aborted === true ? "stopped" : "completed"),
       ];
+    }
     case "message_start": {
       const message = record(data.message);
       if (message === null) return [];

@@ -143,6 +143,8 @@ interface RpcSession {
   hasReloadHelper: boolean;
   /** 停止请求等待 pi 的 `agent_settled`；收到确认或进程退出时解除。 */
   stopWait?: () => void;
+  /** `abort` 发往 pi 的结果；清理完成后由关闭流程决定是否上报。 */
+  stopAbort?: Promise<unknown>;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -155,13 +157,18 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** pi 已退出或 RPC 已关闭时 abort 发不出去：没有确认可用，按强制结束处理。 */
-async function sendAbort(proc: PiProcess): Promise<void> {
+/**
+ * 发送 abort。pi 明确拒绝时把错误交给调用方，由关闭流程在清理完成后上报；
+ * 客户端已关闭是关闭流程的预期结果，不算失败。
+ */
+async function sendAbort(proc: PiProcess): Promise<unknown> {
   try {
     await proc.client.send("abort");
-  } catch {
-    // 关闭流程继续，轮次结果按实际证据收束。
+  } catch (error) {
+    if (errorMessage(error) === "RPC 客户端已关闭") return undefined;
+    return error;
   }
+  return undefined;
 }
 
 /**
@@ -478,8 +485,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     let sessionsChanged = false;
 
     if (decoded.kind === "event") {
-      // 停止请求等的就是这一次确认：到此不可能再有同轮的 agent_settled。
-      if (decoded.name === "agent_settled") {
+      // 只有停止目标的确认能结束等待：其他运行的收尾不影响这次停止。
+      const stopRequest = session.view.stopRequest;
+      if (decoded.name === "agent_settled" && stopRequest !== null && stopRequest.aborted !== null) {
         session.stopWait?.();
         session.stopWait = undefined;
       }
@@ -757,8 +765,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const requestStop = async (session: RpcSession, proc: PiProcess): Promise<void> => {
     const stopping = beginStopTurn(session.view);
     if (stopping.length === 0) {
-      // 没有运行中的轮次：没有可等的确认，按原方式关闭进程。
-      await sendAbort(proc);
+      // 没有运行中的轮次：没有可等的确认，按原方式先拿到 abort 结果再关闭。
+      session.stopAbort = sendAbort(proc);
+      await session.stopAbort;
       return;
     }
     session.pendingOps.push(...stopping);
@@ -771,7 +780,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       timer = setTimeout(resolve, stopSettleMs);
       timer.unref?.();
     });
-    void sendAbort(proc);
+    session.stopAbort = sendAbort(proc);
     try {
       await Promise.race([settled, timeout]);
     } finally {
@@ -786,6 +795,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     session.closing = true;
     const proc = session.proc;
     const closing = (async () => {
+      let failure: unknown;
       try {
         if (proc !== undefined) {
           // 同一运行的停止请求合并到这一次关闭里，pi 只会收到一次 abort。
@@ -793,10 +803,24 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           settleRunningState(session);
           await closePi(proc);
         }
-      } finally {
+      } catch (error) {
+        // closePi 自己出错也要照常收束视图，错误留到清理之后上报。
+        failure = error;
+      }
+      // abort 的回复在关闭后才 await：客户端已关闭会被 sendAbort 视为预期结果。
+      const abortFailure = session.stopAbort === undefined ? undefined : await session.stopAbort;
+      session.stopAbort = undefined;
+      failure ??= abortFailure;
+      try {
+        if (proc !== undefined && !proc.exited) {
+          // 没有观察到退出：保留进程引用（不能另起写入者），轮次停在 stopping。
+          emitOps(session, true);
+          throw failure ?? new Error(`pi 进程未能退出：${session.id}`);
+        }
         session.proc = undefined;
-        session.closing = false;
         stopFlusher(session);
+        // 关闭窗口里仍可能收到事件（例如扩展独立启动的运行）：收束运行态再发布轮次结果。
+        settleRunningState(session);
         session.pendingOps.push(
           ...finalizePending(session.view, true),
           ...settleTurnAfterClose(session.view),
@@ -805,6 +829,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           updateSession(db, session.id, { running: false });
         }
         emitOps(session, true);
+        if (failure !== undefined) throw failure;
+      } finally {
+        session.closing = false;
       }
     })();
     session.closingProcess = closing;
