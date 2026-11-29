@@ -30,6 +30,20 @@ export interface SessionViewState {
   sawAssistantDelta: boolean;
   // 当前 assistant 消息已收到的内容块；块结束用权威内容覆盖，正文按 contentIndex 拼接。
   activeBlocks: Map<number, ActiveBlock>;
+  // 当前运行的轮次条目 id；运行结束后清空。
+  currentTurnId: string | null;
+  // 乐观用户气泡对下一轮运行的候选归属；确认前不写入用户条目。
+  turnCandidate: TurnCandidate | null;
+  // 事件先于响应时创建的轮次，等到 pi 的证据再回填用户气泡。
+  unconfirmedTurnId: string | null;
+}
+
+/** 一次 prompt 发出的用户消息：只有 pi 的证据能确认它属于哪一轮运行。 */
+interface TurnCandidate {
+  userEntryId: string;
+  text: string;
+  /** pi 已用 `started` 响应确认这次 prompt 启动了一轮运行。 */
+  confirmed: boolean;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -41,6 +55,9 @@ export function createViewState(): SessionViewState {
     currentAssistantId: null,
     sawAssistantDelta: false,
     activeBlocks: new Map(),
+    currentTurnId: null,
+    turnCandidate: null,
+    unconfirmedTurnId: null,
   };
 }
 
@@ -153,6 +170,86 @@ function findEntry(state: SessionViewState, id: string): ChatEntry | undefined {
   return state.entries.find((entry) => entry.id === id);
 }
 
+/**
+ * prompt 发出的乐观用户消息：先登记候选归属，等 pi 的证据确认后才写入 turnId。
+ * 上一个 prompt 的确认窗口随之关闭。
+ */
+export function beginTurnCandidate(state: SessionViewState, userEntry: ChatEntry): void {
+  state.turnCandidate = { userEntryId: userEntry.id, text: userEntry.text, confirmed: false };
+  state.unconfirmedTurnId = null;
+}
+
+/** pi 明确拒绝这次 prompt 时，乐观气泡不归属任何轮次。 */
+export function dropTurnCandidate(state: SessionViewState): void {
+  state.turnCandidate = null;
+  state.unconfirmedTurnId = null;
+}
+
+/** 把候选气泡回填到已确认的轮次；用户条目只在这一刻拿到 turnId。 */
+function attachCandidate(state: SessionViewState, turnId: string): PatchOp[] {
+  const candidate = state.turnCandidate;
+  state.turnCandidate = null;
+  if (candidate === null) return [];
+  const user = findEntry(state, candidate.userEntryId);
+  if (user === undefined) return [];
+  user.turnId = turnId;
+  return [{ op: "entry.upsert", entry: { ...user } }];
+}
+
+/** 运行开始：建立本轮条目，并在能唯一确认归属时挂到乐观用户气泡上。 */
+function startTurn(state: SessionViewState): PatchOp[] {
+  const ops = closeTurn(state);
+  const turn: ChatEntry = {
+    id: `turn-${randomUUID()}`,
+    type: "turn",
+    text: "",
+    turnState: "running",
+  };
+  state.entries.push(turn);
+  state.currentTurnId = turn.id;
+  ops.push({ op: "entry.begin", entry: { ...turn } });
+  const candidate = state.turnCandidate;
+  if (candidate === null) return ops;
+  if (!candidate.confirmed) {
+    // 事件先于响应：先留着这一轮，等 pi 的用户消息或 started 响应确认归属。
+    state.unconfirmedTurnId = turn.id;
+    return ops;
+  }
+  ops.push(...attachCandidate(state, turn.id));
+  return ops;
+}
+
+/** 运行结束：封口本轮状态条目。 */
+function closeTurn(state: SessionViewState): PatchOp[] {
+  const id = state.currentTurnId;
+  if (id === null) return [];
+  state.currentTurnId = null;
+  const turn = findEntry(state, id);
+  if (turn === undefined) return [];
+  turn.turnState = "completed";
+  return [{ op: "entry.upsert", entry: { ...turn } }];
+}
+
+/** 归属证据到达（`started` 响应或写入对话的用户消息）：必要时回填等待中的轮次。 */
+function confirmTurnCandidate(state: SessionViewState): PatchOp[] {
+  const candidate = state.turnCandidate;
+  if (candidate === null) return [];
+  candidate.confirmed = true;
+  const turnId = state.unconfirmedTurnId;
+  if (turnId === null) return [];
+  state.unconfirmedTurnId = null;
+  return attachCandidate(state, turnId);
+}
+
+/** pi 把用户消息写进对话：文本一致时才能确认它属于等待中的轮次。 */
+function confirmUserMessage(state: SessionViewState, message: UnknownRecord): PatchOp[] {
+  const candidate = state.turnCandidate;
+  if (candidate === null) return [];
+  const incoming = text(message.content ?? message.text).trim();
+  if (incoming === "" || incoming !== candidate.text.trim()) return [];
+  return confirmTurnCandidate(state);
+}
+
 function addToolCall(state: SessionViewState, value: unknown, phase: ToolPhase): ChatEntry | null {
   const call = record(value);
   if (call === null || typeof call.id !== "string") return null;
@@ -164,6 +261,8 @@ function addToolCall(state: SessionViewState, value: unknown, phase: ToolPhase):
     toolCallId: call.id,
     toolPhase: mergeToolPhase(existing?.toolPhase, phase),
   };
+  const turnId = existing?.turnId ?? state.currentTurnId;
+  if (turnId !== null) tool.turnId = turnId;
   if (typeof call.name === "string") tool.toolName = call.name;
   else if (existing?.toolName !== undefined) tool.toolName = existing.toolName;
   const argumentsValue = call.arguments;
@@ -199,6 +298,7 @@ function ensurePending(state: SessionViewState): { entry: ChatEntry; begin: Patc
   state.activeBlocks.clear();
   const id = `assistant-${randomUUID()}`;
   const entry: ChatEntry = { id, type: "assistant", text: "", pending: true };
+  if (state.currentTurnId !== null) entry.turnId = state.currentTurnId;
   state.entries.push(entry);
   state.currentAssistantId = id;
   return { entry, begin: { op: "entry.begin", entry: { ...entry } } };
@@ -254,13 +354,15 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
     case "agent_start":
       state.sawAgentStart = true;
       state.sawAgentSettled = false;
-      return [];
+      return startTurn(state);
     case "agent_settled":
       state.sawAgentSettled = true;
-      return settleUnknownTools(state);
+      return [...settleUnknownTools(state), ...closeTurn(state)];
     case "message_start": {
       const message = record(data.message);
-      if (message === null || message.role !== "assistant") return [];
+      if (message === null) return [];
+      if (message.role === "user") return confirmUserMessage(state, message);
+      if (message.role !== "assistant") return [];
       const ops = settlePending(state);
       const { begin } = ensurePending(state);
       return begin === null ? ops : [...ops, begin];
@@ -289,7 +391,9 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
     }
     case "message_end": {
       const message = record(data.message) ?? record(data.entry);
-      if (message === null || message.role !== "assistant") return [];
+      if (message === null) return [];
+      if (message.role === "user") return confirmUserMessage(state, message);
+      if (message.role !== "assistant") return [];
       const ops: PatchOp[] = [];
       // 真实 pi 的失败 assistant 消息 content 为空，错误在 stopReason/errorMessage 上。
       const stopReason = typeof message.stopReason === "string" ? message.stopReason : "";
@@ -318,6 +422,7 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
       state.currentAssistantId = null;
       state.activeBlocks.clear();
       const entry: ChatEntry = { id, type: "assistant", text: parsed.text };
+      if (state.currentTurnId !== null) entry.turnId = state.currentTurnId;
       if (parsed.thinking !== "") entry.thinking = parsed.thinking;
       if (message.details !== undefined) entry.details = message.details;
       const assistantEnd = readAssistantEnd(message.stopReason, content);
@@ -351,6 +456,8 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
         toolCallId,
         toolPhase: mergeToolPhase(existing?.toolPhase, phase),
       };
+      const turnId = existing?.turnId ?? state.currentTurnId;
+      if (turnId !== null) tool.turnId = turnId;
       if (typeof data.toolName === "string") tool.toolName = data.toolName;
       else if (existing?.toolName !== undefined) tool.toolName = existing.toolName;
       if (name === "tool_execution_start") {
@@ -481,14 +588,20 @@ export function reducePiLine(state: SessionViewState, line: PiLine): PatchOp[] {
   }
   if (line.kind === "response") {
     const data = record(line.data);
-    if (data?.disposition !== "handled") return [];
-    const system: ChatEntry = {
-      id: `system-${randomUUID()}`,
-      type: "system",
-      text: "命令已处理",
-    };
-    upsertEntry(state, system);
-    return [{ op: "entry.upsert", entry: { ...system } }];
+    const disposition = typeof data?.disposition === "string" ? data.disposition : "";
+    if (disposition === "handled") {
+      // 扩展命令自己处理了 prompt：没有运行属于这条乐观气泡。
+      dropTurnCandidate(state);
+      const system: ChatEntry = {
+        id: `system-${randomUUID()}`,
+        type: "system",
+        text: "命令已处理",
+      };
+      upsertEntry(state, system);
+      return [{ op: "entry.upsert", entry: { ...system } }];
+    }
+    if (disposition === "started") return confirmTurnCandidate(state);
+    return [];
   }
   return [];
 }

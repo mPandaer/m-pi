@@ -7,7 +7,11 @@ export interface NewSessionDefaults {
   thinkingLevel?: string;
 }
 
-export type ChatEntryType = "user" | "assistant" | "tool" | "system" | "compaction";
+export type ChatEntryType = "user" | "assistant" | "tool" | "system" | "compaction" | "turn";
+
+/** 一轮运行的状态：停止请求、正常结束、用户中止、异常退出或提供方错误。 */
+export type TurnState =
+  | "running" | "stopping" | "completed" | "stopped" | "interrupted" | "error";
 
 /** 助手消息如何结束：进入工具调用、最终答复、中止或提供方错误。 */
 export type AssistantEnd = "tool" | "final" | "aborted" | "error";
@@ -35,6 +39,10 @@ export interface ChatEntry {
   assistantEnd?: AssistantEnd;
   /** 工具调用当前所处阶段。 */
   toolPhase?: ToolPhase;
+  /** 所属轮次；`turn` 条目的 `id` 就是本轮的 `turnId`。 */
+  turnId?: string;
+  /** 仅 `turn` 条目：本轮运行状态。 */
+  turnState?: TurnState;
 }
 
 export interface ExtensionRequest {

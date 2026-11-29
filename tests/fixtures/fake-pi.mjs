@@ -73,6 +73,18 @@ function defaultData(type) {
   }
 }
 
+// 扩展 UI 回答不产生命令响应：真实 pi 只解析挂起的请求。
+function writeResponse(command, step) {
+  if (command.type === "extension_ui_response") return;
+  const error = step?.error;
+  if (typeof error === "string") {
+    writeLine({ id: command.id, type: "response", command: command.type, success: false, error });
+    return;
+  }
+  const data = step?.response !== undefined ? step.response : defaultData(command.type);
+  writeLine({ id: command.id, type: "response", command: command.type, success: true, data });
+}
+
 function matchesStep(step, command) {
   if (step.consumed || step.match !== command.type) return false;
   if (step.matchMessage === undefined) return true;
@@ -84,23 +96,12 @@ function handleCommand(command) {
   recordCall(command);
   const step = steps.find((candidate) => matchesStep(candidate, command));
   if (step !== undefined && step.repeat !== true) step.consumed = true;
+  // 真实 pi 的 prompt 在事件之前就返回 disposition；默认仍按「事件先、响应后」输出。
+  const responseFirst = step?.responseFirst === true;
+  if (responseFirst) writeResponse(command, step);
   for (const raw of step?.rawLines ?? []) process.stdout.write(`${raw}\n`);
   for (const event of step?.events ?? []) writeLine(event);
-
-  // 扩展 UI 回答不产生命令响应：真实 pi 只解析挂起的请求。
-  if (command.type !== "extension_ui_response") {
-    const error = step?.error;
-    if (typeof error === "string") {
-      writeLine({
-        id: command.id, type: "response", command: command.type, success: false, error,
-      });
-    } else {
-      const data = step?.response !== undefined ? step.response : defaultData(command.type);
-      writeLine({
-        id: command.id, type: "response", command: command.type, success: true, data,
-      });
-    }
-  }
+  if (!responseFirst) writeResponse(command, step);
 
   // 只在带事件的步骤（如 prompt 崩溃场景）后退出；普通的 get_state 等仍正常响应。
   const events = step?.events ?? [];

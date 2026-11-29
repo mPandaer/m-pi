@@ -39,7 +39,7 @@ import {
   setModel as requestSetModel,
   setThinkingLevel as requestSetThinkingLevel,
 } from "./commands.js";
-import { createViewState, finalizePending, reducePiLine, settlePendingEntry, type SessionViewState } from "./events.js";
+import { createViewState, beginTurnCandidate, dropTurnCandidate, finalizePending, reducePiLine, settlePendingEntry, type SessionViewState } from "./events.js";
 import { mergeCommands } from "../ws/app-commands.js";
 
 export type { ModelOption, ModelState } from "../../shared/session.js";
@@ -231,6 +231,8 @@ function escapeHtml(value: string): string {
 
 function renderHtml(session: RpcSession): string {
   const body = session.view.entries
+    // 轮次条目只承载运行状态，没有正文可导出。
+    .filter((entry) => entry.type !== "turn")
     .map((entry) => `<div class="entry entry-${escapeHtml(entry.type)}">${escapeHtml(entry.text)}</div>`)
     .join("\n");
   return `<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(session.title)}</title>
@@ -581,6 +583,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.view.sawAgentStart = false;
         session.view.sawAgentSettled = false;
         session.view.sawAssistantDelta = false;
+        session.view.currentTurnId = null;
+        session.view.turnCandidate = null;
+        session.view.unconfirmedTurnId = null;
         session.view.error = row?.lastError ?? null;
         await refreshCommands(id);
 
@@ -896,6 +901,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         };
         session.view.entries = mergeEntries(session.view.entries, [userEntry]);
         session.pendingOps.push({ op: "entry.upsert", entry: { ...userEntry } });
+        beginTurnCandidate(session.view, userEntry);
         emitOps(session, true);
         try {
           await proc.client.send("prompt", { message: text });
@@ -903,6 +909,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           session.awaitingPromptResponse = false;
           session.promptRequestId = undefined;
           session.promptResponse = undefined;
+          // 这次 prompt 没有启动运行：乐观气泡不归属任何轮次。
+          dropTurnCandidate(session.view);
           // 主动 abort/关闭会关掉 RPC 客户端；这次拒绝不是 pi 返回的错误。
           if (session.closing && errorMessage(error) === "RPC 客户端已关闭") return;
           session.view.error = errorMessage(error);

@@ -1,5 +1,5 @@
 import type { RpcClient } from "../rpc/client.js";
-import type { ChatEntry, ChatEntryType, PiEntry } from "../../shared/session.js";
+import type { AssistantEnd, ChatEntry, ChatEntryType, PiEntry } from "../../shared/session.js";
 import { selectBranch } from "../../shared/session.js";
 import { type AssistantToolCall, readAssistantContent, readAssistantEnd } from "./content.js";
 
@@ -260,26 +260,85 @@ export async function readHistory(
   return { entries: branch, cursor: leafId ?? last };
 }
 
+/** 重建历史时的一轮运行：条目 id 就是本轮 turnId，状态在最后按终止原因收束。 */
+interface RebuiltTurn {
+  entry: ChatEntry;
+  end: AssistantEnd | undefined;
+}
+
+/**
+ * 用 pi 已保存的条目重建聊天视图，并按可核实的证据把同一轮运行归到一起。
+ *
+ * 用户条目开启新的轮次边界；助手终止原因说明这条消息是继续调用工具还是结束回答；
+ * 工具按 `toolCallId` 跟随发起它的调用块。终止原因缺失的旧条目与没有调用块的工具
+ * 结果都无法证明归属，保持独立展示。
+ */
 export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
   const calls = indexAssistantToolCalls(entries);
   const results = indexToolResults(entries);
   const chat: ChatEntry[] = [];
+  const turns = new Map<string, RebuiltTurn>();
+  // 仍在接受条目的轮次；最终回答后将关闭，后续运行只能独立成轮。
+  let openTurnId: string | null = null;
+  // 还没归入任何轮次的用户条目：下一条可确认归属的助手消息会挂到它下面。
+  let pendingUserEntry: ChatEntry | null = null;
+
+  const startTurn = (anchorId: string): string => {
+    const user = pendingUserEntry;
+    const id = user !== null ? `turn-${user.id}` : `turn-${anchorId}`;
+    pendingUserEntry = null;
+    openTurnId = id;
+    if (user !== null) user.turnId = id;
+    const turn: ChatEntry = { id, type: "turn", text: "", turnState: "running" };
+    turns.set(id, { entry: turn, end: undefined });
+    chat.push(turn);
+    return id;
+  };
+
   for (const entry of entries) {
     const message = messageOf(entry);
     const role = message === null ? null : roleOf(entry);
     if (message !== null && role === "assistant") {
-      chat.push(...assistantToChat(entry, message, results));
+      const converted = assistantToChat(entry, message, results);
+      const end = converted[0]!.assistantEnd;
+      if (end === undefined) {
+        // 旧记录没有终止原因：不足以确定边界，正文与工具卡保持独立。
+        chat.push(...converted);
+        // 它仍可能是这一问的答复，后续运行不再挂到这条用户条目下。
+        pendingUserEntry = null;
+        continue;
+      }
+      const turnId = openTurnId ?? startTurn(entry.id);
+      for (const item of converted) item.turnId = turnId;
+      chat.push(...converted);
+      const turn = turns.get(turnId)!;
+      turn.end = end;
+      // 最终答复、中止与错误都结束本轮；工具调用之后同一轮还会继续。
+      if (end !== "tool") openTurnId = null;
       continue;
     }
     if (message !== null && role === "toolResult") {
       // 已关联到助手调用块的结果随调用块一起输出，同一工具只留一张卡片。
       const toolCallId = stringOrNull(message.toolCallId);
       if (toolCallId !== null && calls.has(toolCallId)) continue;
+      // 没有调用块的片段无法确认归属，保持独立。
       chat.push(toolResultToChat(entry, message));
       continue;
     }
     const converted = entryToChat(entry);
-    if (converted !== null) chat.push(converted);
+    if (converted === null) continue;
+    if (converted.type === "user") {
+      // 用户条目开启新的轮次边界：之前的运行不再接受条目。
+      openTurnId = null;
+      pendingUserEntry = converted;
+    }
+    chat.push(converted);
+  }
+
+  for (const turn of turns.values()) {
+    turn.entry.turnState = turn.end === "aborted" ? "stopped"
+      : turn.end === "error" ? "error"
+      : "completed";
   }
   return chat;
 }

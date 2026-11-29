@@ -1,5 +1,6 @@
 import { PassThrough } from "node:stream";
 import { expect, it } from "vitest";
+import type { PiEntry } from "../src/shared/session.js";
 import { RpcClient } from "../src/server/rpc/client.js";
 import { encodeJsonl } from "../src/server/rpc/jsonl.js";
 import { createViewState, reducePiLine } from "../src/server/sessions/events.js";
@@ -145,13 +146,19 @@ it("同源夹具：历史重建的正文、思考与终止原因与实时一致"
   const history = await readHistory(client);
   const chat = entriesToChat(history.entries);
 
-  expect(chat.map((entry) => entry.type)).toEqual(["user", "assistant", "tool", "tool", "assistant"]);
-  expect(chat[1]).toMatchObject({
+  expect(chat.map((entry) => entry.type)).toEqual([
+    "user", "turn", "assistant", "tool", "tool", "assistant",
+  ]);
+  expect(chat[2]).toMatchObject({
     text: CHAT_PROCESS_EXPECTED.text,
     thinking: CHAT_PROCESS_EXPECTED.thinking,
     assistantEnd: "tool",
+    turnId: chat[1]!.id,
   });
-  expect(chat[4]).toMatchObject({ text: CHAT_PROCESS.finalText, assistantEnd: "final" });
+  expect(chat[5]).toMatchObject({ text: CHAT_PROCESS.finalText, assistantEnd: "final" });
+  expect(chat[5]!.turnId).toBe(chat[1]!.id);
+  expect(chat[0]!.turnId).toBe(chat[1]!.id);
+  expect(chat[1]).toMatchObject({ type: "turn", turnState: "completed" });
 });
 
 it("历史工具按 toolCallId 关联参数与结果，无结果为 unknown", async () => {
@@ -274,4 +281,172 @@ it("role 映射覆盖工具、bash、custom 与 system，系统提示不渲染",
     ["cm", "system"],
   ]);
   expect(chat[5]!.text).toBe("top-level");
+});
+
+/** 持久记录：一轮普通运行、一次扩展独立运行，以及下一次发送。 */
+function turnHistoryEntries(): PiEntry[] {
+  return [
+    { id: "u1", parentId: null, type: "message", message: { role: "user", content: "修复登录。" } },
+    {
+      id: "a1",
+      parentId: "u1",
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "先查。" },
+          { type: "text", text: "先跑测试。" },
+          { type: "toolCall", id: "call-login", name: "bash", arguments: { command: "npm test" } },
+        ],
+        stopReason: "toolUse",
+      },
+    },
+    {
+      id: "r1",
+      parentId: "a1",
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-login",
+        toolName: "bash",
+        content: [{ type: "text", text: "ok" }],
+        details: { command: "npm test", exitCode: 0 },
+        isError: false,
+      },
+    },
+    {
+      id: "a2",
+      parentId: "r1",
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "登录已修复。" }],
+        stopReason: "stop",
+      },
+    },
+    // 扩展命令返回 handled 后独立启动的全项目检查：没有用户条目。
+    {
+      id: "a3",
+      parentId: "a2",
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-check", name: "bash",
+          arguments: { command: "npm run check" } }],
+        stopReason: "toolUse",
+      },
+    },
+    {
+      id: "r3",
+      parentId: "a3",
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: "call-check",
+        toolName: "bash",
+        content: [{ type: "text", text: "failed" }],
+        details: { command: "npm run check", exitCode: 1 },
+        isError: true,
+      },
+    },
+    {
+      id: "a4",
+      parentId: "r3",
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "全项目检查失败。" }],
+        stopReason: "stop",
+      },
+    },
+    { id: "u2", parentId: "a4", type: "message", message: { role: "user", content: "下一个问题。" } },
+    {
+      id: "a5",
+      parentId: "u2",
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "按计划继续。" }],
+        stopReason: "stop",
+      },
+    },
+  ];
+}
+
+it("历史按用户条目、助手终止原因与工具关联重建轮次", () => {
+  const chat = entriesToChat(turnHistoryEntries());
+
+  expect(chat.map((entry) => entry.type)).toEqual([
+    "user", "turn", "assistant", "tool", "assistant",
+    "turn", "assistant", "tool", "assistant",
+    "user", "turn", "assistant",
+  ]);
+  const turns = chat.filter((entry) => entry.type === "turn");
+  expect(turns.map((turn) => turn.id)).toEqual(["turn-u1", "turn-a3", "turn-u2"]);
+  expect(turns.map((turn) => turn.turnState)).toEqual(["completed", "completed", "completed"]);
+
+  // 普通运行的进度文字、工具与最终正文同属第一轮。
+  expect(chat.find((entry) => entry.text === "先跑测试。")!.turnId).toBe("turn-u1");
+  expect(chat.find((entry) => entry.toolCallId === "call-login")!.turnId).toBe("turn-u1");
+  expect(chat.find((entry) => entry.text === "登录已修复。")!.turnId).toBe("turn-u1");
+  expect(chat.find((entry) => entry.type === "user" && entry.text === "修复登录。")!.turnId)
+    .toBe("turn-u1");
+
+  // 扩展独立运行的失败工具只属于它自己的轮次，没有用户条目指向它。
+  expect(chat.find((entry) => entry.toolCallId === "call-check")!).toMatchObject({
+    turnId: "turn-a3",
+    details: { isError: true },
+  });
+  expect(chat.find((entry) => entry.text === "全项目检查失败。")!.turnId).toBe("turn-a3");
+  expect(chat.filter((entry) => entry.type === "user").some((entry) => entry.turnId === "turn-a3"))
+    .toBe(false);
+
+  // 已完成的回复之后，下一条用户消息开始新的轮次。
+  expect(chat.find((entry) => entry.type === "user" && entry.text === "下一个问题。")!.turnId)
+    .toBe("turn-u2");
+  expect(chat.find((entry) => entry.text === "按计划继续。")!.turnId).toBe("turn-u2");
+});
+
+it("历史中不足以确定边界的片段保持独立", () => {
+  const chat = entriesToChat([
+    { id: "u", parentId: null, type: "message", message: { role: "user", content: "问。" } },
+    // 没有终止原因：既证明不了它是这轮的答复，也证明不了之后的运行属于这轮。
+    { id: "old", parentId: "u", type: "message", message: { role: "assistant", content: [{ type: "text", text: "旧正文。" }] } },
+    { id: "a", parentId: "old", type: "message", message: {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "call-x", name: "bash", arguments: { command: "npm test" } }],
+      stopReason: "toolUse",
+    } },
+    { id: "t", parentId: "a", type: "message", message: {
+      role: "toolResult", toolCallId: "call-x", toolName: "bash", content: [{ type: "text", text: "ok" }],
+    } },
+    { id: "f", parentId: "t", type: "message", message: {
+      role: "assistant", content: [{ type: "text", text: "完成。" }], stopReason: "stop",
+    } },
+  ]);
+
+  expect(chat.map((entry) => entry.type)).toEqual([
+    "user", "assistant", "turn", "assistant", "tool", "assistant",
+  ]);
+  expect(chat[0]!.turnId).toBeUndefined();
+  expect(chat[1]!.turnId).toBeUndefined();
+  const turn = chat[2]!;
+  expect(turn).toMatchObject({ id: "turn-a", turnState: "completed" });
+  expect(chat.slice(3).map((entry) => entry.turnId)).toEqual([turn.id, turn.id, turn.id]);
+});
+
+it("历史按助手终止原因标记中止与错误的轮次状态", () => {
+  const chat = entriesToChat([
+    { id: "u1", parentId: null, type: "message", message: { role: "user", content: "写一半。" } },
+    { id: "a1", parentId: "u1", type: "message", message: {
+      role: "assistant", content: [{ type: "text", text: "写到一半" }], stopReason: "aborted",
+    } },
+    { id: "u2", parentId: "a1", type: "message", message: { role: "user", content: "再试。" } },
+    { id: "a2", parentId: "u2", type: "message", message: {
+      role: "assistant", content: [], stopReason: "error",
+    } },
+  ]);
+
+  expect(chat.filter((entry) => entry.type === "turn").map((entry) => entry.turnState))
+    .toEqual(["stopped", "error"]);
 });

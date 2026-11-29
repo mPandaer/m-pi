@@ -73,7 +73,7 @@ it("hello 后订阅拿到 snapshot，prompt 后只收 revision 连续的 patch",
     snapshot.revision,
   );
   const ops = patches.flatMap((patch) => patch.ops);
-  const begin = ops.find((op) => op.op === "entry.begin");
+  const begin = ops.find((op) => op.op === "entry.begin" && op.entry.type === "assistant");
   const finalize = ops.find((op) => op.op === "entry.finalize");
   expect(finalize.entry.text).toBe("你好！");
   // 16ms 内到达的 begin/append 可能被出站队列合并成一次 finalize；两种形态都合法。
