@@ -372,6 +372,19 @@ it("update 替换同 id，缺失 404；remove 允许清空 providers", async () 
   expect(await service.getProvider("myrelay")).toBeNull();
 });
 
+it("remove 同时删除该供应商的 sources", async () => {
+  const service = makeService({ fileText: null });
+  await service.takeover({ dryRun: false, revision: null });
+  const revision = (await service.getOverview()).file.revision!;
+  const sources: ProviderSources = { myrelay: { m1: { contextWindow: "provider" } } };
+  await service.create(myrelayProvider, revision, sources);
+  expect((await service.getOverview()).sources).toEqual(sources);
+
+  const nextRevision = (await service.getOverview()).file.revision!;
+  await service.remove("myrelay", nextRevision);
+  expect((await service.getOverview()).sources).toEqual({});
+});
+
 it("返回受影响的运行中会话", async () => {
   const manager = {
     listSummaries: () => [

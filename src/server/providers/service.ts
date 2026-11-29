@@ -228,29 +228,40 @@ function writeFingerprint(statePath: string, path: string, text: string, at: Dat
 }
 
 /**
- * 保存专用指纹更新：`sources` 传了就以它为准（只进 state，不进 models.json），
- * 没传则沿用保存前的来源，避免普通 CRUD 把来源徽章清空。
+ * 计算保存后的 sources：请求里的覆盖对应 provider，其余保留，最后剔除被删除的 provider。
+ * 只在 state 里维护，`models.json` 不带 sources。
  */
+function mergeSources(
+  previous: ProviderSources | undefined,
+  incoming: ProviderSources | undefined,
+  removedIds: readonly string[],
+): ProviderSources | undefined {
+  let merged: ProviderSources | undefined;
+  if (incoming === undefined) {
+    merged = previous === undefined ? undefined : { ...previous };
+  } else {
+    merged = previous === undefined ? { ...incoming } : { ...previous, ...incoming };
+  }
+  if (merged !== undefined) {
+    for (const id of removedIds) delete merged[id];
+  }
+  return merged;
+}
+
+/** 保存专用指纹更新：只写哈希、时间与最终 sources。 */
 function writeSaveFingerprint(
   statePath: string,
   path: string,
   text: string,
   at: Date,
   sources: ProviderSources | undefined,
-  previousSources: ProviderSources | undefined,
 ): void {
   const state = readStateFile(statePath);
-  // 请求里的 sources 覆盖对应 provider 的来源，其余 provider 保留原值。
-  const chosen = sources === undefined
-    ? previousSources
-    : previousSources === undefined
-      ? sources
-      : { ...previousSources, ...sources };
   const record: FileStateRecord = {
     lastWrittenHash: hashText(text),
     lastWrittenAt: at.toISOString(),
   };
-  if (chosen !== undefined) record.sources = chosen;
+  if (sources !== undefined) record.sources = sources;
   setFileRecord(state, path, record);
   writeStateFileAtomic(statePath, state);
 }
@@ -614,7 +625,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       file,
       readFileSync(file, "utf8"),
       now(),
-      undefined,
       snapshot.sources,
     );
     throw new HttpError(
@@ -629,6 +639,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     snapshot: ManagedSnapshot,
     nextProviders: ProviderConfig[],
     sources?: ProviderSources,
+    removedIds: readonly string[] = [],
   ): Promise<SaveResult> {
     validateAll(nextProviders, snapshot.providerIds);
 
@@ -637,7 +648,13 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     if (!writeIfUnchanged(file, snapshot.hash, text)) {
       throw new HttpError(409, "drift", "文件已被外部修改，请先处理");
     }
-    writeSaveFingerprint(statePath, file, text, now(), sources, snapshot.sources);
+    writeSaveFingerprint(
+      statePath,
+      file,
+      text,
+      now(),
+      mergeSources(snapshot.sources, sources, removedIds),
+    );
 
     const outcome = await verifyReadback(probe, collectWrittenProviders(JSON.parse(text)));
     if (outcome.failures.length > 0) {
@@ -683,10 +700,8 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const index = snapshot.providers.findIndex((existing) => existing.id === id);
       if (index < 0) throw new HttpError(404, "not-found", "供应商不存在");
       const next = snapshot.providers.filter((_, current) => current !== index);
-      // 删掉该供应商的来源徽章；其余 provider 的来源保持不变。
-      const sources = snapshot.sources === undefined ? undefined : { ...snapshot.sources };
-      if (sources !== undefined) delete sources[id];
-      return saveSnapshot(snapshot, next, sources);
+      // 该供应商已删除，来源徽章也必须从 state 里剔除；其余 provider 保留。
+      return saveSnapshot(snapshot, next, undefined, [id]);
     });
   }
 
@@ -729,7 +744,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
           file,
           readFileSync(file, "utf8"),
           now(),
-          undefined,
           previousRecord?.sources,
         );
       } else {
