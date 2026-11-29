@@ -1,0 +1,320 @@
+import { useId } from "react";
+import type { ProviderModel, SourceField, SourceKind } from "@shared/providers.js";
+import { AdvancedJson } from "./AdvancedJson.js";
+import { SourceBadge } from "./SourceBadge.js";
+
+export const MODEL_ADVANCED_FORBIDDEN = [
+  "id",
+  "name",
+  "reasoning",
+  "input",
+  "contextWindow",
+  "maxTokens",
+  "cost",
+  "thinkingLevelMap",
+] as const;
+
+export interface ModelCostDraft {
+  input: string;
+  output: string;
+  cacheRead: string;
+  cacheWrite: string;
+}
+
+export interface ModelDraft {
+  /** React key；与标识无关，删除行时保持稳定。 */
+  key: string;
+  /** 已保存模型的原始标识，用于查来源。 */
+  originalId?: string;
+  id: string;
+  name: string;
+  contextWindow: string;
+  maxTokens: string;
+  inputText: boolean;
+  inputImage: boolean;
+  reasoning: boolean;
+  /** 原模型是否显式写过 reasoning（false 也要保留）。 */
+  reasoningWasDefined: boolean;
+  cost: ModelCostDraft;
+  thinkingLevelMap: Record<string, unknown>;
+  advanced: Record<string, unknown>;
+  /** 用户手改过的来源字段。 */
+  manual: Partial<Record<SourceField, boolean>>;
+}
+
+let nextDraftKey = 0;
+
+export function newDraftKey(): string {
+  nextDraftKey += 1;
+  return `model-draft-${nextDraftKey}`;
+}
+
+export function toModelDraft(model: ProviderModel): ModelDraft {
+  return {
+    key: newDraftKey(),
+    originalId: model.id,
+    id: model.id,
+    name: model.name ?? "",
+    contextWindow: model.contextWindow === undefined ? "" : String(model.contextWindow),
+    maxTokens: model.maxTokens === undefined ? "" : String(model.maxTokens),
+    inputText: model.input?.includes("text") ?? false,
+    inputImage: model.input?.includes("image") ?? false,
+    reasoning: model.reasoning ?? false,
+    reasoningWasDefined: model.reasoning !== undefined,
+    cost: {
+      input: model.cost === undefined ? "" : String(model.cost.input),
+      output: model.cost === undefined ? "" : String(model.cost.output),
+      cacheRead: model.cost === undefined ? "" : String(model.cost.cacheRead),
+      cacheWrite: model.cost === undefined ? "" : String(model.cost.cacheWrite),
+    },
+    thinkingLevelMap: { ...(model.thinkingLevelMap ?? {}) },
+    advanced: { ...(model.advanced ?? {}) },
+    manual: {},
+  };
+}
+
+export interface ModelRowProps {
+  index: number;
+  draft: ModelDraft;
+  sources?: Partial<Record<SourceField, SourceKind>>;
+  expanded: boolean;
+  onToggle(): void;
+  onChange(next: ModelDraft): void;
+  onRemove(): void;
+}
+
+function markManual(
+  draft: ModelDraft,
+  field: SourceField,
+): Partial<Record<SourceField, boolean>> {
+  return { ...draft.manual, [field]: true };
+}
+
+export function ModelRow({
+  index,
+  draft,
+  sources,
+  expanded,
+  onToggle,
+  onChange,
+  onRemove,
+}: ModelRowProps) {
+  const prefix = useId();
+  const position = index + 1;
+  const title = draft.id === "" ? "新模型" : draft.id;
+
+  function effective(field: SourceField): SourceKind | undefined {
+    return draft.manual[field] === true ? "manual" : sources?.[field];
+  }
+
+  function patch(patchValue: Partial<ModelDraft>): void {
+    onChange({ ...draft, ...patchValue });
+  }
+
+  function patchCost(field: keyof ModelCostDraft, value: string): void {
+    onChange({
+      ...draft,
+      cost: { ...draft.cost, [field]: value },
+      manual: markManual(draft, "cost"),
+    });
+  }
+
+  return (
+    <li className="rounded border border-neutral-800">
+      <div className="flex items-center gap-2 px-3 py-2">
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
+        >
+          {expanded ? `收起模型 ${title}` : `展开模型 ${title}`}
+        </button>
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-neutral-300">
+          {title}
+          {draft.name === "" ? null : (
+            <span className="ml-2 font-sans text-neutral-500">{draft.name}</span>
+          )}
+        </span>
+        <button
+          type="button"
+          onClick={onRemove}
+          className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950"
+        >
+          删除模型 {title}
+        </button>
+      </div>
+
+      {expanded ? (
+        <div className="space-y-3 border-t border-neutral-800 px-3 py-3">
+          <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
+            <label htmlFor={`${prefix}-id`} className="text-xs text-neutral-400">
+              模型 ID
+            </label>
+            <input
+              id={`${prefix}-id`}
+              value={draft.id}
+              onChange={(event) => patch({ id: event.target.value })}
+              className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 font-mono text-xs text-neutral-200 outline-none focus:border-neutral-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
+            <label htmlFor={`${prefix}-name`} className="text-xs text-neutral-400">
+              显示名
+            </label>
+            <input
+              id={`${prefix}-name`}
+              value={draft.name}
+              onChange={(event) => patch({ name: event.target.value })}
+              className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 outline-none focus:border-neutral-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
+            <label htmlFor={`${prefix}-context`} className="text-xs text-neutral-400">
+              上下文
+              <SourceBadge kind={effective("contextWindow")} />
+            </label>
+            <input
+              id={`${prefix}-context`}
+              aria-label={`模型 ${position} 上下文`}
+              inputMode="numeric"
+              value={draft.contextWindow}
+              onChange={(event) =>
+                onChange({
+                  ...draft,
+                  contextWindow: event.target.value,
+                  manual: markManual(draft, "contextWindow"),
+                })
+              }
+              className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 outline-none focus:border-neutral-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
+            <label htmlFor={`${prefix}-max`} className="text-xs text-neutral-400">
+              最大输出
+              <SourceBadge kind={effective("maxTokens")} />
+            </label>
+            <input
+              id={`${prefix}-max`}
+              aria-label={`模型 ${position} 最大输出`}
+              inputMode="numeric"
+              value={draft.maxTokens}
+              onChange={(event) =>
+                onChange({
+                  ...draft,
+                  maxTokens: event.target.value,
+                  manual: markManual(draft, "maxTokens"),
+                })
+              }
+              className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 outline-none focus:border-neutral-500"
+            />
+          </div>
+
+          <fieldset className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
+            <legend className="text-xs text-neutral-400">
+              输入类型
+              <SourceBadge kind={effective("input")} />
+            </legend>
+            <div className="flex gap-4 text-xs text-neutral-300">
+              <label className="flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  checked={draft.inputText}
+                  onChange={(event) =>
+                    onChange({
+                      ...draft,
+                      inputText: event.target.checked,
+                      manual: markManual(draft, "input"),
+                    })
+                  }
+                />
+                text
+              </label>
+              <label className="flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  checked={draft.inputImage}
+                  onChange={(event) =>
+                    onChange({
+                      ...draft,
+                      inputImage: event.target.checked,
+                      manual: markManual(draft, "input"),
+                    })
+                  }
+                />
+                image
+              </label>
+            </div>
+          </fieldset>
+
+          <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
+            <span className="text-xs text-neutral-400">
+              推理
+              <SourceBadge kind={effective("reasoning")} />
+            </span>
+            <label className="flex items-center gap-1 text-xs text-neutral-300">
+              <input
+                type="checkbox"
+                aria-label={`模型 ${position} 推理`}
+                checked={draft.reasoning}
+                onChange={(event) =>
+                  onChange({
+                    ...draft,
+                    reasoning: event.target.checked,
+                    manual: markManual(draft, "reasoning"),
+                  })
+                }
+              />
+              支持推理
+            </label>
+          </div>
+
+          <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-start gap-2">
+            <span className="pt-1 text-xs text-neutral-400">
+              价格
+              <SourceBadge kind={effective("cost")} />
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  ["input", "输入"],
+                  ["output", "输出"],
+                  ["cacheRead", "缓存读"],
+                  ["cacheWrite", "缓存写"],
+                ] as const
+              ).map(([field, label]) => (
+                <label key={field} className="flex items-center gap-1 text-xs text-neutral-400">
+                  <span className="w-12 shrink-0">{label}</span>
+                  <input
+                    aria-label={`模型 ${position} 价格 ${field}`}
+                    inputMode="decimal"
+                    value={draft.cost[field]}
+                    onChange={(event) => patchCost(field, event.target.value)}
+                    className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 outline-none focus:border-neutral-500"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <AdvancedJson
+            label={`模型 ${position} 思考档位映射`}
+            value={draft.thinkingLevelMap}
+            onChange={(value) => patch({ thinkingLevelMap: value })}
+            forbidden={[]}
+          />
+
+          <AdvancedJson
+            label={`模型 ${position} 高级 JSON`}
+            value={draft.advanced}
+            onChange={(value) => patch({ advanced: value })}
+            forbidden={MODEL_ADVANCED_FORBIDDEN}
+          />
+        </div>
+      ) : null}
+    </li>
+  );
+}

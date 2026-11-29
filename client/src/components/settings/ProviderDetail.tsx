@@ -1,9 +1,10 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type {
   ExternalProvider,
   ProviderConfig,
   ProviderSources,
 } from "@shared/providers.js";
+import { ProviderForm } from "./ProviderForm.js";
 
 export type ProviderDetailSubject =
   | { kind: "provider"; provider: ProviderConfig }
@@ -11,8 +12,13 @@ export type ProviderDetailSubject =
 
 export interface ProviderDetailProps {
   subject: ProviderDetailSubject;
-  /** 逐字段来源，供后续任务显示来源徽章；本任务只读展示。 */
+  /** 逐字段来源，用于编辑模式的来源徽章。 */
   sources?: ProviderSources;
+  /** 传入时才允许编辑；只读状态（unmanaged/invalid/absent）不要传。 */
+  onSave?(provider: ProviderConfig, sources: ProviderSources): Promise<void>;
+  onDelete?(id: string): Promise<void>;
+  reservedIds?: ReadonlySet<string>;
+  existingIds?: ReadonlySet<string>;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -39,10 +45,44 @@ function ExternalDetail({ external }: { external: ExternalProvider }) {
   );
 }
 
-export function ProviderDetail({ subject, sources: _sources }: ProviderDetailProps) {
+export function ProviderDetail({
+  subject,
+  sources,
+  onSave,
+  onDelete,
+  reservedIds,
+  existingIds,
+}: ProviderDetailProps) {
+  const [editing, setEditing] = useState(false);
+
   if (subject.kind === "external") return <ExternalDetail external={subject.external} />;
 
   const provider = subject.provider;
+
+  if (editing && onSave !== undefined) {
+    return (
+      <ProviderForm
+        initial={provider}
+        sources={sources}
+        reservedIds={reservedIds ?? new Set()}
+        existingIds={existingIds ?? new Set()}
+        onSave={async (next, nextSources) => {
+          await onSave(next, nextSources);
+          setEditing(false);
+        }}
+        onCancel={() => setEditing(false)}
+        onDelete={
+          onDelete === undefined
+            ? undefined
+            : async () => {
+                await onDelete(provider.id);
+                setEditing(false);
+              }
+        }
+      />
+    );
+  }
+
   const advanced =
     provider.advanced === undefined || Object.keys(provider.advanced).length === 0
       ? null
@@ -50,9 +90,20 @@ export function ProviderDetail({ subject, sources: _sources }: ProviderDetailPro
 
   return (
     <div className="p-4">
-      <h2 className="text-base font-semibold text-neutral-100">
-        {provider.name ?? provider.id}
-      </h2>
+      <div className="flex items-start justify-between gap-2">
+        <h2 className="text-base font-semibold text-neutral-100">
+          {provider.name ?? provider.id}
+        </h2>
+        {onSave === undefined ? null : (
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800"
+          >
+            编辑
+          </button>
+        )}
+      </div>
 
       <dl className="mt-3 divide-y divide-neutral-800">
         <Field label="名称">{provider.name ?? "—"}</Field>

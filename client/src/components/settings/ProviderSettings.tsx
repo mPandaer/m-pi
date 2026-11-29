@@ -1,21 +1,53 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
-  ProvidersResponse,
+  ProviderConfig,
   ProviderSources,
+  ProvidersResponse,
+  TakeoverPreview,
 } from "@shared/providers.js";
-import { ApiError, fetchProviders } from "../../lib/api.js";
+import {
+  ApiError,
+  createProvider,
+  deleteProvider,
+  fetchProviders,
+  restoreProviderBackup,
+  takeoverProviders,
+  updateProvider,
+} from "../../lib/api.js";
 import { EmptyState } from "../EmptyState.js";
+import { BackupList } from "./BackupList.js";
 import {
   ProviderList,
   externalKey,
   providerKey,
 } from "./ProviderList.js";
 import { ProviderDetail, type ProviderDetailSubject } from "./ProviderDetail.js";
+import { ProviderForm } from "./ProviderForm.js";
+import { TakeoverDialog } from "./TakeoverDialog.js";
+
+/** 与 `src/server/providers/schema.ts` 的内置清单保持一致，仅用于前端冲突提示。 */
+const CORE_PROVIDER_IDS: readonly string[] = [
+  "openai",
+  "anthropic",
+  "google",
+  "google-vertex",
+  "xai",
+  "groq",
+  "mistral",
+  "openrouter",
+  "deepseek",
+  "zai",
+  "qwen",
+  "moonshot",
+  "together",
+  "fireworks",
+  "cerebras",
+];
 
 export interface ProviderSettingsProps {
   /** 测试注入：读取 `GET /api/providers`。 */
   loadOverview?(): Promise<ProvidersResponse>;
-  /** 以下动作在后续任务接入；缺省时按钮保持禁用。 */
+  /** 以下动作可由测试注入；缺省时调用真实 HTTP API。 */
   onCreate?(): void;
   onTakeover?(): void;
   onReload?(): void;
@@ -31,14 +63,17 @@ function errorMessage(error: unknown): string {
 
 function ActionButton({
   label,
+  title,
   onClick,
 }: {
   label: string;
+  title?: string;
   onClick?: () => void;
 }) {
   return (
     <button
       type="button"
+      title={title}
       onClick={onClick}
       disabled={onClick === undefined}
       className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
@@ -89,8 +124,8 @@ function StateBanner({
             <span>models.json 已在 m-pi 之外被修改，请选择如何处理。</span>
             <div className="flex gap-2">
               <ActionButton label="重新加载" onClick={onReload} />
-              <ActionButton label="覆盖" onClick={onOverwrite} />
-              <ActionButton label="还原" onClick={onRestore} />
+              <ActionButton label="覆盖" title="覆盖（先备份）" onClick={onOverwrite} />
+              <ActionButton label="还原" title="还原备份" onClick={onRestore} />
             </div>
           </div>
         </div>
@@ -125,6 +160,13 @@ function resolveSubject(
   return null;
 }
 
+function reservedProviderIds(data: ProvidersResponse): Set<string> {
+  return new Set<string>([
+    ...CORE_PROVIDER_IDS,
+    ...data.external.map((item) => item.id),
+  ]);
+}
+
 export function ProviderSettings({
   loadOverview,
   onCreate,
@@ -138,6 +180,10 @@ export function ProviderSettings({
   const [loading, setLoading] = useState(true);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const [creating, setCreating] = useState(false);
+  const [takeover, setTakeover] = useState<TakeoverPreview | null>(null);
+  const [showBackups, setShowBackups] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -192,28 +238,173 @@ export function ProviderSettings({
   }
 
   const sources: ProviderSources = data.sources ?? {};
+  const overview = data;
   const subject = resolveSubject(data, selectedKey);
+  const revision = data.file.revision;
+  const canEdit = data.file.state === "managed" && revision !== null;
+  const reservedIds = reservedProviderIds(data);
+  const existingIds = new Set(data.providers.map((provider) => provider.id));
+
+  async function beginTakeover(): Promise<void> {
+    setActionError(null);
+    try {
+      const preview = await takeoverProviders({
+        dryRun: true,
+        revision: overview.file.revision,
+      });
+      setTakeover(preview);
+    } catch (takeoverError) {
+      setActionError(errorMessage(takeoverError));
+    }
+  }
+
+  async function confirmTakeover(): Promise<void> {
+    setActionError(null);
+    try {
+      await takeoverProviders({
+        dryRun: false,
+        revision: overview.file.revision,
+      });
+      setTakeover(null);
+      reload();
+    } catch (takeoverError) {
+      setActionError(errorMessage(takeoverError));
+      setTakeover(null);
+    }
+  }
+
+  async function saveNewProvider(
+    provider: ProviderConfig,
+    nextSources: ProviderSources,
+  ): Promise<void> {
+    if (revision === null) throw new Error("当前文件不可写");
+    await createProvider(provider, revision, nextSources);
+    setCreating(false);
+    setSelectedKey(providerKey(provider.id));
+    reload();
+  }
+
+  async function saveExistingProvider(
+    provider: ProviderConfig,
+    nextSources: ProviderSources,
+  ): Promise<void> {
+    if (subject?.kind !== "provider" || revision === null) {
+      throw new Error("当前文件不可写");
+    }
+    // 服务端保存时以原标识为准，避免旧会话里的模型选择被改写。
+    const originalId = subject.provider.id;
+    const providerSources = nextSources[provider.id];
+    const normalizedSources: ProviderSources =
+      providerSources === undefined ? {} : { [originalId]: providerSources };
+    await updateProvider(
+      originalId,
+      { ...provider, id: originalId },
+      revision,
+      normalizedSources,
+    );
+    setSelectedKey(providerKey(originalId));
+    reload();
+  }
+
+  async function deleteSelectedProvider(): Promise<void> {
+    if (subject?.kind !== "provider" || revision === null) {
+      throw new Error("当前文件不可写");
+    }
+    await deleteProvider(subject.provider.id, revision);
+    setSelectedKey(null);
+    reload();
+  }
+
+  async function overwriteDrift(): Promise<void> {
+    setActionError(null);
+    if (revision === null) {
+      setActionError("当前文件不可写");
+      return;
+    }
+    const target = subject?.kind === "provider" ? subject.provider : overview.providers[0];
+    if (target === undefined) {
+      setActionError("没有可写入的供应商配置");
+      return;
+    }
+    try {
+      // 保存接口会再次备份；服务端可能因 drift 拒绝并返回原因。
+      await updateProvider(target.id, target, revision);
+      reload();
+    } catch (overwriteError) {
+      setActionError(errorMessage(overwriteError));
+    }
+  }
+
+  async function restoreBackup(name: string): Promise<void> {
+    setActionError(null);
+    try {
+      await restoreProviderBackup(name);
+      setShowBackups(false);
+      reload();
+    } catch (restoreError) {
+      setActionError(errorMessage(restoreError));
+    }
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="border-b border-neutral-800 px-4 py-3">
-        <h1 className="text-sm font-semibold text-neutral-100">供应商</h1>
-        <p className="mt-0.5 break-all font-mono text-xs text-neutral-500">{data.file.path}</p>
+      <div className="flex items-start justify-between gap-3 border-b border-neutral-800 px-4 py-3">
+        <div className="min-w-0">
+          <h1 className="text-sm font-semibold text-neutral-100">供应商</h1>
+          <p className="mt-0.5 break-all font-mono text-xs text-neutral-500">{data.file.path}</p>
+        </div>
+        <div className="flex shrink-0 gap-2">
+          {canEdit ? (
+            <button
+              type="button"
+              onClick={() => {
+                setCreating(true);
+                setActionError(null);
+              }}
+              className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800"
+            >
+              新建供应商
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setShowBackups(true)}
+            className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800"
+          >
+            备份{data.backups.length === 0 ? "" : `（${data.backups.length}）`}
+          </button>
+        </div>
       </div>
 
       <StateBanner
         data={data}
-        onCreate={onCreate}
-        onTakeover={onTakeover}
-        onReload={onReload}
-        onOverwrite={onOverwrite}
-        onRestore={onRestore}
+        onCreate={onCreate ?? (() => void beginTakeover())}
+        onTakeover={onTakeover ?? (() => void beginTakeover())}
+        onReload={onReload ?? reload}
+        onOverwrite={onOverwrite ?? (() => void overwriteDrift())}
+        onRestore={onRestore ?? (() => setShowBackups(true))}
       />
+
+      {actionError === null ? null : (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-b border-red-900 bg-red-950/60 px-4 py-2 text-sm text-red-200"
+        >
+          <span className="min-w-0 break-words">{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="shrink-0 rounded border border-red-800 px-2 py-0.5 hover:bg-red-900"
+          >
+            关闭
+          </button>
+        </div>
+      )}
 
       {data.warnings === undefined || data.warnings.length === 0 ? null : (
         <ul className="border-b border-amber-900 bg-amber-950/40 px-4 py-2 text-xs text-amber-200">
-          {data.warnings.map((warning) => (
-            <li key={warning} className="break-words">{warning}</li>
+          {data.warnings.map((warning, index) => (
+            <li key={`${index}:${warning}`} className="break-words">{warning}</li>
           ))}
         </ul>
       )}
@@ -229,13 +420,66 @@ export function ProviderSettings({
           />
         </div>
         <div className="min-w-0 flex-1 overflow-y-auto">
-          {subject === null ? (
+          {creating ? (
+            <ProviderForm
+              initial={null}
+              sources={sources}
+              reservedIds={reservedIds}
+              existingIds={existingIds}
+              onSave={saveNewProvider}
+              onCancel={() => setCreating(false)}
+            />
+          ) : subject === null ? (
             <EmptyState title="选择一个供应商查看详情" />
           ) : (
-            <ProviderDetail subject={subject} sources={sources} />
+            <ProviderDetail
+              key={selectedKey ?? "none"}
+              subject={subject}
+              sources={sources}
+              reservedIds={reservedIds}
+              existingIds={existingIds}
+              onSave={canEdit ? saveExistingProvider : undefined}
+              onDelete={canEdit ? deleteSelectedProvider : undefined}
+            />
           )}
         </div>
       </div>
+
+      {takeover === null ? null : (
+        <TakeoverDialog
+          preview={takeover}
+          onConfirm={confirmTakeover}
+          onCancel={() => setTakeover(null)}
+        />
+      )}
+
+      {showBackups ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="backups-title"
+            className="max-h-[80vh] w-full max-w-2xl overflow-y-auto rounded-lg border border-neutral-700 bg-neutral-900 p-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="backups-title" className="text-base font-semibold text-neutral-100">
+                备份
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowBackups(false)}
+                className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 hover:bg-neutral-800"
+              >
+                关闭
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-neutral-500">备份不会自动清理，需要时可手动还原。</p>
+            <div className="mt-3">
+              <BackupList backups={data.backups} onRestore={restoreBackup} />
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
