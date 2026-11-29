@@ -346,3 +346,21 @@ it("两轮写出同样的用户文字时 started 无法唯一归属", () => {
   expect(state.entries.filter((entry) => entry.type === "turn")).toHaveLength(2);
   expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBeUndefined();
 });
+
+it("确认窗口之前的运行写出同样文字时仍归属窗口内的运行", () => {
+  const state = createViewState();
+  // A 在 prompt 之前就已经在跑。
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  withCandidate(state, "检查");
+  // prompt 登记候选之后，A 才写出同样的用户文字。
+  matchingUserMessage(state, "检查");
+  reducePiLine(state, { kind: "event", name: "agent_settled", data: {} });
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  matchingUserMessage(state, "检查");
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "started" } });
+
+  const turns = state.entries.filter((entry) => entry.type === "turn");
+  expect(turns).toHaveLength(2);
+  // 只有第二条运行在确认窗口内，气泡必须归给它。
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBe(turns[1]!.id);
+});

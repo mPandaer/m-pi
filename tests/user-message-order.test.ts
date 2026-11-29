@@ -425,3 +425,44 @@ it("两轮写出同样的用户文字时 started 不唯一归属", async () => {
     await manager.shutdown();
   }
 });
+
+it("确认窗口之前的运行写出同样文字时仍归属窗口内的运行", async () => {
+  const { project, manager } = context({
+    version: "1.6.0",
+    state: { sessionFile: "/tmp/m-pi-prior-run-echo.jsonl", leafId: null },
+    entries: [],
+    steps: [
+      // A 保持运行，直到下一条 prompt 的步骤里才结束。
+      {
+        match: "prompt", matchMessage: "开始",
+        response: { disposition: "started" },
+        events: [{ type: "agent_start" }],
+      },
+      {
+        match: "prompt", matchMessage: "检查",
+        response: { disposition: "started" },
+        events: [
+          { type: "message_start", message: { role: "user", content: [{ type: "text", text: "检查" }] } },
+          { type: "agent_settled", aborted: false },
+          { type: "agent_start" },
+          { type: "message_start", message: { role: "user", content: [{ type: "text", text: "检查" }] } },
+          { type: "agent_settled", aborted: false },
+        ],
+      },
+    ],
+  });
+  try {
+    const session = await manager.create({ projectPath: project });
+    await manager.prompt(session.id, "开始", "c1");
+    await manager.prompt(session.id, "检查", "c2");
+
+    const entries = entriesOf(manager, session.id);
+    const bubbles = userEntries(entries);
+    const turns = turnEntries(entries);
+    expect(turns).toHaveLength(2);
+    // 只有第二次运行在确认窗口内，即使 A 也写了同样的文字。
+    expect(bubbles[1]!.turnId).toBe(turns[1]!.id);
+  } finally {
+    await manager.shutdown();
+  }
+});

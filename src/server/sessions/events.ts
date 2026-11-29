@@ -264,7 +264,8 @@ function confirmUserMessage(state: SessionViewState, message: UnknownRecord): Pa
   const incoming = text(message.content ?? message.text).trim();
   if (incoming === "" || incoming !== candidate.text.trim()) return [];
   const turnId = state.currentTurnId;
-  if (turnId === null) return [];
+  // 只统计本次 prompt 之后启动的运行：之前的运行即使写出同样文字也不参与归属。
+  if (turnId === null || !state.candidateTurnIds.includes(turnId)) return [];
   if (!candidate.matchedTurnIds.includes(turnId)) candidate.matchedTurnIds.push(turnId);
   if (candidate.matchedTurnIds.length > 1) {
     // 两条运行写出同样的用户文字：这条气泡的归属永远无法确定。
