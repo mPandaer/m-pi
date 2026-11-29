@@ -20,7 +20,7 @@ import type { Config, NewSessionDefaults } from "../config.js";
 import type { Db } from "../db.js";
 import { getProject } from "../repositories/projects.js";
 import { getSession, insertSession, listSessions, markSessionRead, updateSession } from "../repositories/sessions.js";
-import { classifyRpcLine, type PiLine } from "../rpc/client.js";
+import { classifyRpcLine } from "../rpc/client.js";
 import {
   assertPiVersion,
   closePi,
@@ -127,7 +127,6 @@ interface RpcSession {
   dirty: boolean;
   awaitingPromptResponse: boolean;
   promptRequestId?: number;
-  promptResponse?: PiLine;
   hasReloadHelper: boolean;
 }
 
@@ -424,13 +423,18 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (decoded.kind === "response") {
       // 只接受 prompt 自己的请求 id，其他命令的响应不能占用系统行。
       if (
-        session.awaitingPromptResponse
-        && session.promptRequestId !== undefined
-        && decoded.id === session.promptRequestId
+        !session.awaitingPromptResponse
+        || session.promptRequestId === undefined
+        || decoded.id !== session.promptRequestId
       ) {
-        session.promptResponse = decoded;
-        session.promptRequestId = undefined;
+        return;
       }
+      session.promptRequestId = undefined;
+      // prompt 结果按线上顺序当场应用：后续事件不能越过它改变轮次归属。
+      const ops = reducePiLine(session.view, decoded);
+      if (ops.length === 0) return;
+      session.pendingOps.push(...ops);
+      emitOps(session, true);
       return;
     }
     if (decoded.kind === "parse-error") {
@@ -585,7 +589,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.view.sawAssistantDelta = false;
         session.view.currentTurnId = null;
         session.view.turnCandidate = null;
-        session.view.unconfirmedTurnId = null;
+        session.view.candidateTurnIds = [];
         session.view.error = row?.lastError ?? null;
         await refreshCommands(id);
 
@@ -891,7 +895,6 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           throw new Error(`会话无法发送消息：${sessionId}`);
         }
         session.awaitingPromptResponse = true;
-        session.promptResponse = undefined;
         session.view.sawAssistantDelta = false;
         // 用户消息必须在发送给 pi 之前进入视图：否则 assistant 事件先到会把回复排到用户消息前面。
         const userEntry: ChatEntry = {
@@ -908,7 +911,6 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         } catch (error) {
           session.awaitingPromptResponse = false;
           session.promptRequestId = undefined;
-          session.promptResponse = undefined;
           // 这次 prompt 没有启动运行：乐观气泡不归属任何轮次。
           dropTurnCandidate(session.view);
           // 主动 abort/关闭会关掉 RPC 客户端；这次拒绝不是 pi 返回的错误。
@@ -918,13 +920,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           throw error;
         }
         session.awaitingPromptResponse = false;
-        const response = session.promptResponse;
         session.promptRequestId = undefined;
-        session.promptResponse = undefined;
-        if (response !== undefined) {
-          const responseOps = reducePiLine(session.view, response);
-          if (responseOps.length > 0) session.pendingOps.push(...responseOps);
-        }
 
         const title = truncateTitle(session.title === DEFAULT_SESSION_TITLE ? text : session.title);
 

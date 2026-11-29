@@ -32,18 +32,20 @@ export interface SessionViewState {
   activeBlocks: Map<number, ActiveBlock>;
   // 当前运行的轮次条目 id；运行结束后清空。
   currentTurnId: string | null;
-  // 乐观用户气泡对下一轮运行的候选归属；确认前不写入用户条目。
+  // 乐观用户气泡对本次 prompt 的候选归属；确认前不写入用户条目。
   turnCandidate: TurnCandidate | null;
-  // 事件先于响应时创建的轮次，等到 pi 的证据再回填用户气泡。
-  unconfirmedTurnId: string | null;
+  // prompt 结果到达前启动的轮次；多于一条时响应无法唯一归属。
+  candidateTurnIds: string[];
 }
 
 /** 一次 prompt 发出的用户消息：只有 pi 的证据能确认它属于哪一轮运行。 */
 interface TurnCandidate {
   userEntryId: string;
   text: string;
+  /** 已收到文本一致的 pi 用户消息；还要 prompt 结果排除 handled 才能回填。 */
+  matchedTurnId: string | null;
   /** pi 已用 `started` 响应确认这次 prompt 启动了一轮运行。 */
-  confirmed: boolean;
+  started: boolean;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -57,7 +59,7 @@ export function createViewState(): SessionViewState {
     activeBlocks: new Map(),
     currentTurnId: null,
     turnCandidate: null,
-    unconfirmedTurnId: null,
+    candidateTurnIds: [],
   };
 }
 
@@ -175,20 +177,26 @@ function findEntry(state: SessionViewState, id: string): ChatEntry | undefined {
  * 上一个 prompt 的确认窗口随之关闭。
  */
 export function beginTurnCandidate(state: SessionViewState, userEntry: ChatEntry): void {
-  state.turnCandidate = { userEntryId: userEntry.id, text: userEntry.text, confirmed: false };
-  state.unconfirmedTurnId = null;
+  state.turnCandidate = {
+    userEntryId: userEntry.id,
+    text: userEntry.text,
+    matchedTurnId: null,
+    started: false,
+  };
+  state.candidateTurnIds = [];
 }
 
-/** pi 明确拒绝这次 prompt 时，乐观气泡不归属任何轮次。 */
+/** pi 拒绝这次 prompt，或 `handled` 说明它没有启动运行：气泡不归属任何轮次。 */
 export function dropTurnCandidate(state: SessionViewState): void {
   state.turnCandidate = null;
-  state.unconfirmedTurnId = null;
+  state.candidateTurnIds = [];
 }
 
 /** 把候选气泡回填到已确认的轮次；用户条目只在这一刻拿到 turnId。 */
 function attachCandidate(state: SessionViewState, turnId: string): PatchOp[] {
   const candidate = state.turnCandidate;
   state.turnCandidate = null;
+  state.candidateTurnIds = [];
   if (candidate === null) return [];
   const user = findEntry(state, candidate.userEntryId);
   if (user === undefined) return [];
@@ -210,12 +218,11 @@ function startTurn(state: SessionViewState): PatchOp[] {
   ops.push({ op: "entry.begin", entry: { ...turn } });
   const candidate = state.turnCandidate;
   if (candidate === null) return ops;
-  if (!candidate.confirmed) {
-    // 事件先于响应：先留着这一轮，等 pi 的用户消息或 started 响应确认归属。
-    state.unconfirmedTurnId = turn.id;
-    return ops;
+  state.candidateTurnIds.push(turn.id);
+  // `started` 已经到达（真实 pi 先响应后事件）：第一条运行就是这次 prompt 的运行。
+  if (candidate.started && state.candidateTurnIds.length === 1) {
+    ops.push(...attachCandidate(state, turn.id));
   }
-  ops.push(...attachCandidate(state, turn.id));
   return ops;
 }
 
@@ -230,24 +237,37 @@ function closeTurn(state: SessionViewState): PatchOp[] {
   return [{ op: "entry.upsert", entry: { ...turn } }];
 }
 
-/** 归属证据到达（`started` 响应或写入对话的用户消息）：必要时回填等待中的轮次。 */
-function confirmTurnCandidate(state: SessionViewState): PatchOp[] {
+/** pi 的 `started` 响应：这次 prompt 确定启动了一轮运行。 */
+function confirmStartedPrompt(state: SessionViewState): PatchOp[] {
   const candidate = state.turnCandidate;
   if (candidate === null) return [];
-  candidate.confirmed = true;
-  const turnId = state.unconfirmedTurnId;
-  if (turnId === null) return [];
-  state.unconfirmedTurnId = null;
-  return attachCandidate(state, turnId);
+  candidate.started = true;
+  if (candidate.matchedTurnId !== null) {
+    // 文本一致的运行就是这次 prompt 的运行。
+    return attachCandidate(state, candidate.matchedTurnId);
+  }
+  if (state.candidateTurnIds.length === 1) {
+    return attachCandidate(state, state.candidateTurnIds[0]!);
+  }
+  // 0 条：运行还没开始，等 `agent_start` 归属；多于 1 条：RPC id 只标识 prompt，无法唯一归属。
+  if (state.candidateTurnIds.length > 1) dropTurnCandidate(state);
+  return [];
 }
 
-/** pi 把用户消息写进对话：文本一致时才能确认它属于等待中的轮次。 */
+/**
+ * pi 把用户消息写进对话：文本一致是证据之一，但 `handled` 的扩展命令也会写出同样文字，
+ * 所以先暂存，等 prompt 结果到达再决定是否回填。
+ */
 function confirmUserMessage(state: SessionViewState, message: UnknownRecord): PatchOp[] {
   const candidate = state.turnCandidate;
   if (candidate === null) return [];
   const incoming = text(message.content ?? message.text).trim();
   if (incoming === "" || incoming !== candidate.text.trim()) return [];
-  return confirmTurnCandidate(state);
+  candidate.matchedTurnId = state.currentTurnId;
+  if (candidate.started && candidate.matchedTurnId !== null) {
+    return attachCandidate(state, candidate.matchedTurnId);
+  }
+  return [];
 }
 
 function addToolCall(state: SessionViewState, value: unknown, phase: ToolPhase): ChatEntry | null {
@@ -587,6 +607,11 @@ export function reducePiLine(state: SessionViewState, line: PiLine): PatchOp[] {
     return reduceExtension(state, request);
   }
   if (line.kind === "response") {
+    if (!line.success) {
+      // pi 拒绝这次 prompt：它没有启动任何运行。
+      dropTurnCandidate(state);
+      return [];
+    }
     const data = record(line.data);
     const disposition = typeof data?.disposition === "string" ? data.disposition : "";
     if (disposition === "handled") {
@@ -600,7 +625,7 @@ export function reducePiLine(state: SessionViewState, line: PiLine): PatchOp[] {
       upsertEntry(state, system);
       return [{ op: "entry.upsert", entry: { ...system } }];
     }
-    if (disposition === "started") return confirmTurnCandidate(state);
+    if (disposition === "started") return confirmStartedPrompt(state);
     return [];
   }
   return [];

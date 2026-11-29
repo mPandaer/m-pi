@@ -450,3 +450,47 @@ it("历史按助手终止原因标记中止与错误的轮次状态", () => {
   expect(chat.filter((entry) => entry.type === "turn").map((entry) => entry.turnState))
     .toEqual(["stopped", "error"]);
 });
+
+it("无法确认边界的旧答复结束本轮，后续运行单独展示", () => {
+  const chat = entriesToChat([
+    { id: "u1", parentId: null, type: "message", message: { role: "user", content: "修复登录。" } },
+    { id: "a1", parentId: "u1", type: "message", message: {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "call-login", name: "bash", arguments: { command: "npm test" } }],
+      stopReason: "toolUse",
+    } },
+    { id: "r1", parentId: "a1", type: "message", message: {
+      role: "toolResult", toolCallId: "call-login", toolName: "bash",
+      content: [{ type: "text", text: "ok" }],
+    } },
+    // 没有终止原因的旧助手消息：它可能已经结束了这一轮。
+    { id: "old", parentId: "r1", type: "message", message: {
+      role: "assistant", content: [{ type: "text", text: "旧说明。" }],
+    } },
+    { id: "a2", parentId: "old", type: "message", message: {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "call-check", name: "bash", arguments: { command: "npm run check" } }],
+      stopReason: "toolUse",
+    } },
+    { id: "r2", parentId: "a2", type: "message", message: {
+      role: "toolResult", toolCallId: "call-check", toolName: "bash",
+      content: [{ type: "text", text: "failed" }], isError: true,
+    } },
+    { id: "a3", parentId: "r2", type: "message", message: {
+      role: "assistant", content: [{ type: "text", text: "检查失败。" }], stopReason: "stop",
+    } },
+  ]);
+
+  expect(chat.map((entry) => entry.type)).toEqual([
+    "user", "turn", "assistant", "tool", "assistant",
+    "turn", "assistant", "tool", "assistant",
+  ]);
+  const turns = chat.filter((entry) => entry.type === "turn");
+  expect(turns.map((turn) => turn.id)).toEqual(["turn-u1", "turn-a2"]);
+  // 旧正文保持可见，但不归属任何一轮。
+  expect(chat.find((entry) => entry.text === "旧说明。")!.turnId).toBeUndefined();
+  // 旧答复之后的运行自成一轮，失败工具不会再挂回最早的用户消息。
+  expect(chat.find((entry) => entry.type === "user")!.turnId).toBe("turn-u1");
+  expect(chat.find((entry) => entry.toolCallId === "call-check")!.turnId).toBe("turn-a2");
+  expect(chat.find((entry) => entry.text === "检查失败。")!.turnId).toBe("turn-a2");
+});

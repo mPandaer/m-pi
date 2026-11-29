@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { createViewState, finalizePending, reducePiLine } from "../src/server/sessions/events.js";
+import { beginTurnCandidate, createViewState, finalizePending, reducePiLine } from "../src/server/sessions/events.js";
+import type { ChatEntry } from "../src/shared/session.js";
 
 it("handled 系统行不进入运行态，随后 agent_start 进入运行态", () => {
   const state = createViewState();
@@ -271,4 +272,62 @@ it("工具卡排在 pending assistant 之后", () => {
   reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "toolcall_end", toolCall: { id: "t1", name: "bash", arguments: { command: "npm test" } } } } });
   expect(state.entries.map((e) => e.type)).toEqual(["assistant", "tool"]);
   expect(state.entries[0].pending).toBe(true);
+});
+
+function withCandidate(state: ReturnType<typeof createViewState>, text: string) {
+  const userEntry: ChatEntry = { id: "user-1", type: "user", text };
+  state.entries.push(userEntry);
+  beginTurnCandidate(state, userEntry);
+  return userEntry;
+}
+
+function matchingUserMessage(state: ReturnType<typeof createViewState>, userText: string): void {
+  reducePiLine(state, { kind: "event", name: "message_start", data: {
+    message: { role: "user", content: [{ type: "text", text: userText }] },
+  } });
+}
+
+it("文本一致的 pi 用户消息要等 prompt 结果，handled 之后不发布归属", () => {
+  const state = createViewState();
+  withCandidate(state, "检查");
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  matchingUserMessage(state, "检查");
+  // 结果未到：文本一致只是证据之一，扩展自己启动的运行也可能写出同样文字。
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBeUndefined();
+
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "handled" } });
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBeUndefined();
+});
+
+it("started 结果把已匹配文本的运行回填到乐观气泡", () => {
+  const state = createViewState();
+  withCandidate(state, "检查");
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  matchingUserMessage(state, "检查");
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "started" } });
+
+  const turn = state.entries.find((entry) => entry.type === "turn")!;
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBe(turn.id);
+});
+
+it("started 先到达时第一条运行就是这次 prompt 的运行", () => {
+  const state = createViewState();
+  withCandidate(state, "问");
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "started" } });
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+
+  const turn = state.entries.find((entry) => entry.type === "turn")!;
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBe(turn.id);
+});
+
+it("响应前启动两个运行时不回填乐观气泡", () => {
+  const state = createViewState();
+  withCandidate(state, "问");
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  reducePiLine(state, { kind: "event", name: "agent_settled", data: {} });
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "started" } });
+
+  expect(state.entries.filter((entry) => entry.type === "turn")).toHaveLength(2);
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBeUndefined();
 });

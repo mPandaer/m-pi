@@ -80,10 +80,17 @@ function loginRunEvents() {
   ];
 }
 
-/** 扩展命令返回 handled 后独立启动的运行：没有用户气泡，工具失败。 */
-function checkRunEvents() {
+/**
+ * 扩展命令返回 handled 后独立启动的运行：没有用户气泡，工具失败。
+ * `userText` 让这次运行写出与乐观气泡相同的用户消息（扩展命令自己发的 prompt）。
+ */
+function checkRunEvents(userText?: string) {
   return [
     { type: "agent_start" },
+    ...(userText === undefined ? [] : [
+      { type: "message_start", message: { role: "user", content: [{ type: "text", text: userText }] } },
+      { type: "message_end", message: { role: "user", content: [{ type: "text", text: userText }] } },
+    ]),
     { type: "message_start", message: { role: "assistant", content: [] } },
     { type: "message_update", assistantMessageEvent: {
       type: "toolcall_end",
@@ -293,6 +300,103 @@ it("RPC 明确拒绝时乐观气泡没有对应轮次", async () => {
     expect(userEntries(entries).map((entry) => entry.text)).toEqual(["失败的问题"]);
     expect(userEntries(entries)[0]!.turnId).toBeUndefined();
     expect(turnEntries(entries)).toEqual([]);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+it("扩展写出同样文字时 handled 结果不把运行挂到气泡", async () => {
+  const { project, manager } = context({
+    version: "1.6.0",
+    state: { sessionFile: "/tmp/m-pi-handled-echo.jsonl", leafId: null },
+    entries: [],
+    steps: [{
+      match: "prompt",
+      response: { disposition: "handled" },
+      events: checkRunEvents("/check"),
+    }],
+  });
+  try {
+    const session = await manager.create({ projectPath: project });
+    await manager.prompt(session.id, "/check", "c1");
+
+    const entries = entriesOf(manager, session.id);
+    expect(userEntries(entries)[0]!.turnId).toBeUndefined();
+    const turns = turnEntries(entries);
+    expect(turns).toHaveLength(1);
+    expect(entries.find((entry) => entry.toolCallId === "call-check")!.turnId).toBe(turns[0]!.id);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+it("响应与事件落在同一数据块时按线上顺序应用 handled", async () => {
+  const { project, manager } = context({
+    version: "1.6.0",
+    state: { sessionFile: "/tmp/m-pi-handled-chunk.jsonl", leafId: null },
+    entries: [],
+    steps: [{
+      match: "prompt",
+      responseFirst: true,
+      oneChunk: true,
+      response: { disposition: "handled" },
+      events: checkRunEvents("/check"),
+    }],
+  });
+  try {
+    const session = await manager.create({ projectPath: project });
+    await manager.prompt(session.id, "/check", "c1");
+
+    const entries = entriesOf(manager, session.id);
+    expect(userEntries(entries)[0]!.turnId).toBeUndefined();
+    expect(turnEntries(entries)).toHaveLength(1);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+it("RPC 拒绝前已写出匹配用户消息也不回填轮次", async () => {
+  const { project, manager } = context({
+    version: "1.6.0",
+    state: { sessionFile: "/tmp/m-pi-rejected-echo.jsonl", leafId: null },
+    entries: [],
+    steps: [{ match: "prompt", error: "模型不可用", events: checkRunEvents("/check") }],
+  });
+  try {
+    const session = await manager.create({ projectPath: project });
+    await expect(manager.prompt(session.id, "/check", "c1")).rejects.toThrow("模型不可用");
+
+    const entries = entriesOf(manager, session.id);
+    expect(userEntries(entries)[0]!.turnId).toBeUndefined();
+    expect(turnEntries(entries)).toHaveLength(1);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+it("响应前启动两个运行时不回填乐观气泡", async () => {
+  const { project, manager } = context({
+    version: "1.6.0",
+    state: { sessionFile: "/tmp/m-pi-two-starts.jsonl", leafId: null },
+    entries: [],
+    steps: [{
+      match: "prompt",
+      response: { disposition: "started" },
+      events: [
+        { type: "agent_start" },
+        { type: "agent_settled", aborted: false },
+        { type: "agent_start" },
+        { type: "agent_settled", aborted: false },
+      ],
+    }],
+  });
+  try {
+    const session = await manager.create({ projectPath: project });
+    await manager.prompt(session.id, "两个运行", "c1");
+
+    const entries = entriesOf(manager, session.id);
+    expect(turnEntries(entries)).toHaveLength(2);
+    expect(userEntries(entries)[0]!.turnId).toBeUndefined();
   } finally {
     await manager.shutdown();
   }

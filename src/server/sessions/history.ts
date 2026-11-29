@@ -304,7 +304,8 @@ export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
       if (end === undefined) {
         // 旧记录没有终止原因：不足以确定边界，正文与工具卡保持独立。
         chat.push(...converted);
-        // 它仍可能是这一问的答复，后续运行不再挂到这条用户条目下。
+        // 它可能已经结束了这一轮：之后的运行不能再挂回更早的用户条目。
+        openTurnId = null;
         pendingUserEntry = null;
         continue;
       }
