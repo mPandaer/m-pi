@@ -79,7 +79,9 @@ export function ProviderDetail({ subject, sources: _sources }: ProviderDetailPro
             <tbody className="divide-y divide-neutral-800">
               {provider.models.map((model) => (
                 <tr key={model.id}>
-                  <td className="px-3 py-2 font-mono text-xs text-neutral-200">{model.id}</td>
+                  <td className="px-3 py-2 font-mono text-xs text-neutral-200">
+                    {provider.id}/{model.id}
+                  </td>
                   <td className="px-3 py-2 text-neutral-300">{model.name ?? "—"}</td>
                   <td className="px-3 py-2 text-neutral-400">{model.contextWindow ?? "—"}</td>
                   <td className="px-3 py-2 text-neutral-400">{model.maxTokens ?? "—"}</td>

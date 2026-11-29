@@ -102,7 +102,7 @@ it("点击供应商后显示只读详情，不出现表单输入", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /Relay/ }));
 
   expect(await screen.findByText("http://x/v1")).toBeInTheDocument();
-  expect(screen.getByText("m1")).toBeInTheDocument();
+  expect(screen.getByText("relay/m1")).toBeInTheDocument();
   expect(screen.getByText("openai-completions")).toBeInTheDocument();
   expect(screen.queryByRole("textbox")).toBeNull();
 });
