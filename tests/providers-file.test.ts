@@ -48,7 +48,7 @@ beforeEach(() => {
 it("原子写不残留临时文件，备份名带原因且列表倒序", () => {
   writeFileSync(file, "{\"providers\":{}}\n");
   writeModelsFileAtomic(file, "{\"providers\":{\"a\":{}}}\n");
-  expect(readdirSync(dirname(file)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  expect(readdirSync(dirname(file)).filter((n) => n.startsWith(".tmp"))).toEqual([]);
 
   const a = backupModelsFile(file, backDir, "takeover", new Date("2026-11-29T10:00:00Z"));
   const b = backupModelsFile(file, backDir, "save", new Date("2026-11-29T10:01:00Z"));
@@ -182,6 +182,6 @@ it("state 原子写回并可读写记录", () => {
 
   writeStateFileAtomic(statePath, state);
   expect(readStateFile(statePath)).toEqual(state);
-  expect(readdirSync(dirname(statePath)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  expect(readdirSync(dirname(statePath)).filter((n) => n.startsWith(".tmp"))).toEqual([]);
   expect(getFileRecord(state, join(dir, "other.json"))).toBeUndefined();
 });
