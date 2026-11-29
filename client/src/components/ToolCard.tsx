@@ -67,11 +67,23 @@ function toolDetail(entry: ChatEntry): ToolDetail {
   };
 }
 
+function contentText(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return undefined;
+  let out = "";
+  for (const part of value) {
+    const item = asRecord(part);
+    if (item !== null && typeof item.text === "string") out += item.text;
+  }
+  return out === "" ? undefined : out;
+}
+
 function resultText(data: UnknownRecord, entry: ChatEntry, toolName: string): string | undefined {
   for (const key of ["output", "stdout", "content", "text", "result"] as const) {
     const value = asString(data[key]);
     if (value !== undefined) return value;
   }
+  const fromContent = contentText(data.content);
+  if (fromContent !== undefined) return fromContent;
   if (entry.text !== "" && entry.text !== toolName) return entry.text;
   return undefined;
 }

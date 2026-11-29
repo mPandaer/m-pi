@@ -235,6 +235,22 @@ it("流式文本进入 entries 的 pending 条目，message_end 原地转正", (
   expect(state.entries[0].pending).not.toBe(true);
 });
 
+it("工具结束合并 arguments 与 result，命令在完成后仍可读", () => {
+  const state = createViewState();
+  reducePiLine(state, { kind: "event", name: "tool_execution_start", data: {
+    toolCallId: "t1", toolName: "bash", args: { command: "npm test" },
+  } });
+  reducePiLine(state, { kind: "event", name: "tool_execution_end", data: {
+    toolCallId: "t1", durationMs: 1200, isError: false,
+    result: { content: [{ type: "text", text: "ok" }], details: {} },
+  } });
+  const tool = state.entries.find((entry) => entry.toolCallId === "t1")!;
+  expect(tool.details).toMatchObject({
+    arguments: { command: "npm test" }, durationMs: 1200, isError: false,
+  });
+  expect(JSON.stringify(tool.details)).toContain("\"ok\"");
+});
+
 it("工具卡排在 pending assistant 之后", () => {
   const state = createViewState();
   reducePiLine(state, { kind: "event", name: "message_start", data: { message: { role: "assistant", content: [] } } });

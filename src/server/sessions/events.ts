@@ -284,8 +284,19 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
         const previous = record(existing?.details) ?? {};
         tool.details = { ...previous, partialResult: data.partialResult };
       } else {
-        const detail = name === "tool_execution_end" ? data.result : data;
-        if (detail !== undefined) tool.details = detail;
+        // 结束事件只带结果；arguments 来自 start/toolcall_end，必须合并而不是覆盖。
+        const previous = record(existing?.details) ?? {};
+        const result = record(data.result);
+        const wrapped = result !== null
+          && (Array.isArray(result.content) || result.details !== undefined);
+        tool.details = {
+          ...previous,
+          ...(data.result === undefined
+            ? {}
+            : wrapped || result === null ? { result: data.result } : result),
+          ...(data.durationMs !== undefined ? { durationMs: data.durationMs } : {}),
+          ...(data.isError !== undefined ? { isError: data.isError } : {}),
+        };
       }
       upsertEntry(state, tool);
       return [{ op: "entry.upsert", entry: { ...tool } }];

@@ -57,6 +57,25 @@ it("助手正文中的绝对路径可点击，代码片段中的路径不转换"
   expect(within(dialog).getByText("/home/me/projects/x")).toBeInTheDocument();
 });
 
+it("bash 完成后展开仍显示命令与结果", () => {
+  const { container } = render(
+    <ChatEntryView entry={{
+      id: "t", type: "tool", toolCallId: "t1", toolName: "bash", text: "bash",
+      details: {
+        arguments: { command: "npm test" },
+        result: { content: [{ type: "text", text: "ok" }], details: {} },
+        durationMs: 1200,
+        isError: false,
+      },
+    }} />,
+  );
+  const details = container.querySelector("details");
+  expect(details).not.toBeNull();
+  fireEvent.click(details!.querySelector("summary")!);
+  expect(screen.getAllByText(/npm test/).length).toBeGreaterThan(0);
+  expect(screen.getByText("ok")).toBeVisible();
+});
+
 it("bash 规范字段渲染退出码、耗时与红色 stderr", () => {
   render(
     <ChatEntryView
