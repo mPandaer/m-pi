@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { CommandInfo, ModelState, SessionStatus } from "@shared/session.js";
 import { APP_COMMANDS } from "@shared/commands.js";
-import { fetchModelState } from "../lib/api.js";
 import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
+import { useSessionStore } from "../store/session.js";
 import { CommandPalette } from "./CommandPalette.js";
+import type { ModelAnchor } from "./ModelPicker.js";
 
 const DRAFT_PREFIX = "m-pi:draft:";
 const MAX_TEXTAREA_HEIGHT = 208;
@@ -35,11 +36,11 @@ export interface ComposerProps {
   commands?: CommandInfo[];
   /** 执行应用命令；未提供时只给出提示，不把命令当普通消息发送。 */
   onRunCommand?(name: string, args: string): void;
-  /** Task 8 接入：打开模型选择器。 */
-  onOpenModel?(): void;
-  /** Task 8 接入：打开思考级别选择器。 */
-  onOpenThinking?(): void;
-  /** 测试注入：读取模型状态；缺省请求 `GET /api/sessions/:id/model-state`。 */
+  /** 打开模型选择器；参数为触发按钮的视口位置。 */
+  onOpenModel?(anchor?: ModelAnchor): void;
+  /** 打开思考级别选择器；参数为触发按钮的视口位置。 */
+  onOpenThinking?(anchor?: ModelAnchor): void;
+  /** 测试注入：读取模型状态；缺省使用共享 store 的 `loadModelState`。 */
   loadModelState?(sessionId: string): Promise<ModelState>;
 }
 
@@ -62,7 +63,8 @@ export function Composer({
   loadModelState,
 }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(sessionId));
-  const [modelState, setModelState] = useState<ModelState | null>(null);
+  const modelState = useSessionStore((store) => store.modelStates.get(sessionId));
+  const loadModelStateFromStore = useSessionStore((store) => store.loadModelState);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -72,6 +74,8 @@ export function Composer({
   // 值或光标不变时不再重新打开。
   const dismissedRef = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const chipRef = useRef<HTMLButtonElement | null>(null);
+  const composerRef = useRef<HTMLDivElement | null>(null);
   const running = status === "running";
 
   const modelParts: string[] = [];
@@ -82,6 +86,14 @@ export function Composer({
     modelParts.push(`思考 ${modelState.currentThinkingLevel}`);
   }
   const modelText = modelParts.join(" · ");
+  // 当前模型不在可用列表时 chip 保留原值并标警告色。
+  const modelUnavailable = modelState !== undefined
+    && modelState.current != null
+    && Array.isArray(modelState.models)
+    && !modelState.models.some(
+      (model) => model.provider === modelState.current?.provider
+        && model.modelId === modelState.current.modelId,
+    );
 
   // 切换会话时恢复该会话的草稿，并丢弃上一个会话的组合/面板状态。
   useEffect(() => {
@@ -92,26 +104,35 @@ export function Composer({
     setNotice(null);
   }, [sessionId]);
 
-  // 模型状态是会话级只读信息，进入会话时读取一次用于底部展示。
+  // 模型状态由共享 store 持有；进入会话时若尚未加载，补拉一次。
   useEffect(() => {
+    if (modelState !== undefined) return;
     let cancelled = false;
-    setModelState(null);
-    const load = loadModelState ?? fetchModelState;
+    const load = loadModelState ?? loadModelStateFromStore;
     void Promise.resolve()
       .then(() => load(sessionId))
-      .then(
-        (state) => {
-          if (!cancelled) setModelState(state);
-        },
-        () => {
-          // 模型状态读取失败只影响底部展示，不打断输入。
-          if (!cancelled) setModelState(null);
-        },
-      );
+      .then((state) => {
+        // store 的 loadModelState 会自行写入；测试注入的函数只返回结果，这里补写一次，
+        // 保证 chip 与选择器读取同一份状态。
+        if (cancelled || loadModelState === undefined) return;
+        const modelStates = new Map(useSessionStore.getState().modelStates);
+        modelStates.set(sessionId, state);
+        useSessionStore.setState({ modelStates });
+      })
+      .catch(() => {
+        // 模型状态读取失败只影响底部展示，不打断输入。
+      });
     return () => {
       cancelled = true;
     };
-  }, [sessionId, loadModelState]);
+  }, [sessionId, modelState, loadModelState, loadModelStateFromStore]);
+
+  function anchorRect(): ModelAnchor | undefined {
+    const element = chipRef.current ?? composerRef.current;
+    if (element === null) return undefined;
+    const rect = element.getBoundingClientRect();
+    return { top: rect.top, left: rect.left, width: rect.width, height: rect.height };
+  }
 
   // auto-grow：先归零再按内容高度撑开，超过上限后由 overflow-y 滚动。
   useLayoutEffect(() => {
@@ -199,12 +220,12 @@ export function Composer({
     }
 
     if (token === "/model" && onOpenModel !== undefined) {
-      onOpenModel();
+      onOpenModel(anchorRect());
       finishSend();
       return;
     }
     if (token === "/thinking" && onOpenThinking !== undefined) {
-      onOpenThinking();
+      onOpenThinking(anchorRect());
       finishSend();
       return;
     }
@@ -252,7 +273,7 @@ export function Composer({
       }
       updateText("");
       setPaletteOpen(false);
-      open();
+      open(anchorRect());
       return;
     }
 
@@ -286,7 +307,7 @@ export function Composer({
   }
 
   return (
-    <div className="border-t border-neutral-800 bg-neutral-950/80 p-3">
+    <div ref={composerRef} className="border-t border-neutral-800 bg-neutral-950/80 p-3">
       <div className="relative rounded-lg border border-neutral-700 bg-neutral-900 transition focus-within:border-neutral-500">
         {paletteOpen ? (
           <CommandPalette
@@ -340,12 +361,18 @@ export function Composer({
           <div className="flex shrink-0 items-center gap-2">
             {modelText === "" ? null : (
               <button
+                ref={chipRef}
                 type="button"
                 data-testid="composer-model"
-                onClick={onOpenModel}
+                data-unavailable={modelUnavailable ? "true" : undefined}
+                onClick={() => onOpenModel?.(anchorRect())}
                 disabled={onOpenModel === undefined}
-                title="模型与思考级别"
-                className="max-w-52 truncate rounded px-1 text-xs text-neutral-500 transition hover:text-neutral-200 disabled:cursor-default disabled:hover:text-neutral-500"
+                title={modelUnavailable ? "当前模型不可用" : "模型与思考级别"}
+                className={`max-w-52 truncate rounded px-1 text-xs transition disabled:cursor-default disabled:hover:text-neutral-500 ${
+                  modelUnavailable
+                    ? "text-amber-400 hover:text-amber-300"
+                    : "text-neutral-500 hover:text-neutral-200"
+                }`}
               >
                 {modelText}
               </button>

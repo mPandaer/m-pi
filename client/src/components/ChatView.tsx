@@ -4,6 +4,7 @@ import { useAutoScroll } from "../hooks/useAutoScroll.js";
 import { ChatEntryView } from "./ChatEntryView.js";
 import { Composer } from "./Composer.js";
 import { PathFloat } from "./PathFloat.js";
+import type { ModelAnchor } from "./ModelPicker.js";
 import { VirtualEntries, VIRTUAL_THRESHOLD } from "./VirtualEntries.js";
 
 export interface ChatViewProps {
@@ -23,8 +24,8 @@ export interface ChatViewProps {
   /** 快照里合并后的命令，传给底部输入区的命令面板。 */
   commands?: CommandInfo[];
   onRunCommand?: (name: string, args: string) => void;
-  onOpenModel?: () => void;
-  onOpenThinking?: () => void;
+  onOpenModel?: (anchor?: ModelAnchor) => void;
+  onOpenThinking?: (anchor?: ModelAnchor) => void;
 }
 
 export function ChatView({
