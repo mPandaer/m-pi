@@ -580,11 +580,13 @@ Expected: FAIL，模块不存在。
 - [ ] **Step 6: 加 drift 与非法文件测试（Review Focus 1/3）**
 
 ```ts
-it("外部修改后保存返回 409，不覆盖", async () => {
+it("外部修改后进入 drift，接管被拒绝", async () => {
   await service.takeover({ dryRun: false, revision: null });
   const before = readFileSync(file, "utf8");
   writeFileSync(file, before.replace("\"providers\"", "\"providers\" "));
-  await expect(service.update("relay", provider, beforeHash)).rejects.toMatchObject({ code: "drift" });
+  expect((await service.getOverview()).file.state).toBe("drift");
+  await expect(service.takeover({ dryRun: false, revision: null }))
+    .rejects.toMatchObject({ code: "drift" });
   expect(readFileSync(file, "utf8")).toContain("\"providers\" ");
 });
 
@@ -686,9 +688,17 @@ Expected: FAIL，`create` 不存在。
 
 `restore` 的回读失败：用刚做的 `before-restore` 备份把文件再还原回去，返回错误，不能留下半还原状态。
 
-- [ ] **Step 5: 加并发与超时测试**
+- [ ] **Step 5: 加并发与外部修改测试**
 
 ```ts
+it("外部修改后保存返回 409，不覆盖", async () => {
+  await service.takeover({ dryRun: false, revision: null });
+  const stale = (await service.getOverview()).file.revision!;
+  writeFileSync(file, readFileSync(file, "utf8").replace("\"providers\"", "\"providers\" "));
+  await expect(service.create(provider, stale)).rejects.toMatchObject({ code: "drift" });
+  expect(readFileSync(file, "utf8")).toContain("\"providers\" ");
+});
+
 it("两个并发保存只有一个成功", async () => {
   const [a, b] = await Promise.allSettled([
     service.create(providerA, revision),
@@ -1006,7 +1016,7 @@ git commit -m "feat: add provider editor and takeover dialog"
 - Produces: `fetchModelsFromProvider(request: FetchModelsRequest, options: { fetchImpl?; catalog?; env? }): Promise<{ models: FetchedModel[]; warnings: string[] }>`。
 - Produces: `resolveApiKey(value: string | undefined, env: NodeJS.ProcessEnv): { value: string | null; warning?: string }`。
 - Produces: `assertSafeProviderUrl(url: URL): void`。
-- Produces: `createModelsDevCatalog({ cachePath, fetchImpl?, now?, ttlMs? }): ModelCatalog`。
+- Produces: `createModelsDevCatalog({ cachePath, fetchImpl?, now?, ttlMs? }): ModelCatalog`；`ModelCatalog.lookup(modelId: string): Promise<{ values: CatalogModel; ambiguous: boolean } | null>`（异步读缓存/网络）。
 - Consumes: Task 3 的类型；Route `POST /api/providers/fetch-models`。
 
 - [ ] **Step 1: 写协议适配测试**
