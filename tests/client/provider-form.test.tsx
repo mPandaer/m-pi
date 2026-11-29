@@ -496,6 +496,32 @@ it("高级 JSON 语法错误时阻止保存并提示", async () => {
   expect(onSave).not.toHaveBeenCalled();
 });
 
+it("删除含非法 JSON 的模型后恢复保存", async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  render(
+    <ProviderForm
+      initial={null}
+      reservedIds={new Set()}
+      existingIds={new Set()}
+      onSave={onSave}
+      onCancel={vi.fn()}
+    />,
+  );
+
+  await userEvent.type(screen.getByLabelText("名称"), "Relay");
+  await userEvent.type(screen.getByLabelText("Base URL"), "http://x/v1");
+  await userEvent.type(screen.getByLabelText("新模型 ID"), "m1");
+  await userEvent.click(screen.getByRole("button", { name: "添加模型" }));
+
+  await userEvent.type(screen.getByLabelText("模型 1 高级 JSON"), "not json");
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+
+  await userEvent.click(screen.getByRole("button", { name: "删除模型 m1" }));
+  expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+  expect(screen.queryByText("高级 JSON 有错误，请先修正再保存。")).toBeNull();
+  expect(screen.queryByText("JSON 语法错误")).toBeNull();
+});
+
 it("保存后显示警告与受影响会话", async () => {
   const managed: ProvidersResponse = {
     file: { path: "/a/models.json", state: "managed", revision: "sha256:r1" },
@@ -585,5 +611,61 @@ it("保存遇到 409 drift 时显示恢复条并保留草稿", async () => {
   // 草稿仍在：覆盖提交的是未保存的 Base URL。
   expect(body.providers[0]?.baseUrl).toBe("http://y/v1");
   expect(body.sources).toBeUndefined();
+  fetchMock.mockRestore();
+});
+
+it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", async () => {
+  const managed: ProvidersResponse = {
+    file: { path: "/a/models.json", state: "managed", revision: "sha256:r1" },
+    providers: [initialProvider()],
+    external: [],
+    backups: [],
+    sources: {},
+  };
+  const drift: ProvidersResponse = {
+    ...managed,
+    file: { path: "/a/models.json", state: "drift", revision: "sha256:drift" },
+  };
+  let loads = 0;
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (url === "/api/providers" && init?.method === "POST") {
+      return new Response(JSON.stringify({
+        error: { code: "drift", message: "文件已被外部修改，请先处理" },
+      }), { status: 409, headers: { "content-type": "application/json" } });
+    }
+    if (url === "/api/providers/overwrite") {
+      return jsonResponse({
+        file: { path: "/a/models.json", state: "managed", revision: "sha256:r3" },
+        warnings: [],
+        affectedSessions: [],
+      });
+    }
+    loads += 1;
+    return jsonResponse(loads === 1 ? managed : drift);
+  });
+
+  render(<ProviderSettings />);
+  await userEvent.click(await screen.findByRole("button", { name: "新建供应商" }));
+  await userEvent.type(screen.getByLabelText("名称"), "New Relay");
+  await userEvent.type(screen.getByLabelText("Base URL"), "http://new/v1");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(await screen.findByRole("button", { name: "重新加载" })).toBeInTheDocument();
+  // 重载后表单从草稿恢复。
+  expect(await screen.findByLabelText("Base URL")).toHaveValue("http://new/v1");
+
+  await userEvent.click(screen.getByRole("button", { name: "覆盖" }));
+  await waitFor(() => expect(
+    fetchMock.mock.calls.some(([input]) => String(input) === "/api/providers/overwrite"),
+  ).toBe(true));
+  const overwriteCall = fetchMock.mock.calls.find(
+    ([input]) => String(input) === "/api/providers/overwrite",
+  )!;
+  const body = JSON.parse(String(overwriteCall[1]?.body)) as {
+    providers: ProviderConfig[];
+  };
+  const created = body.providers.find((provider) => provider.id === "new-relay");
+  expect(created?.baseUrl).toBe("http://new/v1");
   fetchMock.mockRestore();
 });

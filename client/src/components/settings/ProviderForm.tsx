@@ -48,6 +48,11 @@ const SOURCE_FIELDS: readonly SourceField[] = [
 
 export interface ProviderFormProps {
   initial: ProviderConfig | null;
+  /**
+   * 新建表单在 drift 重载后用来恢复表单初值；只在 `initial === null` 时生效，
+   * 不改变「新建」的解锁/删除语义。
+   */
+  draftSeed?: ProviderConfig | null;
   /** 逐字段来源，按供应商/模型标识索引。 */
   sources?: ProviderSources;
   reservedIds: ReadonlySet<string>;
@@ -144,6 +149,7 @@ function buildSources(
 
 export function ProviderForm({
   initial,
+  draftSeed,
   sources,
   reservedIds,
   existingIds,
@@ -153,19 +159,20 @@ export function ProviderForm({
   onDelete,
   onDraftChange,
 }: ProviderFormProps) {
-  const [name, setName] = useState(initial?.name ?? "");
-  const [id, setId] = useState(initial?.id ?? "");
-  const [idTouched, setIdTouched] = useState(initial !== null);
-  const [api, setApi] = useState<ProviderApi>(initial?.api ?? "openai-completions");
-  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? "");
-  const [apiKey, setApiKey] = useState(initial?.apiKey ?? "");
+  const seed = initial ?? draftSeed ?? null;
+  const [name, setName] = useState(seed?.name ?? "");
+  const [id, setId] = useState(seed?.id ?? "");
+  const [idTouched, setIdTouched] = useState(seed !== null);
+  const [api, setApi] = useState<ProviderApi>(seed?.api ?? "openai-completions");
+  const [baseUrl, setBaseUrl] = useState(seed?.baseUrl ?? "");
+  const [apiKey, setApiKey] = useState(seed?.apiKey ?? "");
   const [showKey, setShowKey] = useState(false);
   const [models, setModels] = useState<ModelDraft[]>(
-    () => initial?.models.map(toModelDraft) ?? [],
+    () => seed?.models.map(toModelDraft) ?? [],
   );
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [providerAdvanced, setProviderAdvanced] = useState<Record<string, unknown>>(
-    initial?.advanced ?? {},
+    seed?.advanced ?? {},
   );
   const [newModelId, setNewModelId] = useState("");
   const [saving, setSaving] = useState(false);
@@ -199,7 +206,7 @@ export function ProviderForm({
     return null;
   })();
 
-  const providerSources = sources?.[initial?.id ?? ""];
+  const providerSources = sources?.[initial?.id ?? draftSeed?.id ?? ""];
   const jsonValid = providerJsonValid
     && Object.values(modelJsonValidity).every((valid) => valid);
 
@@ -224,6 +231,13 @@ export function ProviderForm({
 
   function removeModel(key: string): void {
     setModels((current) => current.filter((draft) => draft.key !== key));
+    // 被删除的行不再有输入框，遗留的 false 会让保存永远不可用。
+    setModelJsonValidity((current) => {
+      if (!Object.hasOwn(current, key)) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
     setExpanded((current) => {
       const next = new Set(current);
       next.delete(key);

@@ -199,6 +199,11 @@ export function ProviderSettings({
     provider: ProviderConfig;
     sources: ProviderSources;
   } | null>(null);
+  /** 新建表单的草稿；drift 重载会卸载表单，用它恢复并供「覆盖」提交。 */
+  const [newDraft, setNewDraft] = useState<{
+    provider: ProviderConfig;
+    sources: ProviderSources;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -296,7 +301,7 @@ export function ProviderSettings({
     });
   }
 
-  /** 保存时遇到 409 drift：重新加载概览（草稿仍在 pendingEdit 里），让恢复条出现。 */
+  /** 保存时遇到 409 drift：重新加载概览（草稿仍在 pendingEdit/newDraft 里），让恢复条出现。 */
   function reloadOnDrift(error: unknown): void {
     if (error instanceof ApiError && error.code === "drift") reload();
   }
@@ -310,11 +315,13 @@ export function ProviderSettings({
     try {
       const result = await createProvider(provider, revision, nextSources);
       setCreating(false);
+      setNewDraft(null);
       setSelectedKey(providerKey(provider.id));
       noticeFrom("已保存", result);
       reload();
       return result;
     } catch (saveError) {
+      // 新建草稿还留在 newDraft，drift 的「覆盖」可以提交它。
       reloadOnDrift(saveError);
       throw saveError;
     }
@@ -380,19 +387,34 @@ export function ProviderSettings({
       setActionError("当前文件不可写");
       return;
     }
-    // 完整列表 = 已加载的 overview + 尚未保存的当前编辑草稿。
+    // 完整列表 = 已加载的 overview + 尚未保存的当前编辑/新建草稿。
     const nextProviders = overview.providers.map((existing) =>
       (pendingEdit !== null && pendingEdit.id === existing.id
         ? pendingEdit.provider
         : existing));
+    let draftProviderId: string | null = null;
+    let draftSources: ProviderSources[string] | undefined;
+    if (creating && newDraft !== null) {
+      // 新建供应商不在 overview 里：drift 重载后按草稿追加。
+      if (!nextProviders.some((provider) => provider.id === newDraft.provider.id)) {
+        nextProviders.push(newDraft.provider);
+      }
+      draftProviderId = newDraft.provider.id;
+      draftSources = newDraft.sources[draftProviderId];
+    } else if (pendingEdit !== null) {
+      draftProviderId = pendingEdit.provider.id;
+      draftSources = pendingEdit.sources[draftProviderId];
+    }
     // 外部修改后旧来源已失效（spec §9.3）：只带草稿自己在本次编辑中产生的来源。
-    const draftSources = pendingEdit?.sources[pendingEdit.provider.id];
-    const nextSources = draftSources === undefined || Object.keys(draftSources).length === 0
+    const nextSources = draftProviderId === null || draftSources === undefined
+      || Object.keys(draftSources).length === 0
       ? undefined
-      : { [pendingEdit!.provider.id]: draftSources };
+      : { [draftProviderId]: draftSources };
     try {
       const result = await overwriteProviders(nextProviders, revision, nextSources);
       setPendingEdit(null);
+      setNewDraft(null);
+      setCreating(false);
       noticeFrom("已覆盖", result);
       reload();
     } catch (overwriteError) {
@@ -425,6 +447,7 @@ export function ProviderSettings({
               type="button"
               onClick={() => {
                 setCreating(true);
+                setNewDraft(null);
                 setActionError(null);
               }}
               className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800"
@@ -511,11 +534,17 @@ export function ProviderSettings({
           {creating ? (
             <ProviderForm
               initial={null}
-              sources={sources}
+              draftSeed={newDraft?.provider}
+              sources={newDraft === null ? sources : { ...sources, ...newDraft.sources }}
               reservedIds={reservedIds}
               existingIds={existingIds}
               onSave={saveNewProvider}
-              onCancel={() => setCreating(false)}
+              onCancel={() => {
+                setCreating(false);
+                setNewDraft(null);
+              }}
+              onDraftChange={(provider, draftSources) =>
+                setNewDraft({ provider, sources: draftSources })}
             />
           ) : subject === null ? (
             <EmptyState title="选择一个供应商查看详情" />
