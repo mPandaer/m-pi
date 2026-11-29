@@ -401,3 +401,27 @@ it("响应前启动两个运行时不回填乐观气泡", async () => {
     await manager.shutdown();
   }
 });
+
+it("两轮写出同样的用户文字时 started 不唯一归属", async () => {
+  const { project, manager } = context({
+    version: "1.6.0",
+    state: { sessionFile: "/tmp/m-pi-two-echoes.jsonl", leafId: null },
+    entries: [],
+    steps: [{
+      match: "prompt",
+      response: { disposition: "started" },
+      events: [...checkRunEvents("检查"), ...checkRunEvents("检查")],
+    }],
+  });
+  try {
+    const session = await manager.create({ projectPath: project });
+    await manager.prompt(session.id, "检查", "c1");
+
+    const entries = entriesOf(manager, session.id);
+    // 两条运行都写了同样的用户消息，响应无法指向其中一条。
+    expect(turnEntries(entries)).toHaveLength(2);
+    expect(userEntries(entries)[0]!.turnId).toBeUndefined();
+  } finally {
+    await manager.shutdown();
+  }
+});

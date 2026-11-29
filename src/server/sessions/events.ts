@@ -42,8 +42,8 @@ export interface SessionViewState {
 interface TurnCandidate {
   userEntryId: string;
   text: string;
-  /** 已收到文本一致的 pi 用户消息；还要 prompt 结果排除 handled 才能回填。 */
-  matchedTurnId: string | null;
+  /** 写出过同样用户文字的运行；多于一条时同样无法唯一归属。 */
+  matchedTurnIds: string[];
   /** pi 已用 `started` 响应确认这次 prompt 启动了一轮运行。 */
   started: boolean;
 }
@@ -180,7 +180,7 @@ export function beginTurnCandidate(state: SessionViewState, userEntry: ChatEntry
   state.turnCandidate = {
     userEntryId: userEntry.id,
     text: userEntry.text,
-    matchedTurnId: null,
+    matchedTurnIds: [],
     started: false,
   };
   state.candidateTurnIds = [];
@@ -242,9 +242,9 @@ function confirmStartedPrompt(state: SessionViewState): PatchOp[] {
   const candidate = state.turnCandidate;
   if (candidate === null) return [];
   candidate.started = true;
-  if (candidate.matchedTurnId !== null) {
-    // 文本一致的运行就是这次 prompt 的运行。
-    return attachCandidate(state, candidate.matchedTurnId);
+  if (candidate.matchedTurnIds.length === 1) {
+    // 只有一条运行写出过同样的用户文字：它才是这次 prompt 的运行。
+    return attachCandidate(state, candidate.matchedTurnIds[0]!);
   }
   if (state.candidateTurnIds.length === 1) {
     return attachCandidate(state, state.candidateTurnIds[0]!);
@@ -263,9 +263,12 @@ function confirmUserMessage(state: SessionViewState, message: UnknownRecord): Pa
   if (candidate === null) return [];
   const incoming = text(message.content ?? message.text).trim();
   if (incoming === "" || incoming !== candidate.text.trim()) return [];
-  candidate.matchedTurnId = state.currentTurnId;
-  if (candidate.started && candidate.matchedTurnId !== null) {
-    return attachCandidate(state, candidate.matchedTurnId);
+  const turnId = state.currentTurnId;
+  if (turnId === null) return [];
+  if (!candidate.matchedTurnIds.includes(turnId)) candidate.matchedTurnIds.push(turnId);
+  if (candidate.matchedTurnIds.length > 1) {
+    // 两条运行写出同样的用户文字：这条气泡的归属永远无法确定。
+    dropTurnCandidate(state);
   }
   return [];
 }

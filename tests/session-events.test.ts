@@ -331,3 +331,18 @@ it("响应前启动两个运行时不回填乐观气泡", () => {
   expect(state.entries.filter((entry) => entry.type === "turn")).toHaveLength(2);
   expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBeUndefined();
 });
+
+it("两轮写出同样的用户文字时 started 无法唯一归属", () => {
+  const state = createViewState();
+  withCandidate(state, "检查");
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  matchingUserMessage(state, "检查");
+  reducePiLine(state, { kind: "event", name: "agent_settled", data: {} });
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  matchingUserMessage(state, "检查");
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "started" } });
+
+  // 两条作品都写了同样的用户文字：无论哪条是 prompt 的运行，归属都不能确定。
+  expect(state.entries.filter((entry) => entry.type === "turn")).toHaveLength(2);
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBeUndefined();
+});
