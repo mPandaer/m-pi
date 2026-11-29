@@ -7,7 +7,6 @@ import {
   deleteSession,
   getSession,
   listSessions,
-  markSessionRead,
 } from "../repositories/sessions.js";
 import { validateDisplayName } from "../validation.js";
 
@@ -81,11 +80,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
   });
 
   app.post("/api/sessions/:id/read", async (request) => {
-    const session = markSessionRead(
-      deps.db,
-      sessionId(request.params),
-      new Date(deps.now()).toISOString(),
-    );
+    const session = deps.manager.markRead(sessionId(request.params));
     if (!session) throw new HttpError(404, "not-found", "会话不存在");
     return { session };
   });

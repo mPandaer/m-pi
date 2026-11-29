@@ -552,6 +552,26 @@ it("非 prompt 命令返回的 handled 不生成系统行", async () => {
   }
 });
 
+it("markRead 通过 manager 更新视图并发 state.patch", async () => {
+  const ctx = context();
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "hi");
+    const seen: any[] = [];
+    ctx.manager.subscribe((event) => {
+      if (event.type === "ops" && event.sessionId === session.id) seen.push(...event.ops);
+    });
+    ctx.manager.markRead(session.id);
+    expect(seen).toContainEqual({
+      op: "state.patch",
+      state: expect.objectContaining({ lastReadAt: expect.any(String) }),
+    });
+    expect(ctx.manager.getSnapshot(session.id)?.state.lastReadAt).toBeTruthy();
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
 it("abort 时保留正在生成的半截正文", async () => {
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],

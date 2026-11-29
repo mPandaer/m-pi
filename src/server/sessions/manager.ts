@@ -18,7 +18,7 @@ import { DEFAULT_SESSION_TITLE, isUnread, type SessionSummary } from "../../shar
 import type { Config } from "../config.js";
 import type { Db } from "../db.js";
 import { getProject } from "../repositories/projects.js";
-import { getSession, insertSession, listSessions, updateSession } from "../repositories/sessions.js";
+import { getSession, insertSession, listSessions, markSessionRead, updateSession } from "../repositories/sessions.js";
 import { classifyRpcLine, type PiLine } from "../rpc/client.js";
 import {
   assertPiVersion,
@@ -62,6 +62,7 @@ export interface SessionManager {
   open(sessionId: string): Promise<SessionSnapshot>;
   getSnapshot(sessionId: string): SessionSnapshot | null;
   getRevision(sessionId: string): number | null;
+  markRead(sessionId: string): SessionSummary | null;
   prompt(sessionId: string, text: string, clientMessageId?: string): Promise<void>;
   abort(sessionId: string): Promise<void>;
   rename(sessionId: string, title: string): Promise<SessionSummary>;
@@ -95,6 +96,7 @@ interface RpcSession {
   createdAt: string;
   revision: number;
   view: SessionViewState;
+  state: SessionState;
   pendingOps: PatchOp[];
   proc?: PiProcess;
   opening?: Promise<unknown>;
@@ -268,7 +270,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const snapshotState = (session: RpcSession): SessionState => {
     const row = getSession(db, session.id);
     const { view } = session;
-    return {
+    session.state = {
       status: statusFromEvents(view.sawAgentStart, view.sawAgentSettled, row !== null && isUnread(row)),
       title: row?.title ?? session.title,
       lastActivityAt: row?.lastActivityAt ?? session.createdAt,
@@ -277,6 +279,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       error: view.error,
       needsAction: view.pendingExtensions.length > 0,
     };
+    return session.state;
   };
 
   const emitOps = (session: RpcSession, force = false): void => {
@@ -315,6 +318,15 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     const session: RpcSession = {
       id: row.id, projectPath: row.projectPath, sessionFile: row.sessionFile,
       title: row.title, createdAt: row.createdAt, revision: 0, view: createViewState(), closing: false,
+      state: {
+        status: statusFromEvents(false, false, isUnread(row)),
+        title: row.title,
+        lastActivityAt: row.lastActivityAt,
+        lastCompletedAt: row.lastCompletedAt,
+        lastReadAt: row.lastReadAt,
+        error: row.lastError,
+        needsAction: false,
+      },
       dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
     };
     session.view.error = row.lastError;
@@ -670,6 +682,15 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         id, projectPath: input.projectPath, sessionFile: null,
         title: input.title ?? DEFAULT_SESSION_TITLE, createdAt: timestamp(),
         revision: 0, view: createViewState(), closing: false,
+        state: {
+          status: "completed-read",
+          title: input.title ?? DEFAULT_SESSION_TITLE,
+          lastActivityAt: timestamp(),
+          lastCompletedAt: null,
+          lastReadAt: null,
+          error: null,
+          needsAction: false,
+        },
         dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
       };
       sessions.set(id, session);
@@ -710,6 +731,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     getRevision(sessionId) {
       const session = sessions.get(sessionId);
       return session === undefined ? null : session.revision;
+    },
+
+    markRead(sessionId) {
+      const updated = markSessionRead(db, sessionId, timestamp());
+      if (updated === null) return null;
+      const session = sessions.get(sessionId);
+      if (session !== undefined) emitOps(session, true);
+      return updated;
     },
 
     async prompt(sessionId, text, clientMessageId) {
