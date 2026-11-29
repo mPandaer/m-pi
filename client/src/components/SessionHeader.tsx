@@ -67,11 +67,11 @@ export function SessionHeader({
   }
 
   return (
-    <div className="flex items-start gap-3 border-b border-neutral-800 px-4 py-3">
+    <div className="flex items-start gap-3 border-b border-[var(--mpi-border)] px-4 py-3">
       <div className="min-w-0 flex-1">
-        <h1 className="truncate text-sm font-medium text-neutral-100">{title}</h1>
-        <p className="truncate text-xs text-neutral-500">{projectPath}</p>
-        <p className="text-xs text-neutral-500">{SESSION_STATUS_LABEL[status]}</p>
+        <h1 className="truncate text-base font-semibold text-[var(--mpi-strong)]">{title}</h1>
+        <p className="truncate text-xs text-[var(--mpi-muted)]">{projectPath}</p>
+        <p className="text-xs text-[var(--mpi-muted)]">{SESSION_STATUS_LABEL[status]}</p>
         {error !== null && error !== "" ? (
           <p className="mt-1 whitespace-pre-wrap break-words text-xs text-red-300">{error}</p>
         ) : null}
@@ -83,7 +83,7 @@ export function SessionHeader({
             type="button"
             aria-label="模型与思考级别"
             onClick={onOpenModel}
-            className="rounded-md border border-neutral-700 px-2.5 py-1 text-xs text-neutral-200 transition hover:bg-neutral-800"
+            className="rounded-md border border-[var(--mpi-border)] px-2.5 py-1 text-xs text-neutral-200 transition hover:bg-[var(--mpi-hover)]"
           >
             模型
           </button>
@@ -92,7 +92,7 @@ export function SessionHeader({
           <button
             type="button"
             onClick={onStop}
-            className="rounded-md border border-neutral-700 px-2.5 py-1 text-xs text-neutral-200 transition hover:bg-neutral-800"
+            className="rounded-md border border-[var(--mpi-border)] px-2.5 py-1 text-xs text-neutral-200 transition hover:bg-[var(--mpi-hover)]"
           >
             停止
           </button>
@@ -112,7 +112,7 @@ export function SessionHeader({
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           onClick={() => setMenuOpen((open) => !open)}
-          className="rounded-md border border-neutral-700 px-2 py-1 text-xs text-neutral-300 transition hover:bg-neutral-800"
+          className="rounded-md border border-[var(--mpi-border)] px-2 py-1 text-xs text-neutral-300 transition hover:bg-[var(--mpi-hover)]"
         >
           ⋯
         </button>
@@ -121,12 +121,12 @@ export function SessionHeader({
           <div
             role="menu"
             onMouseDown={(event) => event.stopPropagation()}
-            className="absolute right-0 top-full z-40 mt-1 min-w-32 rounded-md border border-neutral-700 bg-neutral-900 py-1 text-sm shadow-xl"
+            className="absolute right-0 top-full z-40 mt-1 min-w-32 rounded-md border border-[var(--mpi-border)] bg-[var(--mpi-surface)] py-1 text-sm shadow-xl"
           >
             <button
               type="button"
               role="menuitem"
-              className="block w-full px-3 py-1.5 text-left hover:bg-neutral-800"
+              className="block w-full px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
               onClick={() => choose(() => setPending("rename"))}
             >
               重命名
@@ -134,7 +134,7 @@ export function SessionHeader({
             <button
               type="button"
               role="menuitem"
-              className="block w-full px-3 py-1.5 text-left hover:bg-neutral-800"
+              className="block w-full px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
               onClick={() => choose(() => setPending("close"))}
             >
               关闭进程
@@ -142,7 +142,7 @@ export function SessionHeader({
             <button
               type="button"
               role="menuitem"
-              className="block w-full px-3 py-1.5 text-left hover:bg-neutral-800"
+              className="block w-full px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
               onClick={() => choose(() => onExport?.())}
             >
               导出
@@ -150,7 +150,7 @@ export function SessionHeader({
             <button
               type="button"
               role="menuitem"
-              className="block w-full px-3 py-1.5 text-left text-red-400 hover:bg-neutral-800"
+              className="block w-full px-3 py-1.5 text-left text-red-400 hover:bg-[var(--mpi-hover)]"
               onClick={() => choose(() => setPending("remove"))}
             >
               从列表移除

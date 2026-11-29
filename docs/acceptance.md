@@ -253,3 +253,11 @@ npm run build
 npm run test:e2e
 npm run smoke:pi
 ```
+
+## 5. IDEA Dark 主界面回归（2026-11-29）
+
+按 [样式设计](superpowers/specs/2026-11-29-m-pi-idea-dark-polish-design.md) 在隔离工作树用假 pi 验证。
+
+- `npm run build` 构建成功。最终 `npm test -- --maxWorkers=2` 通过 400 项。默认并发的测试曾出现 CLI 构建产物用例超时和 RPC stdin 错误事件用例失败，两项在降低并发后通过。
+- `npm run test:e2e` 的 Chromium 回归通过 10 项，覆盖 390px 内容块横向拖动与键盘滚动、长正文换行、桌面两栏独立滚动、强制色模式下的滚动条和输入框焦点、项目折叠、窄屏侧栏关闭后的焦点恢复、复制按钮布局与虚拟长对话回到底部。
+- `npm run test:e2e -- e2e/idea-dark.spec.ts --browser=firefox` 通过 4 项，强制色模拟用例跳过。Chromium 窄屏触控模拟中，代码横滑与会话纵滑均通过。Firefox 覆盖式滑块拖动与实体触屏仍待手动验收。

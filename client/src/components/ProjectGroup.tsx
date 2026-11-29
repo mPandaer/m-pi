@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { isUnread, type Project, type SessionSummary } from "@shared/types.js";
+import { DisclosureIcon } from "./DisclosureIcon.js";
 import { SessionRow } from "./SessionRow.js";
 
 export interface ProjectGroupProps {
@@ -63,17 +64,18 @@ export function ProjectGroup({
           event.preventDefault();
           setMenu({ x: event.clientX, y: event.clientY });
         }}
-        className="group flex items-center gap-1 rounded-md px-1"
+        className="group flex items-center gap-1 rounded-md px-1 hover:bg-[var(--mpi-hover)] focus-within:bg-[var(--mpi-hover)]"
       >
         <button
           type="button"
           onClick={onToggle}
           aria-expanded={!collapsed}
-          className="flex min-w-0 flex-1 items-center gap-1.5 px-1 py-1.5 text-left text-sm font-medium text-neutral-200 hover:text-neutral-50"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1.5 text-left text-[13px] font-semibold text-[var(--mpi-strong)]"
         >
-          <span aria-hidden="true" className="w-3 shrink-0 text-xs text-neutral-500">
-            {collapsed ? "▸" : "▾"}
-          </span>
+          <DisclosureIcon />
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="round" className="size-4 shrink-0 text-[var(--mpi-muted)]">
+            <path d="M2 4h4l2 2h6v7H2z" />
+          </svg>
           <span className="truncate">{project.name}</span>
           {unreadCount > 0 ? (
             <span
@@ -90,14 +92,14 @@ export function ProjectGroup({
           onClick={onNewSession}
           aria-label={`在 ${project.name} 中新建会话`}
           title={`在 ${project.name} 中新建会话`}
-          className="shrink-0 rounded px-1.5 py-0.5 text-neutral-400 opacity-0 transition hover:bg-neutral-800 hover:text-neutral-100 group-hover:opacity-100 focus:opacity-100"
+          className="size-7 shrink-0 rounded-md text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-raised)] hover:text-[var(--mpi-strong)]"
         >
           ＋
         </button>
       </div>
 
       {collapsed ? null : (
-        <ul className="mt-0.5 space-y-0.5 pl-4">
+        <ul className="ml-3 mt-0.5 space-y-0.5 border-l border-[var(--mpi-border)] pl-2.5">
           {sessions.map((session) => (
             <SessionRow
               key={session.id}
@@ -118,12 +120,12 @@ export function ProjectGroup({
           role="menu"
           onMouseDown={(event) => event.stopPropagation()}
           style={{ position: "fixed", left: menu.x, top: menu.y, zIndex: 50 }}
-          className="min-w-36 rounded-md border border-neutral-700 bg-neutral-900 py-1 text-sm shadow-xl"
+          className="min-w-36 rounded-md border border-[var(--mpi-border)] bg-[var(--mpi-surface)] py-1 text-sm shadow-xl"
         >
           <button
             type="button"
             role="menuitem"
-            className="block w-full px-3 py-1.5 text-left hover:bg-neutral-800"
+            className="block w-full px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
             onClick={() => {
               setMenu(null);
               onSettings?.(project);
@@ -134,7 +136,7 @@ export function ProjectGroup({
           <button
             type="button"
             role="menuitem"
-            className="block w-full px-3 py-1.5 text-left text-red-400 hover:bg-neutral-800"
+            className="block w-full px-3 py-1.5 text-left text-red-400 hover:bg-[var(--mpi-hover)]"
             onClick={() => {
               setMenu(null);
               onRemove?.(project);

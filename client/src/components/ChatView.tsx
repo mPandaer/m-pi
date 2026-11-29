@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatEntry, CommandInfo, SessionStatus } from "@shared/session.js";
+import { useScrollActivity } from "../hooks/useScrollActivity.js";
 import { useAutoScroll } from "../hooks/useAutoScroll.js";
 import { ChatEntryView } from "./ChatEntryView.js";
 import { Composer } from "./Composer.js";
@@ -44,6 +45,7 @@ export function ChatView({
 }: ChatViewProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const onScroll = useScrollActivity(scrollRef, sessionId);
 
   const all = entries;
   const last = all[all.length - 1];
@@ -68,14 +70,14 @@ export function ChatView({
     if (atBottom) scrollToBottom();
   }, [atBottom, scrollToBottom]);
 
-  // 切换会话的提交与快照更新之间可能有一帧错配：宁可先不渲染，
-  // 也不要把旧快照挂到新会话头下面。hooks 必须始终调用，故在声明后返回。
-  if (expectedSessionId !== null && sessionId !== expectedSessionId) return null;
-
   const handleOpenPath = useCallback((path: string): void => {
     setOpenPath(path);
     onOpenPath?.(path);
   }, [onOpenPath]);
+
+  // 切换会话的提交与快照更新之间可能有一帧错配：宁可先不渲染，
+  // 也不要把旧快照挂到新会话头下面。hooks 必须始终调用，故在声明后返回。
+  if (expectedSessionId !== null && sessionId !== expectedSessionId) return null;
 
   function handleSend(text: string): boolean | void {
     // 发送新消息后恢复贴底（即使此前用户上滚）。
@@ -88,7 +90,7 @@ export function ChatView({
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1">
-        <div ref={scrollRef} data-testid="chat-scroll" className="h-full overflow-y-auto px-4 py-4">
+        <div ref={scrollRef} onScroll={onScroll} data-testid="chat-scroll" role="region" aria-label="对话记录" tabIndex={0} className="mpi-scroll-y h-full px-4 py-4">
           {empty ? (
             <p className="py-10 text-center text-sm text-neutral-500">开始新的对话</p>
           ) : all.length > VIRTUAL_THRESHOLD ? (

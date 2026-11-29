@@ -286,8 +286,8 @@ export function Composer({
   }
 
   return (
-    <div className="border-t border-neutral-800 bg-neutral-950/80 p-3">
-      <div className="relative rounded-lg border border-neutral-700 bg-neutral-900 transition focus-within:border-neutral-500">
+    <div className="border-t border-[var(--mpi-border)] bg-[var(--mpi-canvas)] p-3">
+      <div className="relative rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)] transition focus-within:border-[var(--mpi-focus)]">
         {paletteOpen ? (
           <CommandPalette
             commands={commands}
@@ -328,7 +328,7 @@ export function Composer({
             syncPalette(element.value, element.selectionStart ?? element.value.length);
           }}
           onKeyDown={handleKeyDown}
-          className="block max-h-52 w-full resize-none overflow-y-auto bg-transparent px-3 py-2 text-sm text-neutral-100 outline-none placeholder:text-neutral-600 read-only:text-neutral-400"
+          className="mpi-composer-input block max-h-52 w-full resize-none overflow-y-auto bg-transparent px-3 py-2 text-sm text-[var(--mpi-strong)] outline-none placeholder:text-[var(--mpi-muted)] read-only:text-[var(--mpi-muted)]"
         />
         {notice === null ? null : (
           <div role="status" className="px-3 pb-1 text-xs text-amber-400">
@@ -336,7 +336,7 @@ export function Composer({
           </div>
         )}
         <div className="flex items-center justify-between gap-2 px-2 pb-2">
-          <span className="truncate text-xs text-neutral-600">Enter 发送 · Shift+Enter 换行</span>
+          <span className="truncate text-xs text-[var(--mpi-muted)]">Enter 发送 · Shift+Enter 换行</span>
           <div className="flex shrink-0 items-center gap-2">
             {modelText === "" ? null : (
               <button
@@ -365,7 +365,7 @@ export function Composer({
                 aria-label="发送"
                 onClick={send}
                 disabled={text.trim() === ""}
-                className="rounded-md bg-neutral-200 px-3 py-1 text-xs font-medium text-neutral-900 transition hover:bg-white disabled:cursor-not-allowed disabled:bg-neutral-700 disabled:text-neutral-400"
+                className="rounded-md bg-[var(--mpi-action)] px-3 py-1 text-xs font-medium text-white transition hover:bg-[#3c68bf] disabled:cursor-not-allowed disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
                 发送
               </button>

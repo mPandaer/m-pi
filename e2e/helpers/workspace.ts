@@ -1,0 +1,35 @@
+import { realpathSync } from "node:fs";
+import { expect, type Page } from "@playwright/test";
+
+const PASSWORD = "correct horse battery";
+export const PROJECT_PATH = "/tmp/m-pi-e2e-project";
+export const PROJECT_NAME = "m-pi-e2e-project";
+
+export async function login(page: Page): Promise<void> {
+  await page.goto("/");
+  await page.getByLabel("口令").fill(PASSWORD);
+  await page.getByRole("button", { name: "登录" }).click();
+  await expect(page.getByTestId("sidebar")).toBeAttached();
+}
+
+/** 项目在多次测试间共享，已存在时只等待它出现在左栏。 */
+export async function ensureProject(page: Page): Promise<void> {
+  // 服务端把 /tmp 解析成 /private/tmp（macOS），用真实路径判断项目是否已存在。
+  const projectRealPath = realpathSync(PROJECT_PATH);
+  const response = await page.request.get("/api/projects");
+  expect(response.ok()).toBe(true);
+  const { projects } = (await response.json()) as { projects: Array<{ path: string }> };
+  if (!projects.some((project) => project.path === projectRealPath)) {
+    const nav = page.getByRole("navigation", { name: "项目与会话" });
+    await nav.getByRole("button", { name: /添加项目/ }).click();
+    await page.getByLabel("项目路径").fill(PROJECT_PATH);
+    const form = page.locator("form").filter({ has: page.getByLabel("项目路径") });
+    await form.getByRole("button", { name: "添加项目" }).click();
+  }
+  await expect(page.getByText(PROJECT_NAME, { exact: true })).toBeVisible();
+}
+
+export async function newSession(page: Page, projectName = PROJECT_NAME): Promise<void> {
+  await page.getByRole("button", { name: `在 ${projectName} 中新建会话` }).click();
+  await expect(page.getByLabel("输入消息")).toBeVisible();
+}

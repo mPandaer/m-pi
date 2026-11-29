@@ -1,3 +1,5 @@
+import { useRef } from "react";
+import { useScrollActivity } from "../hooks/useScrollActivity.js";
 import type { Project, SessionSummary } from "@shared/types.js";
 import { EmptyState } from "./EmptyState.js";
 import { ProjectGroup } from "./ProjectGroup.js";
@@ -35,9 +37,12 @@ export function Sidebar({
   onCloseSession,
   onRemoveSession,
 }: SidebarProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const onScroll = useScrollActivity(scrollRef);
+
   return (
     <nav aria-label="项目与会话" className="flex h-full flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+      <div ref={scrollRef} onScroll={onScroll} data-testid="sidebar-scroll" role="region" aria-label="会话列表" tabIndex={0} className="mpi-scroll-y min-h-0 flex-1 px-2 py-2">
         {projects.length === 0 ? (
           <EmptyState
             className="px-2 py-8"
@@ -66,11 +71,11 @@ export function Sidebar({
         )}
       </div>
 
-      <div className="border-t border-neutral-800 p-2">
+      <div className="border-t border-[var(--mpi-border)] p-2">
         <button
           type="button"
           onClick={onAddProject}
-          className="w-full rounded-md px-2 py-2 text-left text-sm text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
+          className="w-full rounded-md px-2 py-2 text-left text-sm text-neutral-400 transition hover:bg-[var(--mpi-hover)] hover:text-neutral-100"
         >
           ＋ 添加项目…
         </button>

@@ -117,3 +117,13 @@ it("write 规范字段渲染路径与写入内容", () => {
   expect(screen.getByText("/home/me/projects/x/a.ts")).toBeInTheDocument();
   expect(screen.getByText("+export const a = 1;")).toBeInTheDocument();
 });
+
+it("代码与表格各自提供可聚焦的横滚区域", () => {
+  const text = "```text\nlong code\n```\n\n| 标题 |\n| --- |\n| 内容 |";
+  render(<ChatEntryView entry={{ id: "scroll", type: "assistant", text }} />);
+  for (const name of ["代码", "表格"]) {
+    const region = screen.getByRole("region", { name });
+    expect(region).toHaveAttribute("tabindex", "0");
+    expect(region).toHaveClass("mpi-scroll-x");
+  }
+});

@@ -1,1 +1,117 @@
 @import "tailwindcss";
+
+
+:root {
+  --mpi-canvas: #1e1f22;
+  --mpi-sidebar: #2b2d30;
+  --mpi-border: #393b40;
+  --mpi-text: #bcbec4;
+  --mpi-selected: #2e436e;
+  --mpi-surface: #25262a;
+  --mpi-raised: #303236;
+  --mpi-muted: #a6a8ad;
+  --mpi-strong: #dfe1e5;
+  --mpi-hover: #34363a;
+  --mpi-bubble: #292d35;
+  --mpi-focus: #6c9ef8;
+  --mpi-action: #335fba;
+}
+
+.mpi-workspace {
+  color-scheme: dark;
+  background: var(--mpi-canvas);
+  color: var(--mpi-text);
+}
+
+.mpi-session-row:hover {
+  background: var(--mpi-hover);
+  color: var(--mpi-strong);
+}
+
+.mpi-session-row[aria-current="true"] {
+  background: var(--mpi-selected);
+  color: #f0f3fa;
+}
+
+.mpi-workspace :is(button, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--mpi-focus);
+  outline-offset: -2px;
+}
+
+.mpi-disclosure {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: none;
+  color: var(--mpi-muted);
+  transition: transform 160ms ease;
+}
+
+[aria-expanded="true"] > .mpi-disclosure,
+details[open] > summary > .mpi-disclosure {
+  transform: rotate(90deg);
+}
+
+.mpi-disclosure-summary { list-style: none; }
+.mpi-disclosure-summary::-webkit-details-marker { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .mpi-disclosure { transition: none; }
+}
+
+@media (forced-colors: active) {
+  .mpi-session-row[aria-current="true"] { outline: 1px solid Highlight; }
+  .mpi-composer-input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+.mpi-scroll-x {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.mpi-scroll-y {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+@media (forced-colors: none) {
+  :is(.mpi-scroll-x, .mpi-scroll-y) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--mpi-scroll-thumb) transparent;
+  }
+
+  .mpi-scroll-x { --mpi-scroll-thumb: #61636a; }
+  .mpi-scroll-y { --mpi-scroll-thumb: transparent; }
+  .mpi-scroll-y:is(:focus-visible, :has(:focus-visible), [data-scroll-active]) {
+    --mpi-scroll-thumb: #666971;
+  }
+
+  @media (hover: hover) {
+    .mpi-scroll-y:hover { --mpi-scroll-thumb: #666971; }
+  }
+
+  .mpi-scroll-x:is(:hover, :focus-visible) { --mpi-scroll-thumb: #797c84; }
+
+  @supports selector(::-webkit-scrollbar) {
+    :is(.mpi-scroll-x, .mpi-scroll-y) {
+      scrollbar-color: auto;
+      scrollbar-width: auto;
+    }
+
+    .mpi-scroll-x::-webkit-scrollbar { height: 9px; }
+    .mpi-scroll-y::-webkit-scrollbar { width: 10px; }
+    :is(.mpi-scroll-x, .mpi-scroll-y)::-webkit-scrollbar-track { background: transparent; }
+    :is(.mpi-scroll-x, .mpi-scroll-y)::-webkit-scrollbar-thumb {
+      background-color: var(--mpi-scroll-thumb);
+      background-clip: padding-box;
+      border: 2px solid transparent;
+      border-radius: 999px;
+    }
+    :is(.mpi-scroll-x, .mpi-scroll-y)::-webkit-scrollbar-thumb:hover { background-color: #81838a; }
+    :is(.mpi-scroll-x, .mpi-scroll-y)::-webkit-scrollbar-thumb:active { background-color: #9b9da4; }
+    :is(.mpi-scroll-x, .mpi-scroll-y)::-webkit-scrollbar-button { display: none; }
+  }
+}

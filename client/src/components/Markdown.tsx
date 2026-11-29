@@ -119,30 +119,30 @@ const components: Components = {
   },
   blockquote({ children }) {
     return (
-      <blockquote className="my-2 border-l-2 border-neutral-700 pl-3 text-neutral-400">
+      <blockquote className="my-2 border-l-2 border-[var(--mpi-border)] pl-3 text-neutral-400">
         {useLinkifiedChildren(children)}
       </blockquote>
     );
   },
   hr() {
-    return <hr className="my-4 border-neutral-800" />;
+    return <hr className="my-4 border-[var(--mpi-border)]" />;
   },
   table({ children }) {
     return (
-      <div className="my-3 overflow-x-auto">
-        <table className="w-full border-collapse text-sm">{children}</table>
+      <div role="region" aria-label="表格" tabIndex={0} className="mpi-scroll-x my-3">
+        <table className="min-w-full border-collapse [overflow-wrap:normal] text-sm">{children}</table>
       </div>
     );
   },
   th({ children }) {
     return (
-      <th className="border border-neutral-700 bg-neutral-800/70 px-2 py-1 text-left font-medium text-neutral-200">
+      <th className="border border-[var(--mpi-border)] bg-[var(--mpi-raised)] px-2 py-1 text-left font-medium text-neutral-200">
         {useLinkifiedChildren(children)}
       </th>
     );
   },
   td({ children }) {
-    return <td className="border border-neutral-800 px-2 py-1 align-top">{useLinkifiedChildren(children)}</td>;
+    return <td className="border border-[var(--mpi-border)] px-2 py-1 align-top">{useLinkifiedChildren(children)}</td>;
   },
 };
 
@@ -154,7 +154,7 @@ export interface MarkdownProps {
 export function Markdown({ text, onOpenPath }: MarkdownProps) {
   return (
     <PathOpenContext.Provider value={onOpenPath}>
-      <div className="markdown text-sm text-neutral-200">
+      <div className="markdown min-w-0 [overflow-wrap:anywhere] text-sm leading-relaxed text-[var(--mpi-text)]">
         <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
           {text}
         </ReactMarkdown>

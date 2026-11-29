@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import type { RefObject } from "react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ChatEntry } from "@shared/session.js";
 import { ChatView } from "../../client/src/components/ChatView.js";
 import { useAutoScroll } from "../../client/src/hooks/useAutoScroll.js";
@@ -82,4 +82,48 @@ it("ChatView 上滚后显示回到底部按钮，新消息不追底，点击恢�
   fireEvent.click(screen.getByRole("button", { name: "回到底部" }));
   expect(scroller.scrollTop).toBe(1000);
   expect(screen.queryByRole("button", { name: "回到底部" })).not.toBeInTheDocument();
+});
+
+
+it("滚动时显示滑块并在最后一次滚动 600ms 后隐藏", () => {
+  vi.useFakeTimers();
+  try {
+    render(<ChatView sessionId="s1" expectedSessionId="s1" entries={makeEntries(3)} />);
+    const scroll = screen.getByTestId("chat-scroll");
+    fireEvent.scroll(scroll);
+    expect(scroll).toHaveAttribute("data-scroll-active");
+    act(() => vi.advanceTimersByTime(500));
+    fireEvent.scroll(scroll);
+    act(() => vi.advanceTimersByTime(599));
+    expect(scroll).toHaveAttribute("data-scroll-active");
+    act(() => vi.advanceTimersByTime(1));
+    expect(scroll).not.toHaveAttribute("data-scroll-active");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("切换会话和快照错配清理旧滚动反馈", () => {
+  vi.useFakeTimers();
+  try {
+    const view = (sessionId: string, expectedSessionId: string) => (
+      <ChatView sessionId={sessionId} expectedSessionId={expectedSessionId} entries={makeEntries(3)} />
+    );
+    const { rerender } = render(view("s1", "s1"));
+    const original = screen.getByTestId("chat-scroll");
+    fireEvent.scroll(original);
+    act(() => vi.advanceTimersByTime(500));
+    rerender(view("s2", "s2"));
+    expect(original).not.toHaveAttribute("data-scroll-active");
+    fireEvent.scroll(original);
+    act(() => vi.advanceTimersByTime(100));
+    expect(original).toHaveAttribute("data-scroll-active");
+    rerender(view("s2", "s3"));
+    expect(original).not.toHaveAttribute("data-scroll-active");
+    expect(screen.queryByTestId("chat-scroll")).toBeNull();
+    rerender(view("s3", "s3"));
+    expect(screen.getByText("消息 3")).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
 });

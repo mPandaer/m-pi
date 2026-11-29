@@ -69,16 +69,14 @@ export function SessionRow({ session, selected, needsAction = false, onSelect, o
           setMenu({ x: event.clientX, y: event.clientY });
         }}
         aria-current={selected ? "true" : undefined}
-        className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition hover:bg-neutral-800 ${
-          selected ? "bg-neutral-800" : ""
-        }`}
+        className="mpi-session-row flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition"
       >
         <span
           aria-label={SESSION_STATUS_LABEL[status]}
           title={SESSION_STATUS_LABEL[status]}
           className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[status]}`}
         />
-        <span className={`truncate ${unread ? "font-semibold text-neutral-50" : "text-neutral-300"}`}>
+        <span className={`truncate ${unread ? "font-semibold text-[var(--mpi-strong)]" : ""}`}>
           {session.title}
         </span>
         {needsAction ? (
@@ -94,15 +92,15 @@ export function SessionRow({ session, selected, needsAction = false, onSelect, o
           role="menu"
           onMouseDown={(event) => event.stopPropagation()}
           style={{ position: "fixed", left: menu.x, top: menu.y, zIndex: 50 }}
-          className="min-w-36 rounded-md border border-neutral-700 bg-neutral-900 py-1 text-sm shadow-xl"
+          className="min-w-36 rounded-md border border-[var(--mpi-border)] bg-[var(--mpi-surface)] py-1 text-sm shadow-xl"
         >
-          <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left hover:bg-neutral-800" onClick={() => run(onRename)}>
+          <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]" onClick={() => run(onRename)}>
             重命名
           </button>
-          <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left hover:bg-neutral-800" onClick={() => run(onCloseProcess)}>
+          <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]" onClick={() => run(onCloseProcess)}>
             关闭进程
           </button>
-          <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-red-400 hover:bg-neutral-800" onClick={() => run(onRemove)}>
+          <button type="button" role="menuitem" className="block w-full px-3 py-1.5 text-left text-red-400 hover:bg-[var(--mpi-hover)]" onClick={() => run(onRemove)}>
             从列表移除
           </button>
         </div>

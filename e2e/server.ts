@@ -128,6 +128,34 @@ const scenario = {
     },
     {
       match: "prompt",
+      matchMessage: "长对话滚动样例",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        ...Array.from({ length: 205 }, (_, i) => ({
+          type: "message_end",
+          message: { role: "assistant", content: [{ type: "text", text: `历史消息 ${i + 1}` }] },
+        })),
+        { type: "agent_settled" },
+      ],
+    },
+    {
+      match: "prompt",
+      matchMessage: "滚动样式样例",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: [
+          "prose-" + "x".repeat(225), "", "```text", "short code", "```", "", "```text", "long code " + "x".repeat(180), "```", "",
+          "| 标题 | 内容 |", "| --- | --- |", "| 宽表格 | " + "x".repeat(180) + " |",
+        ].join("\n") }] } },
+        { type: "tool_execution_end", toolCallId: "scroll-bash", toolName: "bash", result: { command: "输出样例", stdout: "long log " + "x".repeat(180), exitCode: 0 } },
+        { type: "tool_execution_end", toolCallId: "scroll-edit", toolName: "edit", result: { path: "wide.ts", diff: "@@ -1 +1 @@\n-old\n+long diff " + "x".repeat(180) } },
+        { type: "agent_settled" },
+      ],
+    },
+    {
+      match: "prompt",
       response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },

@@ -1,3 +1,4 @@
+import { DisclosureIcon } from "./DisclosureIcon.js";
 import type { ChatEntry } from "@shared/session.js";
 import { CopyButton } from "./CopyButton.js";
 import { DiffCard } from "./DiffCard.js";
@@ -119,11 +120,12 @@ export function ToolCard({ entry, onOpenPath }: ToolCardProps) {
   const durationMs = pickNumber(data, ["durationMs", "duration_ms", "duration", "elapsedMs", "elapsed_ms"]);
 
   return (
-    <details className="group my-1 overflow-hidden rounded-md border border-neutral-800 bg-neutral-900/60">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm marker:content-none hover:bg-neutral-800/60">
-        <span className="font-mono text-xs font-medium text-sky-300">{toolName}</span>
+    <details className="group my-1 overflow-hidden rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)]">
+      <summary className="mpi-disclosure-summary flex cursor-pointer items-center gap-2 px-3 py-2 text-sm hover:bg-[var(--mpi-raised)]">
+        <DisclosureIcon />
+        <span className="font-mono text-xs font-medium text-[var(--mpi-strong)]">{toolName}</span>
         {summary !== "" ? (
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-neutral-500">{summary}</span>
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--mpi-muted)]">{summary}</span>
         ) : (
           <span className="flex-1" />
         )}
@@ -135,10 +137,9 @@ export function ToolCard({ entry, onOpenPath }: ToolCardProps) {
         {durationMs !== undefined ? (
           <span className="shrink-0 text-xs text-neutral-500">{durationLabel(durationMs)}</span>
         ) : null}
-        <span className="shrink-0 text-neutral-600 transition group-open:rotate-90">▸</span>
       </summary>
 
-      <div className="space-y-2 border-t border-neutral-800 px-3 py-2">
+      <div className="space-y-2 border-t border-[var(--mpi-border)] px-3 py-2">
         {isAbsolutePath(path) && onOpenPath !== undefined ? (
           <div className="flex min-w-0 items-center gap-2">
             <span className="shrink-0 text-xs text-neutral-500">路径</span>
@@ -167,7 +168,7 @@ function EditBody({ entry, data, path }: { entry: ChatEntry; data: UnknownRecord
   return (
     <div className="space-y-1">
       <p className="text-xs text-neutral-500">没有 diff 内容，显示工具结果：</p>
-      <pre className="overflow-x-auto rounded bg-neutral-950 p-2 font-mono text-xs leading-5 text-neutral-300">
+      <pre role="region" aria-label="编辑结果" tabIndex={0} className="mpi-scroll-x rounded bg-[var(--mpi-canvas)] p-2 font-mono text-xs leading-5 text-neutral-300">
         {content ?? "（无内容）"}
       </pre>
     </div>
@@ -178,8 +179,8 @@ function WriteBody({ entry, data, path }: { entry: ChatEntry; data: UnknownRecor
   const content = pickString(data, ["content", "text", "fileContent", "file_content"])
     ?? resultText(data, entry, "write");
   return (
-    <div className="overflow-hidden rounded-md border border-neutral-800">
-      <div className="flex items-center justify-between gap-2 border-b border-neutral-800 bg-neutral-950/60 px-3 py-1">
+    <div className="overflow-hidden rounded-md border border-[var(--mpi-border)]">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--mpi-border)] bg-[var(--mpi-raised)] px-3 py-1">
         <span className="min-w-0 truncate text-xs text-neutral-400">
           写入内容{path !== undefined ? ` · ${path}` : ""}
         </span>
@@ -188,7 +189,7 @@ function WriteBody({ entry, data, path }: { entry: ChatEntry; data: UnknownRecor
       {content === undefined ? (
         <p className="px-3 py-2 text-xs text-neutral-500">（无写入内容）</p>
       ) : (
-        <div className="overflow-x-auto py-1 font-mono text-xs leading-5">
+        <div role="region" aria-label="写入内容" tabIndex={0} className="mpi-scroll-x py-1 font-mono text-xs leading-5">
           {content.split("\n").map((line, index) => (
             <div key={index} className="whitespace-pre bg-emerald-950/30 px-3 text-emerald-300">
               +{line}
@@ -209,8 +210,8 @@ function BashBody({ entry, data, command }: { entry: ChatEntry; data: UnknownRec
   return (
     <div className="space-y-2">
       {command !== undefined ? (
-        <div className="flex items-start justify-between gap-2 rounded bg-neutral-950 px-3 py-2">
-          <pre className="min-w-0 overflow-x-auto whitespace-pre-wrap font-mono text-xs text-neutral-200">
+        <div className="flex items-start justify-between gap-2 rounded bg-[var(--mpi-canvas)] px-3 py-2">
+          <pre role="region" aria-label="命令" tabIndex={0} className="min-w-0 mpi-scroll-x whitespace-pre-wrap font-mono text-xs text-neutral-200">
             <span className="select-none text-neutral-600">$ </span>
             {command}
           </pre>
@@ -224,7 +225,7 @@ function BashBody({ entry, data, command }: { entry: ChatEntry; data: UnknownRec
             <span className="text-xs text-neutral-500">输出</span>
             <CopyButton text={stdout} label="复制输出" />
           </div>
-          <pre className="overflow-x-auto rounded bg-neutral-950 p-2 font-mono text-xs leading-5 text-neutral-300">
+          <pre role="region" aria-label="命令输出" tabIndex={0} className="mpi-scroll-x rounded bg-[var(--mpi-canvas)] p-2 font-mono text-xs leading-5 text-neutral-300">
             {stdout}
           </pre>
         </div>
@@ -236,7 +237,7 @@ function BashBody({ entry, data, command }: { entry: ChatEntry; data: UnknownRec
             <span className="text-xs text-red-400">stderr</span>
             <CopyButton text={stderr} label="复制 stderr" />
           </div>
-          <pre className="overflow-x-auto rounded border border-red-900/60 bg-red-950/30 p-2 font-mono text-xs leading-5 text-red-300">
+          <pre role="region" aria-label="错误输出" tabIndex={0} className="mpi-scroll-x rounded border border-red-900/60 bg-red-950/30 p-2 font-mono text-xs leading-5 text-red-300">
             {stderr}
           </pre>
         </div>
@@ -272,7 +273,7 @@ function GenericBody({
       {hasArgs ? (
         <section>
           <h4 className="mb-1 text-xs text-neutral-500">参数</h4>
-          <pre className="overflow-x-auto rounded bg-neutral-950 p-2 font-mono text-xs leading-5 text-neutral-300">
+          <pre role="region" aria-label="工具参数" tabIndex={0} className="mpi-scroll-x rounded bg-[var(--mpi-canvas)] p-2 font-mono text-xs leading-5 text-neutral-300">
             {formatValue(args)}
           </pre>
         </section>
@@ -283,14 +284,14 @@ function GenericBody({
             <h4 className="text-xs text-neutral-500">结果</h4>
             <CopyButton text={result} label="复制结果" />
           </div>
-          <pre className="overflow-x-auto rounded bg-neutral-950 p-2 font-mono text-xs leading-5 text-neutral-300">
+          <pre role="region" aria-label="工具结果" tabIndex={0} className="mpi-scroll-x rounded bg-[var(--mpi-canvas)] p-2 font-mono text-xs leading-5 text-neutral-300">
             {result}
           </pre>
         </section>
       ) : hasArgs ? null : (
         <section>
           <h4 className="mb-1 text-xs text-neutral-500">{hasData ? "结果" : "参数与结果"}</h4>
-          <pre className="overflow-x-auto rounded bg-neutral-950 p-2 font-mono text-xs leading-5 text-neutral-300">
+          <pre role="region" aria-label="工具详情" tabIndex={0} className="mpi-scroll-x rounded bg-[var(--mpi-canvas)] p-2 font-mono text-xs leading-5 text-neutral-300">
             {hasData ? formatValue(data) : "（无内容）"}
           </pre>
         </section>

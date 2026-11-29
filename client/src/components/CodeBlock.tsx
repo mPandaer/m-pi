@@ -67,12 +67,12 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
   }, [code, language]);
 
   return (
-    <div className="my-2 overflow-hidden rounded-md border border-neutral-800 bg-[#24292e]">
-      <div className="flex items-center justify-between border-b border-neutral-800/80 px-3 py-1">
+    <div className="my-2 overflow-hidden rounded-md border border-[var(--mpi-border)] bg-[var(--mpi-canvas)]">
+      <div className="flex items-center justify-between border-b border-[var(--mpi-border)] bg-[var(--mpi-raised)] px-3 py-1">
         <span className="text-xs text-neutral-400">{lang}</span>
         <CopyButton text={code} label="复制代码" />
       </div>
-      <pre className="overflow-x-auto p-3 text-xs leading-5">
+      <pre role="region" aria-label="代码" tabIndex={0} className="mpi-scroll-x p-3 text-xs leading-5">
         <code className="font-mono">
           {tokens === null
             ? <span className="text-neutral-200">{code}</span>

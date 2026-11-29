@@ -33,8 +33,8 @@ export function DiffCard({ diff, file }: DiffCardProps) {
   const removed = lines.filter((line) => line.startsWith("-") && !line.startsWith("---")).length;
 
   return (
-    <div className="my-1 overflow-hidden rounded-md border border-neutral-800 bg-neutral-950">
-      <div className="flex items-center justify-between gap-2 border-b border-neutral-800 px-3 py-1">
+    <div className="my-1 overflow-hidden rounded-md border border-[var(--mpi-border)] bg-[var(--mpi-canvas)]">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--mpi-border)] bg-[var(--mpi-raised)] px-3 py-1">
         <div className="flex min-w-0 items-center gap-2">
           {file !== undefined ? (
             <span className="truncate font-mono text-xs text-neutral-300">{file}</span>
@@ -44,7 +44,7 @@ export function DiffCard({ diff, file }: DiffCardProps) {
         </div>
         <CopyButton text={diff} label="复制 diff" />
       </div>
-      <div className="overflow-x-auto py-1 font-mono text-xs leading-5">
+      <div role="region" aria-label="代码差异" tabIndex={0} className="mpi-scroll-x py-1 font-mono text-xs leading-5">
         {lines.map((line, index) => {
           const kind = classify(line);
           return (

@@ -168,6 +168,8 @@ export function AppShell() {
   const narrow = useNarrowScreen();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [error, setError] = useState<string | null>(null);
@@ -207,6 +209,10 @@ export function AppShell() {
   useEffect(() => {
     if (!narrow) setDrawerOpen(false);
   }, [narrow]);
+
+  useEffect(() => {
+    if (narrow && drawerOpen) drawerCloseRef.current?.focus();
+  }, [narrow, drawerOpen]);
 
   useEffect(() => {
     setModelPickerOpen(false);
@@ -313,8 +319,13 @@ export function AppShell() {
       ? "completed-read"
       : sessionStatus(selectedSession);
 
-  function handleSelectSession(id: string): void {
+  function closeDrawer(): void {
     setDrawerOpen(false);
+    if (drawerOpen) drawerOpenerRef.current?.focus();
+  }
+
+  function handleSelectSession(id: string): void {
+    closeDrawer();
     selectSession(id);
   }
 
@@ -322,7 +333,7 @@ export function AppShell() {
     try {
       await createSession(projectPath);
       setError(null);
-      setDrawerOpen(false);
+      closeDrawer();
     } catch (err) {
       setError(messageOf(err));
     }
@@ -418,7 +429,7 @@ export function AppShell() {
     : { width, minWidth: width };
 
   const sidebarClassName = [
-    "flex h-full flex-col border-r border-neutral-800 bg-neutral-900/60",
+    "flex h-full flex-col border-r border-[var(--mpi-border)] bg-[var(--mpi-sidebar)]",
     narrow
       ? "fixed inset-y-0 left-0 z-40 shadow-2xl transition-transform"
       : "relative",
@@ -426,12 +437,12 @@ export function AppShell() {
   ].join(" ");
 
   return (
-    <div className="flex h-screen overflow-hidden bg-neutral-950 text-neutral-100">
+    <div className="mpi-workspace flex h-screen overflow-hidden">
       {narrow && drawerOpen ? (
         <div
           data-testid="sidebar-backdrop"
           aria-hidden="true"
-          onClick={() => setDrawerOpen(false)}
+          onClick={closeDrawer}
           className="fixed inset-0 z-30 bg-black/60"
         />
       ) : null}
@@ -439,6 +450,7 @@ export function AppShell() {
       <aside
         data-testid="sidebar"
         aria-hidden={narrow ? !drawerOpen : undefined}
+        inert={narrow && !drawerOpen}
         style={sidebarStyle}
         className={sidebarClassName}
       >
@@ -447,9 +459,10 @@ export function AppShell() {
           {narrow ? (
             <button
               type="button"
+              ref={drawerCloseRef}
               aria-label="关闭项目列表"
-              onClick={() => setDrawerOpen(false)}
-              className="rounded px-2 py-0.5 text-sm text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
+              onClick={closeDrawer}
+              className="rounded px-2 py-0.5 text-sm text-neutral-400 transition hover:bg-[var(--mpi-hover)] hover:text-neutral-100"
             >
               ×
             </button>
@@ -489,12 +502,14 @@ export function AppShell() {
 
       <main className="flex min-w-0 flex-1 flex-col">
         {narrow ? (
-          <div className="flex items-center gap-2 border-b border-neutral-800 px-3 py-2">
+          <div className="flex items-center gap-2 border-b border-[var(--mpi-border)] px-3 py-2">
             <button
               type="button"
+              ref={drawerOpenerRef}
               aria-label="打开项目列表"
+              aria-expanded={drawerOpen}
               onClick={() => setDrawerOpen(true)}
-              className="rounded-md border border-neutral-700 px-2 py-1 text-sm text-neutral-300 transition hover:bg-neutral-800"
+              className="rounded-md border border-[var(--mpi-border)] px-2 py-1 text-sm text-neutral-300 transition hover:bg-[var(--mpi-hover)]"
             >
               ☰
             </button>
@@ -558,7 +573,7 @@ export function AppShell() {
               type="button"
               aria-label="关闭提示"
               onClick={() => setCommandNotice(null)}
-              className="shrink-0 rounded px-2 py-0.5 text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100"
+              className="shrink-0 rounded px-2 py-0.5 text-neutral-400 hover:bg-[var(--mpi-hover)] hover:text-neutral-100"
             >
               关闭
             </button>

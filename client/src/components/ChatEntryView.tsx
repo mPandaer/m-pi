@@ -1,3 +1,4 @@
+import { DisclosureIcon } from "./DisclosureIcon.js";
 import { memo } from "react";
 import type { ChatEntry } from "@shared/session.js";
 import { CopyButton } from "./CopyButton.js";
@@ -13,9 +14,9 @@ export const ChatEntryView = memo(function ChatEntryView({ entry, onOpenPath }: 
   switch (entry.type) {
     case "user":
       return (
-        <article className="group relative rounded-lg bg-neutral-800/60 px-3 py-2">
-          <div className="whitespace-pre-wrap break-words text-sm text-neutral-100">{entry.text}</div>
-          <div className="absolute right-1 top-1 opacity-0 transition group-hover:opacity-100">
+        <article className="group ml-auto flex w-fit max-w-[90%] items-start gap-2 rounded-xl border border-[var(--mpi-border)] bg-[var(--mpi-bubble)] px-3 py-2">
+          <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--mpi-strong)]">{entry.text}</div>
+          <div className="shrink-0 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
             <CopyButton text={entry.text} label="复制消息" />
           </div>
         </article>
@@ -25,11 +26,12 @@ export const ChatEntryView = memo(function ChatEntryView({ entry, onOpenPath }: 
       return (
         <article className="group relative px-1 py-1">
           {entry.thinking !== undefined && entry.thinking !== "" ? (
-            <details className="mb-2 rounded-md border border-neutral-800 bg-neutral-900/50">
-              <summary className="cursor-pointer px-3 py-1 text-xs text-neutral-500 hover:text-neutral-300">
+            <details className="mb-2 rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)]">
+              <summary className="mpi-disclosure-summary flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs text-[var(--mpi-muted)] hover:text-[var(--mpi-strong)]">
+                <DisclosureIcon />
                 思考过程
               </summary>
-              <div className="whitespace-pre-wrap border-t border-neutral-800 px-3 py-2 text-xs leading-relaxed text-neutral-400">
+              <div className="whitespace-pre-wrap [overflow-wrap:anywhere] border-t border-[var(--mpi-border)] px-3 py-2 text-xs leading-relaxed text-neutral-400">
                 {entry.thinking}
               </div>
             </details>
@@ -48,7 +50,7 @@ export const ChatEntryView = memo(function ChatEntryView({ entry, onOpenPath }: 
       return (
         <div
           role="status"
-          className="rounded border-l-2 border-neutral-700 bg-neutral-900/40 px-3 py-1.5 text-xs text-neutral-400"
+          className="rounded border-l-2 border-[var(--mpi-border)] bg-neutral-900/40 px-3 py-1.5 text-xs text-neutral-400"
         >
           <span className="mr-2 text-neutral-600">系统</span>
           <span className="whitespace-pre-wrap break-words">{entry.text}</span>
