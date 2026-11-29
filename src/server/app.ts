@@ -40,7 +40,7 @@ const CONTENT_SECURITY_POLICY = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-const WRITE_METHODS = new Set(["POST", "PATCH", "DELETE"]);
+const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 function checkOrigin(request: FastifyRequest): void {
   if (!WRITE_METHODS.has(request.method)) return;

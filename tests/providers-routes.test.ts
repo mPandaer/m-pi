@@ -100,6 +100,33 @@ it("写路由要求 Origin，service 的 drift 错误透传为 409", async () =>
   await ctx.close();
 });
 
+it("PUT 写路由要求 Origin，带 Origin 才更新", async () => {
+  const update = vi.fn(async () => saveResult);
+  const ctx = makeTestContext({ providerService: stubService({ update }) });
+  const cookie = await login(ctx.app);
+  const payload = { provider: relay, revision: "sha256:r1" };
+
+  const noOrigin = await ctx.app.inject({
+    method: "PUT",
+    url: "/api/providers/relay",
+    headers: { cookie },
+    payload,
+  });
+  expect(noOrigin.statusCode).toBe(403);
+  expect(noOrigin.json().error.code).toBe("origin-required");
+  expect(update).not.toHaveBeenCalled();
+
+  const ok = await ctx.app.inject({
+    method: "PUT",
+    url: "/api/providers/relay",
+    headers: { cookie, origin: ORIGIN, host: HOST },
+    payload,
+  });
+  expect(ok.statusCode).toBe(200);
+  expect(update).toHaveBeenCalledWith("relay", relay, "sha256:r1", undefined);
+  await ctx.close();
+});
+
 it("takeover 透传 dryRun/revision", async () => {
   const takeover = vi.fn(async () => preview);
   const ctx = makeTestContext({ providerService: stubService({ takeover }) });
