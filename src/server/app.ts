@@ -6,9 +6,12 @@ import { SESSION_COOKIE, verifySessionToken } from "./auth.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import { HttpError, sendError } from "./http-errors.js";
+import { createModelProbe } from "./providers/probe.js";
+import { createProviderService, type ProviderService } from "./providers/service.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerFsRoutes } from "./routes/fs.js";
 import { registerProjectRoutes } from "./routes/projects.js";
+import { registerProviderRoutes } from "./routes/providers.js";
 import { registerSessionRoutes } from "./routes/sessions.js";
 import type { SessionManager } from "./sessions/manager.js";
 import { registerWsRoutes } from "./ws/hub.js";
@@ -22,6 +25,8 @@ export interface AppDeps {
   manager: SessionManager;
   /** 仅供测试注入出站队列参数。 */
   outboundOptions?: OutboundOptions;
+  /** 仅供测试注入替身；缺省时由 `buildApp` 创建真实服务。 */
+  providerService?: ProviderService;
 }
 
 const CONTENT_SECURITY_POLICY = [
@@ -77,7 +82,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.setErrorHandler((error: Error & { statusCode?: number }, _request, reply) => {
     if (error instanceof HttpError) {
-      sendError(reply, error.statusCode, error.code, error.message);
+      sendError(reply, error.statusCode, error.code, error.message, error.details);
       return;
     }
     if (error.statusCode === 400) {
@@ -110,6 +115,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerFsRoutes(app, deps);
   registerProjectRoutes(app, deps);
   registerSessionRoutes(app, deps);
+  const providerService = deps.providerService ?? createProviderService({
+    config: deps.config,
+    manager: deps.manager,
+    probe: createModelProbe(deps.config),
+  });
+  registerProviderRoutes(app, { ...deps, providerService });
   registerWsRoutes(app, deps);
 
   return app;

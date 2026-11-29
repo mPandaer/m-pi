@@ -13,6 +13,14 @@ export class HttpError extends Error {
   }
 }
 
-export function sendError(reply: FastifyReply, statusCode: number, code: ApiErrorCode, message: string): void {
-  reply.code(statusCode).send({ error: { code, message } });
+export function sendError(
+  reply: FastifyReply,
+  statusCode: number,
+  code: ApiErrorCode,
+  message: string,
+  details?: unknown,
+): void {
+  const error: { code: ApiErrorCode; message: string; details?: unknown } = { code, message };
+  if (details !== undefined) error.details = details;
+  reply.code(statusCode).send({ error });
 }
