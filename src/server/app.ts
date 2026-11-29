@@ -12,6 +12,7 @@ import { registerProjectRoutes } from "./routes/projects.js";
 import { registerSessionRoutes } from "./routes/sessions.js";
 import type { SessionManager } from "./sessions/manager.js";
 import { registerWsRoutes } from "./ws/hub.js";
+import type { OutboundOptions } from "./ws/outbound.js";
 
 export interface AppDeps {
   config: Config;
@@ -19,6 +20,8 @@ export interface AppDeps {
   now: () => number;
   staticRoot: string;
   manager: SessionManager;
+  /** 仅供测试注入出站队列参数。 */
+  outboundOptions?: OutboundOptions;
 }
 
 const CONTENT_SECURITY_POLICY = [

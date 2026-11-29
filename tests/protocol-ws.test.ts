@@ -75,9 +75,13 @@ it("hello 后订阅拿到 snapshot，prompt 后只收 revision 连续的 patch",
   const ops = patches.flatMap((patch) => patch.ops);
   const begin = ops.find((op) => op.op === "entry.begin");
   const finalize = ops.find((op) => op.op === "entry.finalize");
-  expect(begin.entry).toMatchObject({ type: "assistant", pending: true });
   expect(finalize.entry.text).toBe("你好！");
-  expect(ops.filter((op) => op.op === "entry.append").map((op) => op.text).join("")).toBe("你好");
+  // 16ms 内到达的 begin/append 可能被出站队列合并成一次 finalize；两种形态都合法。
+  const appended = ops.filter((op) => op.op === "entry.append").map((op) => op.text).join("");
+  expect(["", "你好"]).toContain(appended);
+  if (begin !== undefined) {
+    expect(begin.entry).toMatchObject({ type: "assistant", pending: true });
+  }
 
   // 已知 revision 一致时走 subscribed 快路径，不再发整份快照。
   const known = ctx.manager.getRevision(session.id)!;
@@ -97,6 +101,35 @@ it("协议版本不一致时回 protocol-mismatch，并拒绝后续帧", async (
   socket.send(JSON.stringify({ type: "subscribe", sessionId: "whatever" }));
   const again = await nextOfType(socket, "error");
   expect(again).toMatchObject({ code: "protocol-mismatch" });
+  await server.close();
+  await ctx.close();
+});
+
+it("队列溢出时发 invalidate，resync 后重新拿到 snapshot", async () => {
+  const ctx = makeTestContext({
+    scenario: scenario("/tmp"),
+    outboundOptions: { sessionQueueCap: 4 },
+  });
+  const project = `${ctx.dir}/project`;
+  mkdirSync(project);
+  insertProject(ctx.db, { path: project, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const session = await ctx.manager.create({ projectPath: project });
+  const cookie = await login(ctx.app);
+  const server = await listenForWs(ctx);
+  const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
+  await nextMessage(socket); // sessionsChanged
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  await nextOfType(socket, "hello");
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  await nextOfType(socket, "snapshot");
+
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "hi" }));
+  const invalid = await nextOfType(socket, "session.invalidate");
+  expect(invalid).toMatchObject({ sessionId: session.id, reason: "queue-overflow" });
+
+  socket.send(JSON.stringify({ type: "resync", sessionId: session.id }));
+  const again = await nextOfType(socket, "snapshot");
+  expect(again.sessionId).toBe(session.id);
   await server.close();
   await ctx.close();
 });

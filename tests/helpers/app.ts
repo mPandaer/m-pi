@@ -12,7 +12,7 @@ import { createSessionManager, type SessionManager } from "../../src/server/sess
 
 const fakePiScript = fileURLToPath(new URL("../fixtures/fake-pi.mjs", import.meta.url));
 
-export function makeTestContext(options: { scenario?: unknown } = {}): {
+export function makeTestContext(options: { scenario?: unknown; outboundOptions?: Record<string, unknown> } = {}): {
   dir: string; config: Config; db: Db; app: FastifyInstance; manager: SessionManager;
   setNow(ms: number): void; close(): Promise<void>;
 } {
@@ -55,7 +55,10 @@ export function makeTestContext(options: { scenario?: unknown } = {}): {
     config, db, now: () => nowMs,
     launcher: { path: process.execPath, args: [fakePiScript, scenarioPath], cwd: launcherCwd },
   });
-  const app = buildApp({ config, db, now: () => nowMs, staticRoot, manager });
+  const app = buildApp({
+    config, db, now: () => nowMs, staticRoot, manager,
+    ...(options.outboundOptions === undefined ? {} : { outboundOptions: options.outboundOptions }),
+  });
 
   return {
     dir,

@@ -184,6 +184,22 @@ it("disconnect 关闭 socket、清空视图，下一次 connect 使用新 socket
   expect(created).toBe(2);
 });
 
+it("session.invalidate 标记 stale，可见会话立即 resync", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  store.setState({ connection: "open" });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(1) });
+
+  store.getState().handleMessage({
+    type: "session.invalidate",
+    sessionId: "s1",
+    reason: "queue-overflow",
+  });
+
+  expect(store.getState().views.get("s1")?.status).toBe("stale");
+  expect(sent).toContainEqual({ type: "resync", sessionId: "s1" });
+});
+
 it("subscribe 保留已有视图，并带上 knownRevision", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);

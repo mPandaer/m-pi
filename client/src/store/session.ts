@@ -231,7 +231,9 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           case "snapshot": {
             const view = viewFromSnapshot(snapshotOf(message));
             clearPendingPrompt();
-            updateViews(view);
+            const views = new Map(get().views);
+            views.set(view.sessionId, view);
+            set({ views, visibleId: get().visibleId ?? view.sessionId });
             useAppStore.getState().setNeedsAction(view.sessionId, view.state.needsAction);
             return;
           }

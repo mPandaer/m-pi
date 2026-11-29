@@ -14,6 +14,7 @@ import { SESSION_COOKIE, verifySessionToken } from "../auth.js";
 import { HttpError } from "../http-errors.js";
 import type { ManagerEvent } from "../sessions/manager.js";
 import { APP_COMMANDS, isTuiOnly, mergeCommands } from "./app-commands.js";
+import { OutboundQueue, type OutboundOptions } from "./outbound.js";
 
 export interface WsHub {
   connect(socket: WebSocket, request: FastifyRequest): void;
@@ -26,16 +27,20 @@ interface ConnectionState {
   socket: WebSocket;
   subscribedId: string | null;
   hot: Set<string>;
-  lastSentRevision: Map<string, number>;
   protocolReady: boolean;
   protocolMismatch: boolean;
+  needsSnapshot: Set<string>;
+  lastSummaryAt: Map<string, number>;
+  latestSummary: Map<string, SessionState>;
+  summaryTimer?: ReturnType<typeof setTimeout>;
+  outbound: OutboundQueue;
   // 连接建立即订阅 manager，随连接生命周期存续；退订会话只清 subscribedId。
   unsubscribeManager: (() => void) | null;
   // 每次 subscribe/unsubscribe 自增，用来作废仍在 await open 的旧订阅请求。
   subscribeGeneration: number;
 }
 
-export function createWsHub(deps: AppDeps): WsHub {
+export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
   const manager = deps.manager;
   let active: ConnectionState | null = null;
   const compacting = new Set<string>();
@@ -71,13 +76,14 @@ export function createWsHub(deps: AppDeps): WsHub {
   }
 
   function sendSnapshot(state: ConnectionState, sessionId: string, snapshot: SessionSnapshot): void {
+    state.needsSnapshot.delete(sessionId);
     send(state, {
       type: "snapshot",
       protocolVersion: PROTOCOL_VERSION,
       ...snapshot,
       commands: mergedCommands(sessionId, snapshot),
     });
-    state.lastSentRevision.set(sessionId, snapshot.revision);
+    state.outbound.noteSnapshot(sessionId, snapshot.revision);
   }
 
   function sendInvalidate(
@@ -92,9 +98,37 @@ export function createWsHub(deps: AppDeps): WsHub {
     state.subscribeGeneration += 1;
     state.subscribedId = null;
     state.hot.clear();
-    state.lastSentRevision.clear();
+    state.needsSnapshot.clear();
+    state.latestSummary.clear();
+    if (state.summaryTimer !== undefined) clearTimeout(state.summaryTimer);
+    state.summaryTimer = undefined;
     state.unsubscribeManager?.();
     state.unsubscribeManager = null;
+  }
+
+  /** 侧栏摘要最多 10Hz：首个事件立即发，余下的在一个 100ms 窗口里合并。 */
+  function sendSummary(state: ConnectionState, sessionId: string, sessionState: SessionState): void {
+    state.latestSummary.set(sessionId, sessionState);
+    const now = Date.now();
+    const last = state.lastSummaryAt.get(sessionId) ?? 0;
+    if (now - last >= 100) {
+      state.lastSummaryAt.set(sessionId, now);
+      state.latestSummary.delete(sessionId);
+      send(state, { type: "sessionUpdate", sessionId, ...sessionState });
+      return;
+    }
+    if (state.summaryTimer !== undefined) return;
+    state.summaryTimer = setTimeout(() => {
+      state.summaryTimer = undefined;
+      if (active !== state) return;
+      const at = Date.now();
+      for (const [id, latest] of state.latestSummary) {
+        state.lastSummaryAt.set(id, at);
+        send(state, { type: "sessionUpdate", sessionId: id, ...latest });
+      }
+      state.latestSummary.clear();
+    }, 100);
+    state.summaryTimer.unref?.();
   }
 
   function handleManagerEvent(state: ConnectionState, event: ManagerEvent): void {
@@ -105,30 +139,27 @@ export function createWsHub(deps: AppDeps): WsHub {
     }
     if (event.type === "process-closed") {
       state.hot.delete(event.sessionId);
-      state.lastSentRevision.delete(event.sessionId);
-      if (state.subscribedId === event.sessionId) state.subscribedId = null;
+      state.needsSnapshot.delete(event.sessionId);
+      state.outbound.drop(event.sessionId);
+      if (state.subscribedId === event.sessionId) {
+        state.subscribedId = null;
+        state.outbound.setVisible(null);
+      }
       sendInvalidate(state, event.sessionId, "process-closed");
       return;
     }
 
     const { sessionId, revision, ops, state: sessionState } = event;
     // 未订阅的会话也推送状态摘要：左栏“需要操作”标记与通知依赖它。
-    send(state, { type: "sessionUpdate", sessionId, ...sessionState });
+    sendSummary(state, sessionId, sessionState);
 
     const watching = state.subscribedId === sessionId || state.hot.has(sessionId);
     if (!watching) return;
+    if (state.needsSnapshot.has(sessionId)) return;
     const merged = mergeOps(sessionId, sessionState, ops);
     if (merged.length === 0) return;
-    const baseRevision = state.lastSentRevision.get(sessionId) ?? revision;
-    send(state, {
-      type: "patch",
-      protocolVersion: PROTOCOL_VERSION,
-      sessionId,
-      baseRevision,
-      revision,
-      ops: merged,
-    });
-    state.lastSentRevision.set(sessionId, revision);
+    state.outbound.push(sessionId, merged, revision);
+    state.outbound.flush();
   }
 
   function sendInvalid(state: ConnectionState): void {
@@ -332,9 +363,13 @@ export function createWsHub(deps: AppDeps): WsHub {
       return;
     }
     if (active !== state) return;
-    if (state.subscribedId === sessionId) state.subscribedId = null;
+    if (state.subscribedId === sessionId) {
+      state.subscribedId = null;
+      state.outbound.setVisible(null);
+    }
     state.hot.delete(sessionId);
-    state.lastSentRevision.delete(sessionId);
+    state.needsSnapshot.delete(sessionId);
+    state.outbound.drop(sessionId);
     send(state, { type: "sessionsChanged" });
   }
 
@@ -363,11 +398,17 @@ export function createWsHub(deps: AppDeps): WsHub {
     }
 
     if (active !== state || generation !== state.subscribeGeneration) return;
+    const previous = state.subscribedId;
+    if (previous !== null && previous !== sessionId && !state.hot.has(previous)) {
+      state.outbound.drop(previous);
+    }
     state.subscribedId = sessionId;
+    state.outbound.setVisible(sessionId);
+    state.needsSnapshot.delete(sessionId);
     const serverRevision = manager.getRevision(sessionId) ?? opened.revision;
     // 只有客户端明确声明已知 revision 且一致时才走快路径；否则必须发完整快照。
     if (knownRevision !== undefined && knownRevision === serverRevision) {
-      state.lastSentRevision.set(sessionId, serverRevision);
+      state.outbound.noteSnapshot(sessionId, serverRevision);
       send(state, { type: "subscribed", sessionId, revision: serverRevision });
       return;
     }
@@ -384,20 +425,23 @@ export function createWsHub(deps: AppDeps): WsHub {
       if (next.size >= MAX_HOT && !next.has(item.sessionId)) continue;
       const revision = manager.getRevision(item.sessionId);
       if (revision === null) {
+        state.needsSnapshot.add(item.sessionId);
+        state.outbound.drop(item.sessionId);
         sendInvalidate(state, item.sessionId, "no-view");
         continue;
       }
       if (item.revision !== undefined && item.revision !== revision) {
+        state.needsSnapshot.add(item.sessionId);
+        state.outbound.drop(item.sessionId);
         sendInvalidate(state, item.sessionId, "view-rebuilt");
         continue;
       }
       next.add(item.sessionId);
-      state.lastSentRevision.set(item.sessionId, revision);
-    }
-    for (const id of state.hot) {
-      if (!next.has(id) && id !== state.subscribedId) state.lastSentRevision.delete(id);
+      state.needsSnapshot.delete(item.sessionId);
+      state.outbound.noteSnapshot(item.sessionId, revision);
     }
     state.hot = next;
+    state.outbound.setHot([...next]);
   }
 
   async function handleResync(state: ConnectionState, sessionId: string): Promise<void> {
@@ -421,16 +465,8 @@ export function createWsHub(deps: AppDeps): WsHub {
     }
     const entry = snapshot.entries.find((item) => item.id === id);
     if (entry === undefined) return;
-    const baseRevision = state.lastSentRevision.get(sessionId) ?? snapshot.revision;
-    send(state, {
-      type: "patch",
-      protocolVersion: PROTOCOL_VERSION,
-      sessionId,
-      baseRevision,
-      revision: snapshot.revision,
-      ops: [{ op: "entry.replace", entry }],
-    });
-    state.lastSentRevision.set(sessionId, snapshot.revision);
+    state.outbound.push(sessionId, [{ op: "entry.replace", entry }], snapshot.revision);
+    state.outbound.flush();
   }
 
   function connect(socket: WebSocket, _request: FastifyRequest): void {
@@ -438,12 +474,24 @@ export function createWsHub(deps: AppDeps): WsHub {
       socket,
       subscribedId: null,
       hot: new Set(),
-      lastSentRevision: new Map(),
       protocolReady: false,
       protocolMismatch: false,
+      needsSnapshot: new Set(),
+      lastSummaryAt: new Map(),
+      latestSummary: new Map(),
+      summaryTimer: undefined,
+      outbound: undefined as unknown as OutboundQueue,
       unsubscribeManager: null,
       subscribeGeneration: 0,
     };
+    state.outbound = new OutboundQueue({
+      send: (message) => send(state, message),
+      bufferedAmount: () => socket.bufferedAmount,
+      onInvalidate: (sessionId) => {
+        state.needsSnapshot.add(sessionId);
+        sendInvalidate(state, sessionId, "queue-overflow");
+      },
+    }, options);
 
     if (active !== null && active.socket !== socket) {
       const previous = active;
@@ -512,6 +560,7 @@ export function createWsHub(deps: AppDeps): WsHub {
         }
         case "unsubscribe":
           state.subscribedId = null;
+          state.outbound.setVisible(null);
           state.subscribeGeneration += 1;
           return;
         case "watch": {
@@ -691,7 +740,7 @@ function verifyUpgrade(deps: AppDeps, request: FastifyRequest): void {
 }
 
 export function registerWsRoutes(app: FastifyInstance, deps: AppDeps): void {
-  const hub = createWsHub(deps);
+  const hub = createWsHub(deps, deps.outboundOptions);
   app.addHook("onClose", () => {
     hub.close();
   });
