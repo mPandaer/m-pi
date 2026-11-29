@@ -221,7 +221,12 @@ it("运行中的会话不发送 prompt，空闲时发送", () => {
 
   setStoreView(store, { ...makeSnapshot(2), state: { ...makeSnapshot(2).state, status: "completed-read" } });
   expect(store.getState().sendMessage("空闲")).toBe(true);
-  expect(sent).toContainEqual({ type: "prompt", sessionId: "s1", text: "空闲" });
+  expect(sent).toContainEqual({
+    type: "prompt",
+    sessionId: "s1",
+    text: "空闲",
+    clientMessageId: expect.any(String),
+  });
 });
 
 it("连接未打开时 sendMessage 返回 false 且不发送", () => {

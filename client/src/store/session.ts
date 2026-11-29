@@ -156,6 +156,17 @@ function nextCommandRequestId(): string {
   return `cmd-${Date.now()}-${commandRequestCounter}`;
 }
 
+function newClientMessageId(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // 非安全上下文没有 randomUUID，退回时间戳 + 随机数。
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 export function createSessionStore(options: SessionStoreOptions = {}) {
   const createSocket =
     options.createSocket ??
@@ -345,7 +356,12 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         if (get().connection !== "open") return false;
         pendingPromptAt = Date.now();
         set({ pendingPromptUnknown: false });
-        getSocket().send({ type: "prompt", sessionId, text });
+        getSocket().send({
+          type: "prompt",
+          sessionId,
+          text,
+          clientMessageId: newClientMessageId(),
+        });
         return true;
       },
 

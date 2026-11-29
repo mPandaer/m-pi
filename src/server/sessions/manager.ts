@@ -725,6 +725,15 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.awaitingPromptResponse = true;
         session.promptResponse = undefined;
         session.view.sawAssistantDelta = false;
+        // 用户消息必须在发送给 pi 之前进入视图：否则 assistant 事件先到会把回复排到用户消息前面。
+        const userEntry: ChatEntry = {
+          id: clientMessageId !== undefined ? `user-${clientMessageId}` : `user-${randomUUID()}`,
+          type: "user",
+          text,
+        };
+        session.view.entries = mergeEntries(session.view.entries, [userEntry]);
+        session.pendingOps.push({ op: "entry.upsert", entry: { ...userEntry } });
+        emitOps(session, true);
         try {
           await proc.client.send("prompt", { message: text });
         } catch (error) {
@@ -747,14 +756,6 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         }
 
         const title = truncateTitle(session.title === DEFAULT_SESSION_TITLE ? text : session.title);
-        const userEntry: ChatEntry = {
-          id: clientMessageId !== undefined ? `user-${clientMessageId}` : `user-${randomUUID()}`,
-          type: "user",
-          text,
-        };
-        session.view.entries = mergeEntries(session.view.entries, [userEntry]);
-        session.pendingOps.push({ op: "entry.upsert", entry: { ...userEntry } });
-        emitOps(session, true);
 
         const at = timestamp();
         if (getSession(db, sessionId) === null) {
@@ -782,6 +783,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         } else {
           updateSession(db, sessionId, { lastActivityAt: at });
         }
+        // 标题/落库变化需要同步到视图；下一轮对话的 state 以此为准。
+        emitOps(session, true);
       });
     },
 

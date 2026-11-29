@@ -83,6 +83,9 @@ it("hello 后订阅拿到 snapshot，prompt 后只收 revision 连续的 patch",
     expect(begin.entry).toMatchObject({ type: "assistant", pending: true });
   }
 
+  // prompt 的收尾还会补一帧 state.patch（标题落库），等它到达再取已知 revision。
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
   // 已知 revision 一致时走 subscribed 快路径，不再发整份快照。
   const known = ctx.manager.getRevision(session.id)!;
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id, knownRevision: known }));
