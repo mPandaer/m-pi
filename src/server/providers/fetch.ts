@@ -433,11 +433,9 @@ export type TestProviderModelFn = (
 
 class TestTimeoutError extends Error {}
 
-/** 错误文本脱敏：去掉 key 原文与查询串/头里的凭据。 */
-function sanitizeTestError(text: string, key: string | null): string {
+/** 先脱敏再截断，避免 key 跨过截断边界时泄漏前缀。 */
+function redactTestSecrets(text: string, key: string | null): string {
   let out = text;
-  const trimmed = out.trim();
-  if (trimmed.length > 300) out = `${trimmed.slice(0, 300)}…`;
   out = out.replace(/([?&](?:key|api_key|api-key)=)[^&\s"']*/gi, "$1***");
   out = out.replace(
     /((?:authorization|x-api-key|api-key)\s*[:=]\s*)(?:Bearer\s+)?[^\s"',}]+/gi,
@@ -446,6 +444,15 @@ function sanitizeTestError(text: string, key: string | null): string {
   out = out.replace(/(Bearer\s+)[^\s"',}]+/gi, "$1***");
   if (key !== null && key !== "") out = out.split(key).join("***");
   return out;
+}
+
+function truncateError(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/** 错误文本脱敏：去掉 key 原文与查询串/头里的凭据。 */
+function sanitizeTestError(text: string, key: string | null): string {
+  return truncateError(redactTestSecrets(text.trim(), key), 300);
 }
 
 function buildTestUrl(
@@ -558,8 +565,8 @@ function extractTestReply(api: ProviderApi, data: unknown): string {
   }
 }
 
-/** 上游错误响应里的可读原因；解析不出来就用截断后的原文。 */
-function upstreamErrorMessage(text: string): string {
+/** 上游错误响应里的可读原因；非 JSON 原文先脱敏再截断。 */
+function upstreamErrorMessage(text: string, key: string | null): string {
   try {
     const data = JSON.parse(text) as unknown;
     if (isRecord(data)) {
@@ -571,7 +578,7 @@ function upstreamErrorMessage(text: string): string {
   } catch {
     // 非 JSON 响应，按原文处理。
   }
-  return text.trim().slice(0, 200);
+  return truncateError(redactTestSecrets(text.trim(), key), 200);
 }
 
 /**
@@ -640,7 +647,7 @@ export async function testProviderModel(
     }
     const text = await readLimited(response, PROVIDER_MAX_BYTES);
     if (!response.ok) {
-      const detail = upstreamErrorMessage(text);
+      const detail = upstreamErrorMessage(text, key.value);
       throw new Error(
         `上游返回 HTTP ${response.status}${detail === "" ? "" : `：${detail}`}`,
       );

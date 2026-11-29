@@ -248,6 +248,34 @@ it("$ENV 凭据从服务环境解析；!command 不执行并提示临时 Key", a
   expect(commandFetch).not.toHaveBeenCalled();
 });
 
+it("key 跨过截断边界时不泄漏前缀", async () => {
+  const key = "sk-straddle-secret";
+  const prefix = "上游返回 HTTP 401：";
+
+  // JSON 错误消息里的 key 起点落在 300 字符边界的第 295 位。
+  const jsonMessage = `${"a".repeat(295 - prefix.length)}${key}TAIL`;
+  const jsonFetch = vi.fn(async () =>
+    json({ error: { message: jsonMessage } }, 401));
+  const jsonResult = await testProviderModel(
+    provider({ apiKey: key }),
+    "m1",
+    { fetchImpl: jsonFetch },
+  );
+  expect(jsonResult.ok).toBe(false);
+  expect(jsonResult.error).not.toContain("sk-");
+
+  // 非 JSON 原文先按 200 字符截断，key 起点落在第 195 位。
+  const plainFetch = vi.fn(async () =>
+    new Response(`${"b".repeat(195)}${key}TAIL`, { status: 500 }));
+  const plainResult = await testProviderModel(
+    provider({ apiKey: key }),
+    "m1",
+    { fetchImpl: plainFetch },
+  );
+  expect(plainResult.ok).toBe(false);
+  expect(plainResult.error).not.toContain("sk-");
+});
+
 it("没有可读取的文本时返回 ok:false", async () => {
   const fetchMock = vi.fn(async () => json({ choices: [] }));
   const result = await testProviderModel(provider(), "m1", { fetchImpl: fetchMock });
