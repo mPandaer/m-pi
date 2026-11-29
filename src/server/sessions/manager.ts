@@ -39,6 +39,7 @@ import {
   setThinkingLevel as requestSetThinkingLevel,
 } from "./commands.js";
 import { createViewState, finalizePending, reducePiLine, settlePendingEntry, type SessionViewState } from "./events.js";
+import { mergeCommands } from "../ws/app-commands.js";
 
 export type { ModelOption, ModelState } from "../../shared/session.js";
 
@@ -97,6 +98,8 @@ interface RpcSession {
   revision: number;
   view: SessionViewState;
   state: SessionState;
+  commands: CommandInfo[];
+  lastCommandsKey: string;
   pendingOps: PatchOp[];
   proc?: PiProcess;
   opening?: Promise<unknown>;
@@ -285,7 +288,18 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const emitOps = (session: RpcSession, force = false): void => {
     if (!force && session.pendingOps.length === 0) return;
     const state = snapshotState(session);
-    const ops: PatchOp[] = [{ op: "state.patch", state }, ...session.pendingOps];
+    const ops: PatchOp[] = [{ op: "state.patch", state }];
+    const merged = mergeCommands(session.view.commands, {
+      status: state.status,
+      canReload: session.hasReloadHelper,
+    });
+    const commandsKey = JSON.stringify(merged);
+    if (commandsKey !== session.lastCommandsKey) {
+      session.lastCommandsKey = commandsKey;
+      session.commands = merged;
+      ops.push({ op: "commands.replace", commands: merged });
+    }
+    ops.push(...session.pendingOps);
     session.pendingOps = [];
     session.dirty = false;
     session.revision += 1;
@@ -315,18 +329,20 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   };
 
   const fromRow = (row: SessionSummary): RpcSession => {
+    const state: SessionState = {
+      status: statusFromEvents(false, false, isUnread(row)),
+      title: row.title,
+      lastActivityAt: row.lastActivityAt,
+      lastCompletedAt: row.lastCompletedAt,
+      lastReadAt: row.lastReadAt,
+      error: row.lastError,
+      needsAction: false,
+    };
+    const commands = mergeCommands([], { status: state.status, canReload: false });
     const session: RpcSession = {
       id: row.id, projectPath: row.projectPath, sessionFile: row.sessionFile,
       title: row.title, createdAt: row.createdAt, revision: 0, view: createViewState(), closing: false,
-      state: {
-        status: statusFromEvents(false, false, isUnread(row)),
-        title: row.title,
-        lastActivityAt: row.lastActivityAt,
-        lastCompletedAt: row.lastCompletedAt,
-        lastReadAt: row.lastReadAt,
-        error: row.lastError,
-        needsAction: false,
-      },
+      state, commands, lastCommandsKey: JSON.stringify(commands),
       dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
     };
     session.view.error = row.lastError;
@@ -358,7 +374,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       state: snapshotState(session),
       entries: view.entries,
       pendingExtensions: view.pendingExtensions,
-      commands: view.commands,
+      commands: session.commands,
     });
   };
 
@@ -585,15 +601,24 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (proc === undefined || proc.exited) return session.view.commands;
     try {
       const table = await fetchCommandTable(proc.client);
+      const merged = mergeCommands(table.commands, {
+        status: session.state.status,
+        canReload: table.hasReloadHelper,
+      });
       session.view.commands = table.commands;
       session.hasReloadHelper = table.hasReloadHelper;
-      session.pendingOps.push({ op: "commands.replace", commands: table.commands });
+      session.commands = merged;
+      session.lastCommandsKey = JSON.stringify(merged);
+      session.pendingOps.push({ op: "commands.replace", commands: merged });
       emitOps(session, true);
       return table.commands;
     } catch {
+      const merged = mergeCommands([], { status: session.state.status, canReload: false });
       session.view.commands = [];
       session.hasReloadHelper = false;
-      session.pendingOps.push({ op: "commands.replace", commands: [] });
+      session.commands = merged;
+      session.lastCommandsKey = JSON.stringify(merged);
+      session.pendingOps.push({ op: "commands.replace", commands: merged });
       emitOps(session, true);
       return [];
     }
@@ -678,19 +703,21 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const project = getProject(db, input.projectPath);
       if (project === null) throw new Error(`项目不存在：${input.projectPath}`);
       const id = randomUUID();
+      const state: SessionState = {
+        status: "completed-read",
+        title: input.title ?? DEFAULT_SESSION_TITLE,
+        lastActivityAt: timestamp(),
+        lastCompletedAt: null,
+        lastReadAt: null,
+        error: null,
+        needsAction: false,
+      };
+      const commands = mergeCommands([], { status: state.status, canReload: false });
       const session: RpcSession = {
         id, projectPath: input.projectPath, sessionFile: null,
         title: input.title ?? DEFAULT_SESSION_TITLE, createdAt: timestamp(),
         revision: 0, view: createViewState(), closing: false,
-        state: {
-          status: "completed-read",
-          title: input.title ?? DEFAULT_SESSION_TITLE,
-          lastActivityAt: timestamp(),
-          lastCompletedAt: null,
-          lastReadAt: null,
-          error: null,
-          needsAction: false,
-        },
+        state, commands, lastCommandsKey: JSON.stringify(commands),
         dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
       };
       sessions.set(id, session);

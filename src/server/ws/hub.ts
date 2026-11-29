@@ -3,8 +3,6 @@ import type WebSocket from "ws";
 import type { RawData } from "ws";
 import type {
   AppCommandAction,
-  CommandInfo,
-  PatchOp,
   SessionSnapshot,
   SessionState,
 } from "../../shared/session.js";
@@ -13,7 +11,7 @@ import type { AppDeps } from "../app.js";
 import { SESSION_COOKIE, verifySessionToken } from "../auth.js";
 import { HttpError } from "../http-errors.js";
 import type { ManagerEvent } from "../sessions/manager.js";
-import { APP_COMMANDS, isTuiOnly, mergeCommands } from "./app-commands.js";
+import { APP_COMMANDS, isTuiOnly } from "./app-commands.js";
 import { OutboundQueue, type OutboundOptions } from "./outbound.js";
 
 export interface WsHub {
@@ -54,34 +52,12 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     }
   }
 
-  function mergedCommands(sessionId: string, snapshot: SessionSnapshot): CommandInfo[] {
-    return mergeCommands(snapshot.commands, {
-      status: snapshot.state.status,
-      canReload: manager.canReload(sessionId),
-    });
-  }
-
-  function mergeOps(sessionId: string, state: SessionState, ops: PatchOp[]): PatchOp[] {
-    return ops.map((op) =>
-      op.op === "commands.replace"
-        ? {
-            ...op,
-            commands: mergeCommands(op.commands, {
-              status: state.status,
-              canReload: manager.canReload(sessionId),
-            }),
-          }
-        : op,
-    );
-  }
-
   function sendSnapshot(state: ConnectionState, sessionId: string, snapshot: SessionSnapshot): void {
     state.needsSnapshot.delete(sessionId);
     send(state, {
       type: "snapshot",
       protocolVersion: PROTOCOL_VERSION,
       ...snapshot,
-      commands: mergedCommands(sessionId, snapshot),
     });
     state.outbound.noteSnapshot(sessionId, snapshot.revision);
   }
@@ -156,9 +132,8 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     const watching = state.subscribedId === sessionId || state.hot.has(sessionId);
     if (!watching) return;
     if (state.needsSnapshot.has(sessionId)) return;
-    const merged = mergeOps(sessionId, sessionState, ops);
-    if (merged.length === 0) return;
-    state.outbound.push(sessionId, merged, revision);
+    if (ops.length === 0) return;
+    state.outbound.push(sessionId, ops, revision);
     state.outbound.flush();
   }
 

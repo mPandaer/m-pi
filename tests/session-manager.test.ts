@@ -552,6 +552,31 @@ it("非 prompt 命令返回的 handled 不生成系统行", async () => {
   }
 });
 
+it("运行状态变化时在 ops 里发合并后的命令表", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [
+      { match: "get_commands", repeat: true, response: { commands: [{ name: "m-pi:reload", source: "extension" }] } },
+      { match: "prompt", response: { disposition: "accepted" }, events: [{ type: "agent_start" }] },
+    ],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const seen: any[] = [];
+    ctx.manager.subscribe((event) => {
+      if (event.type === "ops" && event.sessionId === session.id) seen.push(...event.ops);
+    });
+    await ctx.manager.prompt(session.id, "开始");
+    const reloads = seen
+      .filter((op) => op.op === "commands.replace")
+      .flatMap((op) => op.commands)
+      .filter((command: any) => command.name === "/reload");
+    expect(reloads.some((command: any) => command.disabledReason?.includes("运行中"))).toBe(true);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
 it("markRead 通过 manager 更新视图并发 state.patch", async () => {
   const ctx = context();
   try {
