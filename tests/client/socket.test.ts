@@ -120,35 +120,33 @@ it("收到 taken-over 后状态为 taken-over 且不再重连", () => {
   expect(statuses.at(-1)).toBe("taken-over");
 });
 
-it("subscribe 立即发送，重连成功后自动重发订阅", () => {
+it("subscribe 立即发送，重连成功后自动重发 hello 与订阅", () => {
   const { socket } = createFakeSocket();
+  const hello = JSON.stringify({ type: "hello", protocolVersion: 2 });
+  const subscribe = JSON.stringify({ type: "subscribe", sessionId: "s1" });
 
   socket.connect();
   FakeWebSocket.instances[0]?.emitOpen();
   socket.subscribe("s1");
-  expect(FakeWebSocket.instances[0]?.sent).toEqual([
-    JSON.stringify({ type: "subscribe", sessionId: "s1" }),
-  ]);
+  expect(FakeWebSocket.instances[0]?.sent).toEqual([hello, subscribe]);
 
   FakeWebSocket.instances[0]?.emitClose();
   vi.advanceTimersByTime(500);
   FakeWebSocket.instances[1]?.emitOpen();
-  expect(FakeWebSocket.instances[1]?.sent).toEqual([
-    JSON.stringify({ type: "subscribe", sessionId: "s1" }),
-  ]);
+  expect(FakeWebSocket.instances[1]?.sent).toEqual([hello, subscribe]);
 });
 
-it("订阅在连接建立前设置，open 后补发；非 JSON 帧被忽略", () => {
+it("订阅在连接建立前设置，open 后补发 hello 与订阅；非 JSON 帧被忽略", () => {
   const { socket, messages } = createFakeSocket();
+  const hello = JSON.stringify({ type: "hello", protocolVersion: 2 });
+  const subscribe = JSON.stringify({ type: "subscribe", sessionId: "s1" });
 
   socket.connect();
   socket.subscribe("s1");
   expect(FakeWebSocket.instances[0]?.sent).toEqual([]);
 
   FakeWebSocket.instances[0]?.emitOpen();
-  expect(FakeWebSocket.instances[0]?.sent).toEqual([
-    JSON.stringify({ type: "subscribe", sessionId: "s1" }),
-  ]);
+  expect(FakeWebSocket.instances[0]?.sent).toEqual([hello, subscribe]);
 
   FakeWebSocket.instances[0]?.emitRaw("not json");
   expect(messages).toEqual([]);

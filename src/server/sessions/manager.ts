@@ -5,11 +5,14 @@ import { join } from "node:path";
 import {
   mergeEntries,
   statusFromEvents,
+  type ChatEntry,
   type CommandInfo,
   type ExtensionRequest,
   type ModelOption,
   type ModelState,
+  type PatchOp,
   type SessionSnapshot,
+  type SessionState,
 } from "../../shared/session.js";
 import { DEFAULT_SESSION_TITLE, isUnread, type SessionSummary } from "../../shared/types.js";
 import type { Config } from "../config.js";
@@ -40,7 +43,8 @@ import { createViewState, reducePiLine, settlePendingEntry, type SessionViewStat
 export type { ModelOption, ModelState } from "../../shared/session.js";
 
 export type ManagerEvent =
-  | { type: "view"; sessionId: string; snapshot: SessionSnapshot }
+  | { type: "ops"; sessionId: string; revision: number; ops: PatchOp[]; state: SessionState }
+  | { type: "process-closed"; sessionId: string }
   | { type: "sessions-changed" };
 
 export interface ManagerOptions {
@@ -57,7 +61,8 @@ export interface SessionManager {
   create(input: { projectPath: string; title?: string }): Promise<SessionSummary>;
   open(sessionId: string): Promise<SessionSnapshot>;
   getSnapshot(sessionId: string): SessionSnapshot | null;
-  prompt(sessionId: string, text: string): Promise<void>;
+  getRevision(sessionId: string): number | null;
+  prompt(sessionId: string, text: string, clientMessageId?: string): Promise<void>;
   abort(sessionId: string): Promise<void>;
   rename(sessionId: string, title: string): Promise<SessionSummary>;
   respondToExtension(sessionId: string, requestId: string, response: unknown): Promise<void>;
@@ -90,6 +95,7 @@ interface RpcSession {
   createdAt: string;
   revision: number;
   view: SessionViewState;
+  pendingOps: PatchOp[];
   proc?: PiProcess;
   opening?: Promise<unknown>;
   closingProcess?: Promise<void>;
@@ -258,10 +264,36 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     emit({ type: "sessions-changed" });
   };
   const canReload = (sessionId: string): boolean => sessions.get(sessionId)?.hasReloadHelper ?? false;
-  const notify = (session: RpcSession): void => {
+
+  const snapshotState = (session: RpcSession): SessionState => {
+    const row = getSession(db, session.id);
+    const { view } = session;
+    return {
+      status: statusFromEvents(view.sawAgentStart, view.sawAgentSettled, row !== null && isUnread(row)),
+      title: row?.title ?? session.title,
+      lastActivityAt: row?.lastActivityAt ?? session.createdAt,
+      lastCompletedAt: row?.lastCompletedAt ?? null,
+      lastReadAt: row?.lastReadAt ?? null,
+      error: view.error,
+      needsAction: view.pendingExtensions.length > 0,
+    };
+  };
+
+  const emitOps = (session: RpcSession, force = false): void => {
+    if (!force && session.pendingOps.length === 0) return;
+    const state = snapshotState(session);
+    const ops: PatchOp[] = [{ op: "state.patch", state }, ...session.pendingOps];
+    session.pendingOps = [];
+    session.dirty = false;
     session.revision += 1;
     options.onChange?.(session.id);
-    emit({ type: "view", sessionId: session.id, snapshot: snapshot(session) });
+    emit({
+      type: "ops",
+      sessionId: session.id,
+      revision: session.revision,
+      ops,
+      state,
+    });
   };
 
   const stopFlusher = (session: RpcSession): void => {
@@ -274,8 +306,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (session.flushTimer !== undefined) return;
     session.flushTimer = setInterval(() => {
       if (!session.dirty) return;
-      session.dirty = false;
-      notify(session);
+      emitOps(session);
     }, 16);
     session.flushTimer.unref?.();
   };
@@ -284,7 +315,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     const session: RpcSession = {
       id: row.id, projectPath: row.projectPath, sessionFile: row.sessionFile,
       title: row.title, createdAt: row.createdAt, revision: 0, view: createViewState(), closing: false,
-      dirty: false, awaitingPromptResponse: false, hasReloadHelper: false,
+      dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
     };
     session.view.error = row.lastError;
     return session;
@@ -308,20 +339,11 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   };
 
   const snapshot = (session: RpcSession): SessionSnapshot => {
-    const row = getSession(db, session.id);
     const { view } = session;
     return structuredClone({
       sessionId: session.id,
       revision: session.revision,
-      state: {
-        status: statusFromEvents(view.sawAgentStart, view.sawAgentSettled, row !== null && isUnread(row)),
-        title: row?.title ?? session.title,
-        lastActivityAt: row?.lastActivityAt ?? session.createdAt,
-        lastCompletedAt: row?.lastCompletedAt ?? null,
-        lastReadAt: row?.lastReadAt ?? null,
-        error: view.error,
-        needsAction: view.pendingExtensions.length > 0,
-      },
+      state: snapshotState(session),
       entries: view.entries,
       pendingExtensions: view.pendingExtensions,
       commands: view.commands,
@@ -332,7 +354,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     const reportParseError = (raw: string): void => {
       const detail = raw.slice(0, 200);
       session.view.error = `pi 会话协议解析失败：${detail}`;
-      notify(session);
+      emitOps(session, true);
     };
     let value: unknown;
     try {
@@ -362,6 +384,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     const { view } = session;
     const errorBefore = view.error;
     const ops = reducePiLine(view, decoded);
+    if (ops.length > 0) session.pendingOps.push(...ops);
     // provider 错误在 message_end 上出现；立即持久化，避免随后被状态收束覆盖。
     if (view.error !== errorBefore && view.error !== null && getSession(db, session.id) !== null) {
       updateSession(db, session.id, { lastError: view.error });
@@ -401,8 +424,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
 
     if (immediate) {
-      session.dirty = false;
-      notify(session);
+      emitOps(session, true);
       // 先推 view 再推列表变更，保证订阅中的前端先拿到新状态。
       if (sessionsChanged) emitSessionsChanged();
       return;
@@ -432,7 +454,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           lastCompletedAt: timestamp(), running: false, lastError: "pi 进程异常退出",
         });
       }
-      notify(session);
+      emitOps(session, true);
       // 后台会话异常退出同样要驱动列表状态刷新。
       emitSessionsChanged();
     }
@@ -516,7 +538,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
             // 写回仍失败时保留 pending，下次打开再试。
           }
         }
-        notify(session);
+        emitOps(session, true);
       } catch (error) {
         session.view.error = errorMessage(error);
         if (proc !== undefined) {
@@ -527,7 +549,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           }
           if (session.proc === proc) session.proc = undefined;
         }
-        notify(session);
+        emitOps(session, true);
         throw error;
       }
     })();
@@ -555,12 +577,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const table = await fetchCommandTable(proc.client);
       session.view.commands = table.commands;
       session.hasReloadHelper = table.hasReloadHelper;
-      notify(session);
+      session.pendingOps.push({ op: "commands.replace", commands: table.commands });
+      emitOps(session, true);
       return table.commands;
     } catch {
       session.view.commands = [];
       session.hasReloadHelper = false;
-      notify(session);
+      session.pendingOps.push({ op: "commands.replace", commands: [] });
+      emitOps(session, true);
       return [];
     }
   };
@@ -610,7 +634,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       if (getSession(db, session.id) !== null) {
         updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
       }
-      notify(session);
+      emitOps(session, true);
     }
     const proc = session.proc;
     const closing = (async () => {
@@ -628,7 +652,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: false });
         }
-        notify(session);
+        emitOps(session, true);
       }
     })();
     session.closingProcess = closing;
@@ -648,7 +672,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         id, projectPath: input.projectPath, sessionFile: null,
         title: input.title ?? DEFAULT_SESSION_TITLE, createdAt: timestamp(),
         revision: 0, view: createViewState(), closing: false,
-        dirty: false, awaitingPromptResponse: false, hasReloadHelper: false,
+        dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
       };
       sessions.set(id, session);
       try {
@@ -685,7 +709,12 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       return session === undefined ? null : snapshot(session);
     },
 
-    async prompt(sessionId, text) {
+    getRevision(sessionId) {
+      const session = sessions.get(sessionId);
+      return session === undefined ? null : session.revision;
+    },
+
+    async prompt(sessionId, text, clientMessageId) {
       // 同一会话串行发送并落库，避免两个并发 prompt 同时插入元数据。
       return withPromptLock(sessionId, async () => {
         const session = await ensureRunning(sessionId);
@@ -705,7 +734,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           // 主动 abort/关闭会关掉 RPC 客户端；这次拒绝不是 pi 返回的错误。
           if (session.closing && errorMessage(error) === "RPC 客户端已关闭") return;
           session.view.error = errorMessage(error);
-          notify(session);
+          emitOps(session, true);
           throw error;
         }
         session.awaitingPromptResponse = false;
@@ -713,15 +742,19 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.promptRequestId = undefined;
         session.promptResponse = undefined;
         if (response !== undefined) {
-          reducePiLine(session.view, response);
-          notify(session);
+          const responseOps = reducePiLine(session.view, response);
+          if (responseOps.length > 0) session.pendingOps.push(...responseOps);
         }
 
         const title = truncateTitle(session.title === DEFAULT_SESSION_TITLE ? text : session.title);
-        session.view.entries = mergeEntries(session.view.entries, [
-          { id: `user-${randomUUID()}`, type: "user", text },
-        ]);
-        notify(session);
+        const userEntry: ChatEntry = {
+          id: clientMessageId !== undefined ? `user-${clientMessageId}` : `user-${randomUUID()}`,
+          type: "user",
+          text,
+        };
+        session.view.entries = mergeEntries(session.view.entries, [userEntry]);
+        session.pendingOps.push({ op: "entry.upsert", entry: { ...userEntry } });
+        emitOps(session, true);
 
         const at = timestamp();
         if (getSession(db, sessionId) === null) {
@@ -801,7 +834,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       if (updated === null) throw new Error(`会话不存在：${sessionId}`);
       if (session !== undefined) {
         session.title = title;
-        notify(session);
+        emitOps(session, true);
       }
       emitSessionsChanged();
       return updated;
@@ -816,7 +849,11 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       session.view.pendingExtensions = session.view.pendingExtensions.filter(
         (item) => item.requestId !== requestId,
       );
-      notify(session);
+      session.pendingOps.push({
+        op: "extensions.replace",
+        pendingExtensions: [...session.view.pendingExtensions],
+      });
+      emitOps(session, true);
     },
 
     async refreshCommands(sessionId) {
@@ -900,7 +937,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const proc = session.proc;
       if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
       await requestSetModel(proc.client, provider, modelId);
-      notify(session);
+      emitOps(session, true);
     },
 
     async setThinkingLevel(sessionId, level) {
@@ -908,7 +945,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const proc = session.proc;
       if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
       await requestSetThinkingLevel(proc.client, level);
-      notify(session);
+      emitOps(session, true);
     },
 
     async exportHtml(sessionId) {

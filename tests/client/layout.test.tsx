@@ -8,6 +8,7 @@ import { COLLAPSED_PROJECTS_KEY } from "../../client/src/hooks/useCollapsedProje
 import { SIDEBAR_WIDTH_KEY } from "../../client/src/hooks/useSidebarWidth.js";
 import { useAppStore } from "../../client/src/store/app.js";
 import { useSessionStore } from "../../client/src/store/session.js";
+import { setVisibleView } from "./view.js";
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
@@ -72,7 +73,6 @@ function makeSnapshot(overrides: Partial<SessionSnapshot> = {}): SessionSnapshot
       needsAction: false,
     },
     entries: [],
-    entries: [],
     pendingExtensions: [],
     commands: [],
     ...overrides,
@@ -99,9 +99,11 @@ beforeEach(() => {
     needsAction: {},
   });
   useSessionStore.setState({
-    snapshot: null,
+    views: new Map(),
+    visibleId: null,
+    hot: [],
     connection: "connecting",
-    activeSessionId: null,
+    protocol: "connecting",
     error: null,
     pendingPromptUnknown: false,
     commandResult: null,
@@ -159,11 +161,8 @@ it("折叠项目组后刷新仍保持折叠", async () => {
 it("窄屏默认收起侧栏，可打开覆盖层，聊天仍可用", async () => {
   setViewport(375);
   useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: "s1" });
-  useSessionStore.setState({
-    snapshot: makeSnapshot(),
-    activeSessionId: "s1",
-    connection: "open",
-  });
+  setVisibleView(makeSnapshot());
+  useSessionStore.setState({ connection: "open" });
 
   render(<AppShell />);
 
@@ -198,11 +197,8 @@ it("列表加载失败时显示错误与重试", async () => {
 
 it("选中会话时接入会话头、聊天、命令与模型选择器", async () => {
   useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: "s1" });
-  useSessionStore.setState({
-    snapshot: makeSnapshot(),
-    activeSessionId: "s1",
-    connection: "open",
-  });
+  setVisibleView(makeSnapshot());
+  useSessionStore.setState({ connection: "open" });
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
     new Response(
       JSON.stringify({

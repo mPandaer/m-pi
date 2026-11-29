@@ -6,6 +6,7 @@ import type { Project, SessionSummary } from "../../src/shared/types.js";
 import { AppShell } from "../../client/src/components/AppShell.js";
 import { useAppStore } from "../../client/src/store/app.js";
 import { useSessionStore } from "../../client/src/store/session.js";
+import { setVisibleView } from "./view.js";
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
@@ -70,7 +71,6 @@ function makeSnapshot(): SessionSnapshot {
       needsAction: false,
     },
     entries: [],
-    entries: [],
     pendingExtensions: [],
     commands: [],
   };
@@ -90,10 +90,9 @@ beforeEach(() => {
     selectedProjectPath: "/p/a",
     needsAction: {},
   });
+  setVisibleView(makeSnapshot());
   useSessionStore.setState({
-    snapshot: makeSnapshot(),
     connection: "open",
-    activeSessionId: "s1",
     error: null,
     pendingPromptUnknown: false,
     commandResult: null,

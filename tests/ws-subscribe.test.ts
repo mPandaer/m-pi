@@ -17,33 +17,45 @@ async function setup() {
   return { ctx, server, socket, session };
 }
 
-it("subscribe 先收到完整快照，随后收到递增 seq 的 view 事件", async () => {
+async function nextPatchWithOp(
+  socket: import("ws").default,
+  opName: string,
+): Promise<{ patch: any; op: any }> {
+  for (;;) {
+    const message = await nextMessage(socket);
+    if (message.type !== "patch") continue;
+    const op = message.ops.find((item: any) => item.op === opName);
+    if (op !== undefined) return { patch: message, op };
+  }
+}
+
+it("subscribe 先收到完整快照，随后收到 revision 递增的 patch", async () => {
   const { ctx, server, socket, session } = await setup();
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
-  const snapshot = await nextMessage(socket);
+  const snapshot = await nextOfType(socket, "snapshot");
   expect(snapshot).toMatchObject({ type: "snapshot", sessionId: session.id });
   expect(snapshot.revision).toBeGreaterThanOrEqual(0);
+
   await ctx.manager.prompt(session.id, "hi");
-  const event = await nextMessage(socket);
-  expect(event.type).toBe("event");
-  expect(event.sessionId).toBe(session.id);
-  expect(event.event).toMatchObject({ type: "view" });
-  expect(event.seq).toBeGreaterThan(snapshot.revision);
+  const patch = await nextOfType(socket, "patch");
+  expect(patch.sessionId).toBe(session.id);
+  expect(patch.baseRevision).toBe(snapshot.revision);
+  expect(patch.revision).toBeGreaterThan(snapshot.revision);
   await server.close();
   await ctx.close();
 });
 
-it("unsubscribe 后不再收到该会话的 event", async () => {
+it("unsubscribe 后不再收到该会话的 patch", async () => {
   const { ctx, server, socket, session } = await setup();
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
-  await nextMessage(socket);
+  await nextOfType(socket, "snapshot");
   socket.send(JSON.stringify({ type: "unsubscribe" }));
   const received: any[] = [];
   socket.on("message", (data) => received.push(JSON.parse(String(data))));
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((resolve) => setTimeout(resolve, 20));
   await ctx.manager.prompt(session.id, "hi");
-  await new Promise((r) => setTimeout(r, 50));
-  expect(received.some((m) => m.type === "event" && m.sessionId === session.id)).toBe(false);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(received.some((message) => message.type === "patch" && message.sessionId === session.id)).toBe(false);
   await server.close();
   await ctx.close();
 });
@@ -51,8 +63,7 @@ it("unsubscribe 后不再收到该会话的 event", async () => {
 it("snapshot 的命令表是合并后的应用命令表", async () => {
   const { ctx, server, socket, session } = await setup();
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
-  const snapshot = await nextMessage(socket);
-  expect(snapshot.type).toBe("snapshot");
+  const snapshot = await nextOfType(socket, "snapshot");
   const names = snapshot.commands.map((command: { name: string }) => command.name);
   expect(names).toContain("/new");
   expect(names).toContain("/reload");
@@ -60,7 +71,7 @@ it("snapshot 的命令表是合并后的应用命令表", async () => {
   await ctx.close();
 });
 
-it("view 事件快照的命令表是合并并过滤后的应用命令表", async () => {
+it("commands.replace 携带合并并过滤后的应用命令表", async () => {
   const ctx = makeTestContext({
     scenario: {
       version: "1.6.0",
@@ -69,17 +80,13 @@ it("view 事件快照的命令表是合并并过滤后的应用命令表", async
       steps: [
         {
           match: "get_commands",
+          repeat: true,
           response: {
             commands: [
               { name: "/settings", source: "extension" },
               { name: "/status", source: "extension", description: "状态" },
             ],
           },
-        },
-        {
-          match: "prompt",
-          response: { disposition: "handled" },
-          events: [{ type: "agent_settled" }],
         },
       ],
     },
@@ -95,10 +102,9 @@ it("view 事件快照的命令表是合并并过滤后的应用命令表", async
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
   await nextOfType(socket, "snapshot");
 
-  await ctx.manager.prompt(session.id, "hi");
-  const event = await nextOfType(socket, "event");
-  expect(event.event.type).toBe("view");
-  const names = event.event.snapshot.commands.map((command: { name: string }) => command.name);
+  void ctx.manager.refreshCommands(session.id);
+  const { op } = await nextPatchWithOp(socket, "commands.replace");
+  const names = op.commands.map((command: { name: string }) => command.name);
   expect(names).toContain("/new");
   expect(names).toContain("/status");
   expect(names).not.toContain("/settings");
@@ -130,7 +136,6 @@ it("未订阅的会话完成时也推送 sessionsChanged", async () => {
   insertProject(ctx.db, { path: project, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
   const viewed = await ctx.manager.create({ projectPath: project });
   const background = await ctx.manager.create({ projectPath: project });
-  // 先落一条元数据，排除首条消息插入会话行本身触发的 sessionsChanged。
   await ctx.manager.prompt(background.id, "预热");
   const cookie = await login(ctx.app);
   const server = await listenForWs(ctx);
@@ -146,7 +151,7 @@ it("未订阅的会话完成时也推送 sessionsChanged", async () => {
   await ctx.close();
 });
 
-it("订阅 A 时，B 的扩展请求仍推送 sessionUpdate，但不推送 event 或 extensionUpdate", async () => {
+it("订阅 A 时，B 的扩展请求只推送 sessionUpdate，不推送 patch 或 extensions.replace", async () => {
   const ctx = makeTestContext({
     scenario: {
       version: "1.6.0",
@@ -179,15 +184,17 @@ it("订阅 A 时，B 的扩展请求仍推送 sessionUpdate，但不推送 event
   const received: any[] = [];
   socket.on("message", (data) => received.push(JSON.parse(String(data))));
   await ctx.manager.prompt(background.id, "hi");
-  await new Promise((r) => setTimeout(r, 100));
+  await new Promise((resolve) => setTimeout(resolve, 100));
 
   const updates = received.filter(
     (message) => message.type === "sessionUpdate" && message.sessionId === background.id,
   );
   expect(updates.some((message) => message.needsAction === true)).toBe(true);
-  expect(received.some((m) => m.type === "event" && m.sessionId === background.id)).toBe(false);
-  expect(received.some((m) => m.type === "extensionUpdate" && m.sessionId === background.id)).toBe(false);
-  expect(received.some((m) => m.type === "commandsUpdate" && m.sessionId === background.id)).toBe(false);
+  expect(received.some((message) => message.type === "patch" && message.sessionId === background.id)).toBe(false);
+  expect(received.some((message) =>
+    message.type === "patch"
+    && message.ops.some((op: any) => op.op === "extensions.replace")
+  )).toBe(false);
   await server.close();
   await ctx.close();
 });
@@ -217,7 +224,6 @@ it("未订阅的会话崩溃时也推送 sessionsChanged", async () => {
   insertProject(ctx.db, { path: project, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
   const viewed = await ctx.manager.create({ projectPath: project });
   const background = await ctx.manager.create({ projectPath: project });
-  // 先落一条元数据，排除首条消息插入会话行本身触发的 sessionsChanged。
   await ctx.manager.prompt(background.id, "预热");
   const cookie = await login(ctx.app);
   const server = await listenForWs(ctx);
@@ -233,7 +239,7 @@ it("未订阅的会话崩溃时也推送 sessionsChanged", async () => {
   await ctx.close();
 });
 
-it("切换订阅后旧会话不再推送，新会话收到快照与事件", async () => {
+it("切换订阅后旧会话不再推送，新会话收到快照与 patch", async () => {
   const { ctx, server, socket, session } = await setup();
   const project = `${ctx.dir}/project`;
   const other = await ctx.manager.create({ projectPath: project });
@@ -249,17 +255,17 @@ it("切换订阅后旧会话不再推送，新会话收到快照与事件", asyn
   const received: any[] = [];
   socket.on("message", (data) => received.push(JSON.parse(String(data))));
   await ctx.manager.prompt(session.id, "old");
-  await new Promise((r) => setTimeout(r, 50));
-  expect(received.some((m) => m.type === "event" && m.sessionId === session.id)).toBe(false);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(received.some((message) => message.type === "patch" && message.sessionId === session.id)).toBe(false);
 
   await ctx.manager.prompt(other.id, "new");
-  await new Promise((r) => setTimeout(r, 50));
-  expect(received.some((m) => m.type === "event" && m.sessionId === other.id)).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(received.some((message) => message.type === "patch" && message.sessionId === other.id)).toBe(true);
   await server.close();
   await ctx.close();
 });
 
-it("弹窗队列变化时推送 extensionUpdate", async () => {
+it("弹窗队列变化时通过 extensions.replace 推送", async () => {
   const ctx = makeTestContext({
     scenario: {
       version: "1.6.0",
@@ -285,13 +291,12 @@ it("弹窗队列变化时推送 extensionUpdate", async () => {
   const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
   await nextMessage(socket); // sessionsChanged
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
-  await nextMessage(socket); // snapshot
+  await nextOfType(socket, "snapshot");
 
-  const update = waitForMessage(socket, "extensionUpdate");
+  const pending = nextPatchWithOp(socket, "extensions.replace");
   await ctx.manager.prompt(session.id, "hi");
-  const extensionUpdate = await update;
-  expect(extensionUpdate.sessionId).toBe(session.id);
-  expect(extensionUpdate.pendingExtensions).toEqual([
+  const { op } = await pending;
+  expect(op.pendingExtensions).toEqual([
     { requestId: "req-1", kind: "confirm", title: "确认操作" },
   ]);
   await server.close();

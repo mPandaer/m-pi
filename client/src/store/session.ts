@@ -1,6 +1,12 @@
 import { create } from "zustand";
-import type { SessionSnapshot } from "@shared/session.js";
-import type { ServerMessage } from "@shared/ws.js";
+import type {
+  ChatEntry,
+  CommandInfo,
+  ExtensionRequest,
+  SessionSnapshot,
+  SessionState,
+} from "@shared/session.js";
+import type { PatchFrame, ServerMessage } from "@shared/ws.js";
 import {
   createSessionSocket,
   type ConnectionStatus,
@@ -9,13 +15,26 @@ import {
 } from "../lib/socket.js";
 import { useAppStore } from "./app.js";
 
+export interface SessionView {
+  sessionId: string;
+  revision: number;
+  state: SessionState;
+  entries: ChatEntry[];
+  entriesById: Map<string, ChatEntry>;
+  commands: CommandInfo[];
+  pendingExtensions: ExtensionRequest[];
+  status: "synced" | "stale" | "loading";
+  lastUsedAt: number;
+}
+
 export interface SessionStore {
-  snapshot: SessionSnapshot | null;
+  views: Map<string, SessionView>;
+  visibleId: string | null;
+  hot: string[];
   connection: ConnectionStatus;
-  activeSessionId: string | null;
+  protocol: "connecting" | "ready" | "mismatch";
   error: string | null;
   pendingPromptUnknown: boolean;
-  /** 最近一次 runCommand 的结果；由 AppShell 消费后调用 clearCommandResult。 */
   commandResult: CommandResultState | null;
   connect(): void;
   handleMessage(msg: ServerMessage): void;
@@ -38,7 +57,6 @@ export interface SessionStore {
 
 export interface CommandResultState {
   requestId: string;
-  /** 发起该请求时的命令名；找不到对应请求时为 null。 */
   name: string | null;
   ok: boolean;
   data: unknown;
@@ -46,12 +64,88 @@ export interface CommandResultState {
 }
 
 export interface SessionStoreOptions {
-  /** 测试用：替换底层 WebSocket 实现。 */
   createSocket?: (handlers: SocketHandlers) => SessionSocket;
 }
 
+export function viewFromSnapshot(snapshot: SessionSnapshot): SessionView {
+  const entries = snapshot.entries.map((entry) => ({ ...entry }));
+  return {
+    sessionId: snapshot.sessionId,
+    revision: snapshot.revision,
+    state: snapshot.state,
+    entries,
+    entriesById: new Map(entries.map((entry) => [entry.id, entry])),
+    commands: snapshot.commands,
+    pendingExtensions: snapshot.pendingExtensions,
+    status: "synced",
+    lastUsedAt: Date.now(),
+  };
+}
+
+function replaceEntry(view: SessionView, entry: ChatEntry): void {
+  const index = view.entries.findIndex((item) => item.id === entry.id);
+  if (index === -1) view.entries.push(entry);
+  else view.entries[index] = entry;
+  view.entriesById.set(entry.id, entry);
+}
+
+export type ApplyResult = "ok" | "resync" | "entry-sync";
+
+/** 把一个 patch 原子应用到会话视图；返回 resync/entry-sync 时调用方负责重同步。 */
+export function applyPatch(view: SessionView, frame: PatchFrame): ApplyResult {
+  if (view.revision !== frame.baseRevision) return "resync";
+  let entrySync = false;
+  for (const op of frame.ops) {
+    switch (op.op) {
+      case "entry.begin": {
+        replaceEntry(view, { ...op.entry });
+        break;
+      }
+      case "entry.append": {
+        const entry = view.entriesById.get(op.id);
+        if (entry === undefined) {
+          entrySync = true;
+          break;
+        }
+        const current = op.field === "text" ? entry.text : (entry.thinking ?? "");
+        if (current.length !== op.offset) {
+          entrySync = true;
+          break;
+        }
+        const next: ChatEntry = op.field === "text"
+          ? { ...entry, text: entry.text + op.text }
+          : { ...entry, thinking: (entry.thinking ?? "") + op.text };
+        replaceEntry(view, next);
+        break;
+      }
+      case "entry.replace":
+      case "entry.finalize":
+      case "entry.upsert": {
+        replaceEntry(view, { ...op.entry });
+        break;
+      }
+      case "entry.remove": {
+        view.entries = view.entries.filter((entry) => entry.id !== op.id);
+        view.entriesById.delete(op.id);
+        break;
+      }
+      case "state.patch":
+        view.state = { ...view.state, ...op.state };
+        break;
+      case "commands.replace":
+        view.commands = op.commands;
+        break;
+      case "extensions.replace":
+        view.pendingExtensions = op.pendingExtensions;
+        break;
+    }
+  }
+  view.revision = frame.revision;
+  return entrySync ? "entry-sync" : "ok";
+}
+
 function snapshotOf(message: Extract<ServerMessage, { type: "snapshot" }>): SessionSnapshot {
-  const { type: _type, ...snapshot } = message;
+  const { type: _type, protocolVersion: _version, ...snapshot } = message;
   return snapshot;
 }
 
@@ -69,7 +163,6 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
   let socket: SessionSocket | null = null;
   let pendingPromptAt: number | null = null;
-  // requestId -> 命令名；commandResult 只带回 requestId，需要在这里还原用途。
   const pendingCommands = new Map<string, string>();
 
   return create<SessionStore>()((set, get) => {
@@ -96,48 +189,87 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       if (get().pendingPromptUnknown) set({ pendingPromptUnknown: false });
     }
 
+    function updateViews(view: SessionView): void {
+      const views = new Map(get().views);
+      views.set(view.sessionId, view);
+      set({ views });
+    }
+
+    function markStale(sessionId: string): void {
+      const view = get().views.get(sessionId);
+      if (view === undefined) return;
+      updateViews({ ...view, status: "stale" });
+    }
+
+    function sendResync(sessionId: string): void {
+      if (get().connection !== "open") return;
+      getSocket().send({ type: "resync", sessionId });
+    }
+
     return {
-      snapshot: null,
+      views: new Map(),
+      visibleId: null,
+      hot: [],
       connection: "connecting",
-      activeSessionId: null,
+      protocol: "connecting",
       error: null,
       pendingPromptUnknown: false,
       commandResult: null,
 
       connect() {
-        // 被其它页面接管后不再自动重连；需要用户显式调用 reconnect()。
         if (get().connection === "taken-over") return;
         getSocket().connect();
       },
 
       handleMessage(message) {
         switch (message.type) {
-          case "snapshot": {
-            const incoming = snapshotOf(message);
-            const active = get().activeSessionId;
-            if (active !== null && active !== incoming.sessionId) return;
-            clearPendingPrompt();
-            set({ snapshot: incoming, activeSessionId: incoming.sessionId });
-            useAppStore.getState().setNeedsAction(incoming.sessionId, incoming.state.needsAction);
+          case "hello": {
+            set({ protocol: "ready" });
             return;
           }
 
-          case "event": {
-            const incoming = message.event.snapshot;
-            const active = get().activeSessionId;
-            if (active !== null && active !== incoming.sessionId) return;
-            const current = get().snapshot;
-            // 只对同一会话的帧做 revision 比较，绝不跨会话比较。
-            if (
-              current !== null &&
-              current.sessionId === incoming.sessionId &&
-              incoming.revision <= current.revision
-            ) {
+          case "snapshot": {
+            const view = viewFromSnapshot(snapshotOf(message));
+            clearPendingPrompt();
+            updateViews(view);
+            useAppStore.getState().setNeedsAction(view.sessionId, view.state.needsAction);
+            return;
+          }
+
+          case "patch": {
+            const existing = get().views.get(message.sessionId);
+            if (existing === undefined) {
+              if (message.sessionId === get().visibleId) sendResync(message.sessionId);
               return;
             }
-            clearPendingPrompt();
-            set({ snapshot: incoming, activeSessionId: incoming.sessionId });
-            useAppStore.getState().setNeedsAction(incoming.sessionId, incoming.state.needsAction);
+            const result = applyPatch(existing, message);
+            updateViews({ ...existing, lastUsedAt: Date.now() });
+            useAppStore.getState().setNeedsAction(existing.sessionId, existing.state.needsAction);
+            if (result === "resync") {
+              markStale(message.sessionId);
+              sendResync(message.sessionId);
+            } else if (result === "entry-sync") {
+              const pending = existing.entries.find((entry) => entry.pending === true);
+              if (pending !== undefined) {
+                getSocket().send({ type: "entry.sync", sessionId: message.sessionId, id: pending.id });
+              } else {
+                sendResync(message.sessionId);
+              }
+            }
+            return;
+          }
+
+          case "subscribed": {
+            const view = get().views.get(message.sessionId);
+            if (view !== undefined && view.revision === message.revision) {
+              updateViews({ ...view, status: "synced" });
+            }
+            return;
+          }
+
+          case "session.invalidate": {
+            markStale(message.sessionId);
+            if (message.sessionId === get().visibleId) sendResync(message.sessionId);
             return;
           }
 
@@ -154,24 +286,13 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             return;
           }
 
-          case "commandsUpdate": {
-            const current = get().snapshot;
-            if (current === null || current.sessionId !== message.sessionId) return;
-            set({ snapshot: { ...current, commands: message.commands } });
-            return;
-          }
-
-          case "extensionUpdate": {
-            const current = get().snapshot;
-            if (current === null || current.sessionId !== message.sessionId) return;
-            set({ snapshot: { ...current, pendingExtensions: message.pendingExtensions } });
-            return;
-          }
-
           case "error": {
-            // 接管已由 socket 层处理成独立连接状态，不再重复写普通错误提示。
             if (message.code === "taken-over") {
               set({ connection: "taken-over" });
+              return;
+            }
+            if (message.code === "protocol-mismatch") {
+              set({ protocol: "mismatch", error: message.message });
               return;
             }
             set({ error: message.message });
@@ -180,11 +301,9 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
           case "sessionsChanged": {
             try {
-              void Promise.resolve(useAppStore.getState().loadLists()).catch(() => {
-                // 列表刷新失败保留现有数据，等服务端下一次 sessionsChanged。
-              });
+              void Promise.resolve(useAppStore.getState().loadLists()).catch(() => {});
             } catch {
-              // loadLists 同步抛错时忽略，避免影响 WebSocket 事件循环。
+              // 保留现有列表，等服务端下一次 sessionsChanged。
             }
             return;
           }
@@ -207,26 +326,20 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       },
 
       subscribe(sessionId) {
-        const previous = get().activeSessionId;
-        const client = getSocket();
-        // 切换会话时立即丢弃旧快照，避免新快照到达前（或订阅失败时）
-        // 把旧会话内容显示在新会话下。单次 set 保证不会出现瞬时错配。
-        set(
-          previous === sessionId
-            ? { activeSessionId: sessionId }
-            : { activeSessionId: sessionId, snapshot: null },
-        );
-        if (get().connection !== "taken-over") client.connect();
-        if (previous !== null && previous !== sessionId) client.unsubscribe();
-        client.subscribe(sessionId);
+        const view = get().views.get(sessionId);
+        set({
+          visibleId: sessionId,
+          hot: [sessionId],
+        });
+        if (get().connection !== "taken-over") getSocket().connect();
+        getSocket().subscribe(sessionId, view?.revision);
       },
 
       sendMessage(text) {
-        // 运行中不排队、不 steer：输入区已禁用，这里再兜底一次。
-        if (get().snapshot?.state.status === "running") return false;
-        const sessionId = get().activeSessionId ?? get().snapshot?.sessionId ?? null;
+        const view = get().visibleId === null ? null : get().views.get(get().visibleId!);
+        if (view?.state.status === "running") return false;
+        const sessionId = get().visibleId ?? view?.sessionId ?? null;
         if (sessionId === null) return false;
-        // 连接未打开时不能静默丢弃：由调用方保留草稿并提示未发送。
         if (get().connection !== "open") return false;
         pendingPromptAt = Date.now();
         set({ pendingPromptUnknown: false });
@@ -235,19 +348,18 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       },
 
       abort() {
-        const sessionId = get().activeSessionId ?? get().snapshot?.sessionId ?? null;
+        const sessionId = get().visibleId ?? null;
         if (sessionId === null) return;
         getSocket().send({ type: "abort", sessionId });
       },
 
       sendExtensionResponse(requestId, response) {
-        // 只回答当前渲染中的快照弹窗，避免把过期回答发给别的会话。
-        const snapshot = get().snapshot;
-        if (snapshot === null) return false;
+        const view = get().visibleId === null ? null : get().views.get(get().visibleId!);
+        if (view === null || view === undefined) return false;
         if (get().connection !== "open") return false;
         getSocket().send({
           type: "extensionResponse",
-          sessionId: snapshot.sessionId,
+          sessionId: view.sessionId,
           requestId,
           response,
         });
@@ -263,7 +375,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       },
 
       runCommand(name, args) {
-        const sessionId = get().activeSessionId ?? get().snapshot?.sessionId ?? null;
+        const sessionId = get().visibleId ?? null;
         if (sessionId === null) return;
         const requestId = nextCommandRequestId();
         pendingCommands.set(requestId, name);
@@ -288,7 +400,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         const client = getSocket();
         client.close();
         pendingPromptAt = null;
-        set({ connection: "connecting", error: null, pendingPromptUnknown: false });
+        set({ connection: "connecting", protocol: "connecting", error: null, pendingPromptUnknown: false });
         client.connect();
       },
 
@@ -298,14 +410,15 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         const client = socket;
         socket = null;
         if (client !== null) {
-          // 先清掉记住的订阅，再关闭；避免下次登录自动重订阅已退出会话。
           client.unsubscribe();
           client.close();
         }
         set({
           connection: "closed",
-          snapshot: null,
-          activeSessionId: null,
+          protocol: "connecting",
+          views: new Map(),
+          visibleId: null,
+          hot: [],
           error: null,
           pendingPromptUnknown: false,
           commandResult: null,

@@ -1,14 +1,29 @@
 import type {
   CommandInfo,
   ExtensionRequest,
+  PatchOp,
   SessionSnapshot,
   SessionStatus,
 } from "./session.js";
 
+export const PROTOCOL_VERSION = 2;
+
+export type ProtocolVersion = typeof PROTOCOL_VERSION;
+
+export type InvalidateReason =
+  | "queue-overflow"
+  | "view-rebuilt"
+  | "no-view"
+  | "process-closed";
+
 export type ClientMessage =
-  | { type: "subscribe"; sessionId: string }
+  | { type: "hello"; protocolVersion: number }
+  | { type: "subscribe"; sessionId: string; knownRevision?: number }
   | { type: "unsubscribe" }
-  | { type: "prompt"; sessionId: string; text: string }
+  | { type: "watch"; sessions: Array<{ sessionId: string; revision?: number }> }
+  | { type: "resync"; sessionId: string }
+  | { type: "entry.sync"; sessionId: string; id: string }
+  | { type: "prompt"; sessionId: string; text: string; clientMessageId?: string }
   | { type: "abort"; sessionId: string }
   | { type: "runCommand"; sessionId: string; requestId: string; name: string; args?: string }
   | { type: "refreshCommands"; sessionId: string }
@@ -21,14 +36,24 @@ export type ClientMessage =
 export type WsErrorCode =
   | "taken-over" | "unauthorized" | "forbidden-origin" | "invalid-message"
   | "session-not-found" | "session-running" | "session-busy"
-  | "command-not-found" | "unsupported-command" | "internal";
+  | "command-not-found" | "unsupported-command" | "protocol-mismatch" | "internal";
+
+export interface PatchFrame {
+  type: "patch";
+  protocolVersion: ProtocolVersion;
+  sessionId: string;
+  baseRevision: number;
+  revision: number;
+  ops: PatchOp[];
+}
 
 export type ServerMessage =
-  | ({ type: "snapshot" } & SessionSnapshot)
-  | { type: "event"; sessionId: string; seq: number; event: { type: "view"; snapshot: SessionSnapshot } }
+  | { type: "hello"; protocolVersion: ProtocolVersion }
+  | ({ type: "snapshot"; protocolVersion: ProtocolVersion } & SessionSnapshot)
+  | PatchFrame
+  | { type: "subscribed"; sessionId: string; revision: number }
+  | { type: "session.invalidate"; sessionId: string; reason: InvalidateReason }
   | { type: "sessionUpdate"; sessionId: string; status: SessionStatus; needsAction: boolean; title: string; lastActivityAt: string; lastCompletedAt: string | null; lastReadAt: string | null; error: string | null }
-  | { type: "commandsUpdate"; sessionId: string; commands: CommandInfo[] }
   | { type: "commandResult"; sessionId: string; requestId: string; ok: boolean; data?: unknown; error?: string }
-  | { type: "extensionUpdate"; sessionId: string; pendingExtensions: ExtensionRequest[] }
   | { type: "error"; sessionId?: string; code: WsErrorCode; message: string }
   | { type: "sessionsChanged" };

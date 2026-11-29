@@ -1,4 +1,4 @@
-import type { ClientMessage, ServerMessage } from "@shared/ws.js";
+import { PROTOCOL_VERSION, type ClientMessage, type ServerMessage } from "@shared/ws.js";
 
 export type ConnectionStatus =
   | "connecting"
@@ -16,7 +16,7 @@ export interface SessionSocket {
   connect(): void;
   close(): void;
   send(msg: ClientMessage): void;
-  subscribe(sessionId: string): void;
+  subscribe(sessionId: string, knownRevision?: number): void;
   unsubscribe(): void;
 }
 
@@ -49,7 +49,7 @@ export function createSessionSocket(
   let isOpen = false;
   let manuallyClosed = false;
   let takenOver = false;
-  let subscription: string | null = null;
+  let subscription: { sessionId: string; knownRevision?: number } | null = null;
 
   function clearReconnect(): void {
     if (reconnectTimer !== null) {
@@ -69,7 +69,11 @@ export function createSessionSocket(
 
   function sendSubscription(): void {
     if (subscription !== null) {
-      sendMessage({ type: "subscribe", sessionId: subscription });
+      sendMessage({
+        type: "subscribe",
+        sessionId: subscription.sessionId,
+        ...(subscription.knownRevision === undefined ? {} : { knownRevision: subscription.knownRevision }),
+      });
     }
   }
 
@@ -98,6 +102,7 @@ export function createSessionSocket(
       isOpen = true;
       attempt = 0;
       handlers.onStatus("open");
+      sendMessage({ type: "hello", protocolVersion: PROTOCOL_VERSION });
       sendSubscription();
     };
 
@@ -171,9 +176,13 @@ export function createSessionSocket(
 
     send: sendMessage,
 
-    subscribe(sessionId: string): void {
-      subscription = sessionId;
-      sendMessage({ type: "subscribe", sessionId });
+    subscribe(sessionId: string, knownRevision?: number): void {
+      subscription = { sessionId, ...(knownRevision === undefined ? {} : { knownRevision }) };
+      sendMessage({
+        type: "subscribe",
+        sessionId,
+        ...(knownRevision === undefined ? {} : { knownRevision }),
+      });
     },
 
     unsubscribe(): void {

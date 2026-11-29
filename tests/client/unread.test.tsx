@@ -10,7 +10,8 @@ import { Sidebar } from "../../client/src/components/Sidebar.js";
 import { useNotifications } from "../../client/src/hooks/useNotifications.js";
 import { useUnread } from "../../client/src/hooks/useUnread.js";
 import { useAppStore } from "../../client/src/store/app.js";
-import { useSessionStore } from "../../client/src/store/session.js";
+import { useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
+import { setVisibleView } from "./view.js";
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
   return {
@@ -42,7 +43,6 @@ function makeSnapshot(): SessionSnapshot {
       needsAction: false,
     },
     entries: [],
-    entries: [],
     pendingExtensions: [],
     commands: [],
   };
@@ -62,9 +62,9 @@ function setVisibility(value: DocumentVisibilityState): void {
   document.dispatchEvent(new Event("visibilitychange"));
 }
 
-function UnreadProbe({ selectedId, snapshot }: { selectedId: string | null; snapshot: SessionSnapshot | null }) {
+function UnreadProbe({ selectedId, view }: { selectedId: string | null; view: SessionView | null }) {
   const sessions = useAppStore((state) => state.sessions);
-  useUnread({ sessions, selectedId, snapshot });
+  useUnread({ sessions, selectedId, view });
   return null;
 }
 
@@ -171,7 +171,7 @@ it("页面隐藏时 completed-unread 保持未读，标题为 (1) m-pi", async (
   setVisibility("hidden");
   const fetchMock = vi.spyOn(globalThis, "fetch");
 
-  render(<UnreadProbe selectedId="s1" snapshot={makeSnapshot()} />);
+  render(<UnreadProbe selectedId="s1" view={viewFromSnapshot(makeSnapshot())} />);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1500);
   });
@@ -196,7 +196,7 @@ it("页面可见且选中该会话，1 秒后 markRead 并清除未读", async (
     json: async () => ({ session: { ...unread, lastReadAt: readAt } }),
   } as Response);
 
-  render(<UnreadProbe selectedId="s1" snapshot={makeSnapshot()} />);
+  render(<UnreadProbe selectedId="s1" view={viewFromSnapshot(makeSnapshot())} />);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(999);
   });
@@ -231,10 +231,9 @@ it("标记已读后头部状态从已完成未读变为已完成已读", async (
     selectedSessionId: "s1",
     selectedProjectPath: "/p/a",
   });
+  setVisibleView(makeSnapshot());
   useSessionStore.setState({
-    snapshot: makeSnapshot(),
     connection: "open",
-    activeSessionId: "s1",
     error: null,
     pendingPromptUnknown: false,
     commandResult: null,
@@ -263,7 +262,7 @@ it("标记已读后头部状态从已完成未读变为已完成已读", async (
   });
 
   expect(screen.getByText("已完成已读")).toBeInTheDocument();
-  expect(useSessionStore.getState().snapshot?.state.status).toBe("completed-read");
+  expect(useSessionStore.getState().views.get("s1")?.state.status).toBe("completed-read");
 });
 
 it("其它会话的 sessionUpdate 不会重置选中会话的 1 秒已读计时", async () => {  const unread = makeSession({
@@ -282,7 +281,7 @@ it("其它会话的 sessionUpdate 不会重置选中会话的 1 秒已读计时"
     json: async () => ({ session: { ...unread, lastReadAt: readAt } }),
   } as Response);
 
-  render(<UnreadProbe selectedId="s1" snapshot={makeSnapshot()} />);
+  render(<UnreadProbe selectedId="s1" view={viewFromSnapshot(makeSnapshot())} />);
 
   await act(async () => {
     await vi.advanceTimersByTimeAsync(400);

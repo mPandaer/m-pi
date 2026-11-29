@@ -29,13 +29,13 @@ it("两个会话各自订阅互不串流，切换订阅后旧会话继续运行"
   socket.on("message", (data) => received.push(JSON.parse(String(data))));
   await ctx.manager.prompt(a.id, "a 的任务");
   await new Promise((r) => setTimeout(r, 100));
-  expect(received.some((m) => m.type === "event" && m.sessionId === a.id)).toBe(false);
+  expect(received.some((m) => m.type === "patch" && m.sessionId === a.id)).toBe(false);
 
   socket.send(JSON.stringify({ type: "subscribe", sessionId: a.id }));
   await nextOfType(socket, "snapshot");
   await ctx.manager.prompt(a.id, "继续");
-  const event = await nextOfType(socket, "event");
-  expect(event.sessionId).toBe(a.id);
+  const patch = await nextOfType(socket, "patch");
+  expect(patch.sessionId).toBe(a.id);
   await server.close();
   await ctx.close();
 });
@@ -45,7 +45,7 @@ it("发送后断开，重连仍能看到会话与最新快照", async () => {
   socket.send(JSON.stringify({ type: "subscribe", sessionId: a.id }));
   await nextOfType(socket, "snapshot");
   socket.send(JSON.stringify({ type: "prompt", sessionId: a.id, text: "断开前的消息" }));
-  await nextOfType(socket, "event");
+  await nextOfType(socket, "patch");
   socket.close();
 
   const again = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);

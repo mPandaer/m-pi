@@ -1,0 +1,102 @@
+import { mkdirSync } from "node:fs";
+import { expect, it } from "vitest";
+import { insertProject } from "../src/server/repositories/projects.js";
+import { login, makeTestContext } from "./helpers/app.js";
+import { listenForWs, nextMessage, nextOfType, openWs } from "./helpers/ws.js";
+
+function scenario(dir: string) {
+  return {
+    version: "1.6.0",
+    state: { sessionFile: `${dir}/s.jsonl`, leafId: null },
+    entries: [],
+    steps: [{
+      match: "prompt",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "你" } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "好" } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "你好！" }] } },
+      ],
+    }],
+  };
+}
+
+async function setup() {
+  const ctx = makeTestContext({ scenario: scenario("/tmp") });
+  const project = `${ctx.dir}/project`;
+  mkdirSync(project);
+  insertProject(ctx.db, { path: project, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const session = await ctx.manager.create({ projectPath: project });
+  const cookie = await login(ctx.app);
+  const server = await listenForWs(ctx);
+  const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
+  await nextMessage(socket); // sessionsChanged
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  await nextOfType(socket, "hello");
+  return { ctx, server, socket, session };
+}
+
+async function patchesUntil(
+  socket: import("ws").default,
+  predicate: (patch: any) => boolean,
+  startRevision: number,
+): Promise<{ patches: any[]; revision: number }> {
+  const patches: any[] = [];
+  let revision = startRevision;
+  for (;;) {
+    const message = await nextMessage(socket);
+    if (message.type !== "patch") continue;
+    expect(message.baseRevision).toBe(revision);
+    revision = message.revision;
+    patches.push(message);
+    if (predicate(message)) return { patches, revision };
+  }
+}
+
+it("hello 后订阅拿到 snapshot，prompt 后只收 revision 连续的 patch", async () => {
+  const { ctx, server, socket, session } = await setup();
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  const snapshot = await nextOfType(socket, "snapshot");
+  expect(snapshot).toMatchObject({
+    type: "snapshot",
+    protocolVersion: 2,
+    sessionId: session.id,
+    revision: expect.any(Number),
+  });
+
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "hi", clientMessageId: "c1" }));
+  const { patches } = await patchesUntil(
+    socket,
+    (patch) => patch.ops.some((op: any) => op.op === "entry.finalize"),
+    snapshot.revision,
+  );
+  const ops = patches.flatMap((patch) => patch.ops);
+  const begin = ops.find((op) => op.op === "entry.begin");
+  const finalize = ops.find((op) => op.op === "entry.finalize");
+  expect(begin.entry).toMatchObject({ type: "assistant", pending: true });
+  expect(finalize.entry.text).toBe("你好！");
+  expect(ops.filter((op) => op.op === "entry.append").map((op) => op.text).join("")).toBe("你好");
+
+  // 已知 revision 一致时走 subscribed 快路径，不再发整份快照。
+  const known = ctx.manager.getRevision(session.id)!;
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id, knownRevision: known }));
+  const subscribed = await nextOfType(socket, "subscribed");
+  expect(subscribed).toMatchObject({ sessionId: session.id, revision: known });
+
+  await server.close();
+  await ctx.close();
+});
+
+it("协议版本不一致时回 protocol-mismatch，并拒绝后续帧", async () => {
+  const { ctx, server, socket } = await setup();
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 999 }));
+  const error = await nextOfType(socket, "error");
+  expect(error).toMatchObject({ code: "protocol-mismatch" });
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: "whatever" }));
+  const again = await nextOfType(socket, "error");
+  expect(again).toMatchObject({ code: "protocol-mismatch" });
+  await server.close();
+  await ctx.close();
+});

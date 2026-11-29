@@ -73,11 +73,11 @@ it("extensionResponse 回传后弹窗从队列移除并推送 extensionUpdate", 
   };
   const { ctx, server, socket, session } = await setup({ scenario });
 
-  // 订阅后由 prompt 注入弹窗事件，确保 extensionUpdate 在订阅者登记之后下发。
+  // 订阅后由 prompt 注入弹窗事件，确保 extensions.replace 在订阅者登记之后下发。
   await ctx.manager.prompt(session.id, "hi");
-  const arrived = await nextOfType(socket, "extensionUpdate");
-  expect(arrived.sessionId).toBe(session.id);
-  expect(arrived.pendingExtensions).toEqual([
+  const arrived = await nextPatchWithOp(socket, "extensions.replace");
+  expect(arrived.patch.sessionId).toBe(session.id);
+  expect(arrived.op.pendingExtensions).toEqual([
     { requestId: "req-ext", kind: "confirm", title: "确认操作" },
   ]);
 
@@ -87,9 +87,9 @@ it("extensionResponse 回传后弹窗从队列移除并推送 extensionUpdate", 
     requestId: "req-ext",
     response: { confirmed: true },
   }));
-  const cleared = await nextOfType(socket, "extensionUpdate");
-  expect(cleared.sessionId).toBe(session.id);
-  expect(cleared.pendingExtensions).toEqual([]);
+  const cleared = await nextPatchWithOp(socket, "extensions.replace");
+  expect(cleared.patch.sessionId).toBe(session.id);
+  expect(cleared.op.pendingExtensions).toEqual([]);
   expect(ctx.manager.getSnapshot(session.id)!.pendingExtensions).toEqual([]);
 
   await delay(50);
@@ -118,8 +118,20 @@ it("未知 requestId 的 extensionResponse 返回 error 帧且连接仍可用", 
 
   // 出错不能断开连接：后续请求仍能得到正常响应。
   socket.send(JSON.stringify({ type: "refreshCommands", sessionId: session.id }));
-  const update = await nextOfType(socket, "commandsUpdate");
-  expect(update.sessionId).toBe(session.id);
+  const update = await nextPatchWithOp(socket, "commands.replace");
+  expect(update.patch.sessionId).toBe(session.id);
   await server.close();
   await ctx.close();
 });
+
+async function nextPatchWithOp(
+  socket: import("ws").default,
+  opName: string,
+): Promise<{ patch: any; op: any }> {
+  for (;;) {
+    const message = await nextMessage(socket);
+    if (message.type !== "patch") continue;
+    const op = message.ops.find((item: any) => item.op === opName);
+    if (op !== undefined) return { patch: message, op };
+  }
+}

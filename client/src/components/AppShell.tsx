@@ -133,7 +133,10 @@ export function AppShell() {
 
   const connection = useSessionStore((state) => state.connection);
   const sessionError = useSessionStore((state) => state.error);
-  const snapshot = useSessionStore((state) => state.snapshot);
+  const view = useSessionStore((state) =>
+    state.visibleId === null ? null : state.views.get(state.visibleId) ?? null,
+  );
+  const protocol = useSessionStore((state) => state.protocol);
   const pendingPromptUnknown = useSessionStore((state) => state.pendingPromptUnknown);
   const connectSession = useSessionStore((state) => state.connect);
   const subscribeSession = useSessionStore((state) => state.subscribe);
@@ -157,7 +160,7 @@ export function AppShell() {
     return ids;
   }, [needsAction]);
 
-  useUnread({ sessions, selectedId: selectedSessionId, snapshot });
+  useUnread({ sessions, selectedId: selectedSessionId, view });
   useNotifications({ sessions, selectedId: selectedSessionId, needsActionIds });
 
   const { width, setWidth } = useSidebarWidth();
@@ -302,10 +305,10 @@ export function AppShell() {
     : sessions.find((session) => session.id === selectedSessionId);
 
   const snapshotMatches =
-    snapshot !== null && selectedSessionId !== null && snapshot.sessionId === selectedSessionId;
+    view !== null && selectedSessionId !== null && view.sessionId === selectedSessionId;
 
   const headerStatus: SessionStatus = snapshotMatches
-    ? snapshot.state.status
+    ? view.state.status
     : selectedSession === undefined
       ? "completed-read"
       : sessionStatus(selectedSession);
@@ -562,12 +565,18 @@ export function AppShell() {
           </div>
         ) : null}
 
+        {protocol === "mismatch" ? (
+          <div role="alert" className="bg-red-950/70 px-4 py-2 text-sm text-red-200">
+            前后端协议版本不一致，请刷新页面。
+          </div>
+        ) : null}
+
         {selectedSession === undefined ? null : (
           <SessionHeader
-            title={snapshotMatches ? snapshot.state.title : selectedSession.title}
+            title={snapshotMatches ? view.state.title : selectedSession.title}
             projectPath={selectedSession.projectPath}
             status={headerStatus}
-            error={snapshotMatches ? snapshot.state.error : selectedSession.lastError}
+            error={snapshotMatches ? view.state.error : selectedSession.lastError}
             onOpenModel={() => setModelPickerOpen(true)}
             onStop={() => abort()}
             onReconnect={() => reconnectSession(selectedSession.id)}
@@ -604,12 +613,12 @@ export function AppShell() {
             )
           ) : snapshotMatches ? (
             <ChatView
-              sessionId={snapshot.sessionId}
+              sessionId={view.sessionId}
               expectedSessionId={selectedSessionId}
-              entries={snapshot.entries}
-              status={snapshot.state.status}
-              error={snapshot.state.error}
-              commands={snapshot.commands}
+              entries={view.entries}
+              status={view.state.status}
+              error={view.state.error}
+              commands={view.commands}
               onReconnect={() => reconnectSession(selectedSession.id)}
               onSend={sendMessage}
               onStop={abort}
@@ -646,7 +655,7 @@ export function AppShell() {
       ) : null}
 
       <ExtensionModals
-        requests={snapshot?.pendingExtensions ?? []}
+        requests={view?.pendingExtensions ?? []}
         onRespond={sendExtensionResponse}
         connection={connection}
       />

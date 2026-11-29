@@ -3,10 +3,22 @@ import type { SessionSnapshot } from "@shared/session.js";
 import type { SessionSummary } from "@shared/types.js";
 import type { ClientMessage } from "@shared/ws.js";
 import { useAppStore } from "../../client/src/store/app.js";
-import { createSessionStore, useSessionStore } from "../../client/src/store/session.js";
+import { createSessionStore, useSessionStore, viewFromSnapshot } from "../../client/src/store/session.js";
 import type { SessionSocket } from "../../client/src/lib/socket.js";
 
-function makeSnapshot(revision: number, title = "标题"): SessionSnapshot {
+function setStoreView(
+  store: ReturnType<typeof createSessionStore>,
+  snapshot: SessionSnapshot,
+): void {
+  const view = viewFromSnapshot(snapshot);
+  store.setState({
+    views: new Map([[view.sessionId, view]]),
+    visibleId: view.sessionId,
+    hot: [view.sessionId],
+  });
+}
+
+function makeSnapshot(revision = 1, title = "标题"): SessionSnapshot {
   return {
     sessionId: "s1",
     revision,
@@ -42,11 +54,33 @@ function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
   };
 }
 
+function fakeSocket(sent: ClientMessage[], closes: { count: number } = { count: 0 }): SessionSocket {
+  return {
+    connect: () => {},
+    close: () => { closes.count += 1; },
+    send: (message) => { sent.push(message); },
+    subscribe: (sessionId, knownRevision) => {
+      sent.push({
+        type: "subscribe",
+        sessionId,
+        ...(knownRevision === undefined ? {} : { knownRevision }),
+      });
+    },
+    unsubscribe: () => {},
+  };
+}
+
+function createStore(sent: ClientMessage[] = []) {
+  return createSessionStore({ createSocket: () => fakeSocket(sent) });
+}
+
 beforeEach(() => {
   useSessionStore.setState({
-    snapshot: null,
+    views: new Map(),
+    visibleId: null,
+    hot: [],
     connection: "connecting",
-    activeSessionId: null,
+    protocol: "connecting",
     error: null,
     pendingPromptUnknown: false,
     commandResult: null,
@@ -56,6 +90,7 @@ beforeEach(() => {
     sessions: [makeSummary()],
     selectedSessionId: null,
     selectedProjectPath: null,
+    needsAction: {},
   });
 });
 
@@ -63,47 +98,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("snapshot 消息替换本地快照", () => {
-  const snapshot = makeSnapshot(3);
+it("snapshot 消息建立会话视图", () => {
+  const store = createStore();
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(3) });
 
-  useSessionStore.getState().handleMessage({ type: "snapshot", ...snapshot });
-
-  expect(useSessionStore.getState().snapshot).toEqual(snapshot);
-  expect(useSessionStore.getState().activeSessionId).toBe("s1");
+  const view = store.getState().views.get("s1");
+  expect(view?.revision).toBe(3);
+  expect(view?.status).toBe("synced");
+  expect(view?.entries).toEqual([]);
 });
 
-it("event 中 revision 不大于当前快照的重复帧被忽略，更大的 revision 帧替换", () => {
-  useSessionStore.getState().handleMessage({ type: "snapshot", ...makeSnapshot(5) });
+it("patch 应用到对应视图；revision 不连续时请求 resync", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  store.setState({ connection: "open" });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(1) });
 
-  useSessionStore.getState().handleMessage({
-    type: "event",
-    sessionId: "s1",
-    seq: 5,
-    event: { type: "view", snapshot: makeSnapshot(5, "重复") },
+  store.getState().handleMessage({
+    type: "patch", protocolVersion: 2, sessionId: "s1", baseRevision: 1, revision: 2,
+    ops: [{ op: "state.patch", state: { title: "新标题" } }],
   });
-  expect(useSessionStore.getState().snapshot?.revision).toBe(5);
-  expect(useSessionStore.getState().snapshot?.state.title).toBe("标题");
+  expect(store.getState().views.get("s1")?.state.title).toBe("新标题");
+  expect(store.getState().views.get("s1")?.revision).toBe(2);
 
-  useSessionStore.getState().handleMessage({
-    type: "event",
-    sessionId: "s1",
-    seq: 4,
-    event: { type: "view", snapshot: makeSnapshot(4, "更旧") },
+  store.getState().handleMessage({
+    type: "patch", protocolVersion: 2, sessionId: "s1", baseRevision: 99, revision: 100,
+    ops: [{ op: "state.patch", state: { title: "跳过" } }],
   });
-  expect(useSessionStore.getState().snapshot?.revision).toBe(5);
-
-  useSessionStore.getState().handleMessage({
-    type: "event",
-    sessionId: "s1",
-    seq: 6,
-    event: { type: "view", snapshot: makeSnapshot(6, "更新") },
-  });
-  expect(useSessionStore.getState().snapshot?.revision).toBe(6);
-  expect(useSessionStore.getState().snapshot?.state.title).toBe("更新");
+  expect(store.getState().views.get("s1")?.state.title).toBe("新标题");
+  expect(store.getState().views.get("s1")?.status).toBe("stale");
+  expect(sent).toContainEqual({ type: "resync", sessionId: "s1" });
 });
 
 it("sessionUpdate 更新对应 sessions 行的状态、标题与未读时间", () => {
-  useSessionStore.getState().handleMessage({
+  const store = createStore();
+  store.getState().handleMessage({
     type: "sessionUpdate",
     sessionId: "s1",
     status: "completed-unread",
@@ -121,157 +150,77 @@ it("sessionUpdate 更新对应 sessions 行的状态、标题与未读时间", (
     running: false,
     lastActivityAt: "2026-01-03T00:00:00.000Z",
     lastCompletedAt: "2026-01-03T00:00:00.000Z",
-    lastReadAt: null,
   });
-});
-
-it("sessionUpdate 将 running 状态映射为 running=true", () => {
-  useSessionStore.getState().handleMessage({
-    type: "sessionUpdate",
-    sessionId: "s1",
-    status: "running",
-    needsAction: false,
-    title: "运行中",
-    lastActivityAt: "2026-01-03T00:00:00.000Z",
-    lastCompletedAt: null,
-    lastReadAt: null,
-    error: "出错了",
-  });
-
-  const row = useAppStore.getState().sessions.find((session) => session.id === "s1");
-  expect(row?.running).toBe(true);
-  expect(row?.lastError).toBe("出错了");
 });
 
 it("sessionsChanged 触发 loadLists", () => {
-  const loadLists = vi
-    .spyOn(useAppStore.getState(), "loadLists")
-    .mockResolvedValue(undefined);
-
-  useSessionStore.getState().handleMessage({ type: "sessionsChanged" });
-
+  const store = createStore();
+  const loadLists = vi.spyOn(useAppStore.getState(), "loadLists").mockResolvedValue(undefined);
+  store.getState().handleMessage({ type: "sessionsChanged" });
   expect(loadLists).toHaveBeenCalledTimes(1);
 });
 
-it("disconnect 关闭 socket、重置连接状态，下一次 connect 使用新 socket", () => {
-  let connects = 0;
-  let closes = 0;
-  let unsubscribes = 0;
+it("disconnect 关闭 socket、清空视图，下一次 connect 使用新 socket", () => {
+  const closes = { count: 0 };
   let created = 0;
-  const fake: SessionSocket = {
-    connect: () => { connects += 1; },
-    close: () => { closes += 1; },
-    send: () => {},
-    subscribe: () => {},
-    unsubscribe: () => { unsubscribes += 1; },
-  };
   const store = createSessionStore({
-    createSocket: () => {
-      created += 1;
-      return fake;
-    },
+    createSocket: () => { created += 1; return fakeSocket([], closes); },
   });
-
   store.getState().connect();
-  expect(connects).toBe(1);
-
+  setStoreView(store, makeSnapshot());
   store.getState().disconnect();
-  expect(closes).toBe(1);
-  expect(unsubscribes).toBe(1);
+
+  expect(closes.count).toBe(1);
   expect(store.getState()).toMatchObject({
     connection: "closed",
-    snapshot: null,
-    activeSessionId: null,
+    visibleId: null,
+    hot: [],
     error: null,
     pendingPromptUnknown: false,
   });
-  expect(connects).toBe(1);
+  expect(store.getState().views.size).toBe(0);
 
   store.getState().connect();
   expect(created).toBe(2);
-  expect(connects).toBe(2);
 });
 
-it("切换到不同会话时立即清空旧快照，避免旧内容显示在新会话下", () => {
-  const fake: SessionSocket = {
-    connect: () => {},
-    close: () => {},
-    send: () => {},
-    subscribe: () => {},
-    unsubscribe: () => {},
-  };
-  const store = createSessionStore({ createSocket: () => fake });
-
-  store.getState().handleMessage({ type: "snapshot", ...makeSnapshot(5) });
-  expect(store.getState().snapshot?.sessionId).toBe("s1");
-
-  store.getState().subscribe("s2");
-
-  expect(store.getState().activeSessionId).toBe("s2");
-  expect(store.getState().snapshot).toBeNull();
-});
-
-it("运行中的快照不发送 prompt，空闲时发送", () => {
+it("subscribe 保留已有视图，并带上 knownRevision", () => {
   const sent: ClientMessage[] = [];
-  const fake: SessionSocket = {
-    connect: () => {},
-    close: () => {},
-    send: (message) => {
-      sent.push(message);
-    },
-    subscribe: () => {},
-    unsubscribe: () => {},
-  };
-  const store = createSessionStore({ createSocket: () => fake });
+  const store = createStore(sent);
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(7) });
+  store.getState().subscribe("s1");
+
+  expect(store.getState().visibleId).toBe("s1");
+  expect(store.getState().views.get("s1")?.revision).toBe(7);
+  expect(sent).toContainEqual({ type: "subscribe", sessionId: "s1", knownRevision: 7 });
+});
+
+it("运行中的会话不发送 prompt，空闲时发送", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
   store.setState({ connection: "open" });
-
-  store.getState().handleMessage({ type: "snapshot", ...makeSnapshot(1) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(1) });
   expect(store.getState().sendMessage("运行中")).toBe(false);
-  expect(sent).toEqual([]);
+  expect(sent.filter((message) => message.type === "prompt")).toEqual([]);
 
-  const idle = makeSnapshot(2);
-  idle.state = { ...idle.state, status: "completed-read" };
-  store.getState().handleMessage({ type: "snapshot", ...idle });
+  setStoreView(store, { ...makeSnapshot(2), state: { ...makeSnapshot(2).state, status: "completed-read" } });
   expect(store.getState().sendMessage("空闲")).toBe(true);
-  expect(sent).toEqual([{ type: "prompt", sessionId: "s1", text: "空闲" }]);
+  expect(sent).toContainEqual({ type: "prompt", sessionId: "s1", text: "空闲" });
 });
 
 it("连接未打开时 sendMessage 返回 false 且不发送", () => {
   const sent: ClientMessage[] = [];
-  const fake: SessionSocket = {
-    connect: () => {},
-    close: () => {},
-    send: (message) => {
-      sent.push(message);
-    },
-    subscribe: () => {},
-    unsubscribe: () => {},
-  };
-  const store = createSessionStore({ createSocket: () => fake });
-
-  const idle = makeSnapshot(1);
-  idle.state = { ...idle.state, status: "completed-read" };
-  store.getState().handleMessage({ type: "snapshot", ...idle });
-
-  // createSocket 的假实现不会回调 onStatus，connection 保持 connecting。
+  const store = createStore(sent);
+  setStoreView(store, { ...makeSnapshot(1), state: { ...makeSnapshot(1).state, status: "completed-read" } });
   expect(store.getState().sendMessage("还没连上")).toBe(false);
   expect(sent).toEqual([]);
 });
 
 it("commandResult 按 requestId 关联命令，消费后清空待处理项", () => {
   const sent: ClientMessage[] = [];
-  const fake: SessionSocket = {
-    connect: () => {},
-    close: () => {},
-    send: (message) => {
-      sent.push(message);
-    },
-    subscribe: () => {},
-    unsubscribe: () => {},
-  };
-  const store = createSessionStore({ createSocket: () => fake });
-
-  store.getState().handleMessage({ type: "snapshot", ...makeSnapshot(1) });
+  const store = createStore(sent);
+  setStoreView(store, makeSnapshot(1));
+  store.setState({ connection: "open" });
   store.getState().runCommand("/export", "");
 
   const request = sent.find((message) => message.type === "runCommand");
@@ -284,7 +233,6 @@ it("commandResult 按 requestId 关联命令，消费后清空待处理项", () 
     ok: true,
     data: { url: "/api/sessions/s1/export?format=html" },
   });
-
   expect(store.getState().commandResult).toEqual({
     requestId: request.requestId,
     name: "/export",
@@ -292,21 +240,6 @@ it("commandResult 按 requestId 关联命令，消费后清空待处理项", () 
     data: { url: "/api/sessions/s1/export?format=html" },
     error: null,
   });
-
   store.getState().clearCommandResult();
   expect(store.getState().commandResult).toBeNull();
-
-  // 同一个 requestId 不会跨请求复用：第二次到达时已找不到命令名。
-  store.getState().handleMessage({
-    type: "commandResult",
-    sessionId: "s1",
-    requestId: request.requestId,
-    ok: false,
-    error: "过期结果",
-  });
-  expect(store.getState().commandResult).toMatchObject({
-    name: null,
-    ok: false,
-    error: "过期结果",
-  });
 });

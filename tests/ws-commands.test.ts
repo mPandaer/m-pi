@@ -112,12 +112,12 @@ it("/reload 运行中被拒绝，空闲后成功并刷新命令表", async () =>
   expect(ctx.manager.getSnapshot(session.id)!.state.status).not.toBe("running");
 
   const resultPromise = waitFor(socket, "commandResult");
-  const commandsPromise = waitFor(socket, "commandsUpdate");
+  const commandsPromise = nextPatchWithOp(socket, "commands.replace");
   runCommand(socket, session.id, "req-reload", "/reload");
   const [result, update] = await Promise.all([resultPromise, commandsPromise]);
   expect(result).toMatchObject({ requestId: "req-reload", ok: true });
-  expect(update.sessionId).toBe(session.id);
-  expect(update.commands.map((command: { name: string }) => command.name)).toContain("/reload");
+  expect(update.patch.sessionId).toBe(session.id);
+  expect(update.op.commands.map((command: { name: string }) => command.name)).toContain("/reload");
 
   await server.close();
   await ctx.close();
@@ -139,9 +139,9 @@ it("手动输入 TUI 独有命令被拦截", async () => {
 
 it("未知 /xxx 仍按普通文本发送", async () => {
   const { ctx, server, socket, session } = await setup();
-  const eventPromise = waitFor(socket, "event");
+  const patchPromise = waitFor(socket, "patch");
   socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "/deploy 生产" }));
-  await eventPromise;
+  await patchPromise;
   const entries = ctx.manager.getSnapshot(session.id)!.entries;
   expect(entries.some((entry) => entry.type === "user" && entry.text === "/deploy 生产")).toBe(true);
   await server.close();
@@ -151,9 +151,21 @@ it("未知 /xxx 仍按普通文本发送", async () => {
 it("refreshCommands 返回合并后的命令表", async () => {
   const { ctx, server, socket, session } = await setup();
   socket.send(JSON.stringify({ type: "refreshCommands", sessionId: session.id }));
-  const update = await nextOfType(socket, "commandsUpdate");
-  expect(update.sessionId).toBe(session.id);
-  expect(update.commands.map((command: { name: string }) => command.name)).toContain("/new");
+  const update = await nextPatchWithOp(socket, "commands.replace");
+  expect(update.patch.sessionId).toBe(session.id);
+  expect(update.op.commands.map((command: { name: string }) => command.name)).toContain("/new");
   await server.close();
   await ctx.close();
 });
+
+async function nextPatchWithOp(
+  socket: import("ws").default,
+  opName: string,
+): Promise<{ patch: any; op: any }> {
+  for (;;) {
+    const message = await nextMessage(socket);
+    if (message.type !== "patch") continue;
+    const op = message.ops.find((item: any) => item.op === opName);
+    if (op !== undefined) return { patch: message, op };
+  }
+}

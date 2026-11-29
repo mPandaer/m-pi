@@ -28,14 +28,14 @@ function context() {
   return { dir, project, db, manager };
 }
 
-it("subscribe 收到 view 事件，且 revision 单调递增", async () => {
+it("subscribe 收到 ops 事件，且 revision 单调递增", async () => {
   const ctx = context();
   const events: any[] = [];
   const off = ctx.manager.subscribe((e) => events.push(e));
   const session = await ctx.manager.create({ projectPath: ctx.project });
   await ctx.manager.prompt(session.id, "hi");
-  expect(events.filter((e) => e.type === "view").length).toBeGreaterThan(0);
-  const revisions = events.filter((e) => e.type === "view" && e.sessionId === session.id).map((e) => e.snapshot.revision);
+  expect(events.filter((e) => e.type === "ops").length).toBeGreaterThan(0);
+  const revisions = events.filter((e) => e.type === "ops" && e.sessionId === session.id).map((e) => e.revision);
   expect(revisions).toEqual([...revisions].sort((a, b) => a - b));
   off();
   await ctx.manager.shutdown();

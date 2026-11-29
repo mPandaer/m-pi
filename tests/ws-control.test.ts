@@ -19,11 +19,12 @@ async function setupSubscribed() {
   return { ctx, server, socket, session };
 }
 
-it("prompt 经 WebSocket 发送并推送事件", async () => {
+it("prompt 经 WebSocket 发送并推送 patch", async () => {
   const { ctx, server, socket, session } = await setupSubscribed();
   socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "hi" }));
-  const event = await nextOfType(socket, "event");
-  expect(event).toMatchObject({ sessionId: session.id, event: { type: "view" } });
+  const patch = await nextOfType(socket, "patch");
+  expect(patch.sessionId).toBe(session.id);
+  expect(Array.isArray(patch.ops)).toBe(true);
   expect(ctx.manager.getSnapshot(session.id)!.entries.some((e) => e.type === "user" && e.text === "hi")).toBe(true);
   await server.close();
   await ctx.close();
