@@ -258,6 +258,91 @@ it("unmanaged 接管先 dry-run，确认后再次写入", async () => {
   fetchMock.mockRestore();
 });
 
+it("drift 覆盖提交完整供应商列表与 revision", async () => {
+  const drift: ProvidersResponse = {
+    file: { path: "/a/models.json", state: "drift", revision: "sha256:drift" },
+    providers: [initialProvider()],
+    external: [],
+    backups: [],
+    sources: { relay: { m1: { contextWindow: "catalog" } } },
+  };
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    jsonResponse({
+      file: { path: "/a/models.json", state: "managed", revision: "sha256:next" },
+      warnings: [],
+      affectedSessions: [],
+    }),
+  );
+
+  render(<ProviderSettings loadOverview={async () => drift} />);
+  await userEvent.click(await screen.findByRole("button", { name: "覆盖" }));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+  const [url, init] = fetchMock.mock.calls[0];
+  expect(url).toBe("/api/providers/overwrite");
+  const body = JSON.parse(String(init?.body)) as {
+    providers: ProviderConfig[];
+    revision: string;
+    sources: Record<string, unknown>;
+  };
+  expect(body.revision).toBe("sha256:drift");
+  expect(body.providers).toEqual(drift.providers);
+  expect(body.sources).toEqual(drift.sources);
+  fetchMock.mockRestore();
+});
+
+it("解锁后改标识：保存新标识并选中改名后的供应商", async () => {
+  const first: ProvidersResponse = {
+    file: { path: "/a/models.json", state: "managed", revision: "sha256:r1" },
+    providers: [initialProvider()],
+    external: [],
+    backups: [],
+    sources: {},
+  };
+  const renamedProvider: ProviderConfig = {
+    ...initialProvider(),
+    id: "renamed",
+    name: "Renamed",
+  };
+  const renamedOverview: ProvidersResponse = {
+    ...first,
+    file: { ...first.file, revision: "sha256:r2" },
+    providers: [renamedProvider],
+  };
+  let loads = 0;
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    jsonResponse({ file: renamedOverview.file, warnings: [], affectedSessions: [] }),
+  );
+
+  render(
+    <ProviderSettings
+      loadOverview={async () => {
+        loads += 1;
+        return loads === 1 ? first : renamedOverview;
+      }}
+    />,
+  );
+
+  await userEvent.click(await screen.findByRole("button", { name: /Relay/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "编辑" }));
+  expect(screen.getByLabelText("标识")).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "修改标识" }));
+  await userEvent.click(screen.getByRole("button", { name: "确认修改标识" }));
+  const idInput = screen.getByLabelText("标识");
+  await userEvent.clear(idInput);
+  await userEvent.type(idInput, "renamed");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+  const [url, init] = fetchMock.mock.calls[0];
+  expect(url).toBe("/api/providers/relay");
+  const body = JSON.parse(String(init?.body)) as { provider: ProviderConfig };
+  expect(body.provider.id).toBe("renamed");
+
+  expect(await screen.findByText("renamed")).toBeInTheDocument();
+  fetchMock.mockRestore();
+});
+
 function initialProvider(): ProviderConfig {
   return {
     id: "relay",

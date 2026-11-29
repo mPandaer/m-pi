@@ -10,6 +10,7 @@ import {
   createProvider,
   deleteProvider,
   fetchProviders,
+  overwriteProviders,
   restoreProviderBackup,
   takeoverProviders,
   updateProvider,
@@ -184,6 +185,11 @@ export function ProviderSettings({
   const [takeover, setTakeover] = useState<TakeoverPreview | null>(null);
   const [showBackups, setShowBackups] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingEdit, setPendingEdit] = useState<{
+    id: string;
+    provider: ProviderConfig;
+    sources: ProviderSources;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -291,18 +297,10 @@ export function ProviderSettings({
     if (subject?.kind !== "provider" || revision === null) {
       throw new Error("当前文件不可写");
     }
-    // 服务端保存时以原标识为准，避免旧会话里的模型选择被改写。
     const originalId = subject.provider.id;
-    const providerSources = nextSources[provider.id];
-    const normalizedSources: ProviderSources =
-      providerSources === undefined ? {} : { [originalId]: providerSources };
-    await updateProvider(
-      originalId,
-      { ...provider, id: originalId },
-      revision,
-      normalizedSources,
-    );
-    setSelectedKey(providerKey(originalId));
+    await updateProvider(originalId, provider, revision, nextSources);
+    setPendingEdit(null);
+    setSelectedKey(providerKey(provider.id));
     reload();
   }
 
@@ -311,8 +309,22 @@ export function ProviderSettings({
       throw new Error("当前文件不可写");
     }
     await deleteProvider(subject.provider.id, revision);
+    setPendingEdit(null);
     setSelectedKey(null);
     reload();
+  }
+
+  function selectProvider(key: string | null): void {
+    setSelectedKey(key);
+    setPendingEdit(null);
+  }
+
+  function handleDraftChange(
+    provider: ProviderConfig,
+    nextSources: ProviderSources,
+  ): void {
+    if (subject?.kind !== "provider") return;
+    setPendingEdit({ id: subject.provider.id, provider, sources: nextSources });
   }
 
   async function overwriteDrift(): Promise<void> {
@@ -321,14 +333,20 @@ export function ProviderSettings({
       setActionError("当前文件不可写");
       return;
     }
-    const target = subject?.kind === "provider" ? subject.provider : overview.providers[0];
-    if (target === undefined) {
-      setActionError("没有可写入的供应商配置");
-      return;
+    // 完整列表 = 已加载的 overview + 尚未保存的当前编辑草稿。
+    const nextProviders = overview.providers.map((existing) =>
+      (pendingEdit !== null && pendingEdit.id === existing.id
+        ? pendingEdit.provider
+        : existing));
+    const nextSources: ProviderSources = { ...overview.sources };
+    if (pendingEdit !== null) {
+      delete nextSources[pendingEdit.id];
+      const draftSources = pendingEdit.sources[pendingEdit.provider.id];
+      if (draftSources !== undefined) nextSources[pendingEdit.provider.id] = draftSources;
     }
     try {
-      // 保存接口会再次备份；服务端可能因 drift 拒绝并返回原因。
-      await updateProvider(target.id, target, revision);
+      await overwriteProviders(nextProviders, revision, nextSources);
+      setPendingEdit(null);
       reload();
     } catch (overwriteError) {
       setActionError(errorMessage(overwriteError));
@@ -416,7 +434,7 @@ export function ProviderSettings({
             external={data.external}
             selectedKey={selectedKey}
             sources={sources}
-            onSelect={setSelectedKey}
+            onSelect={selectProvider}
           />
         </div>
         <div className="min-w-0 flex-1 overflow-y-auto">
@@ -440,6 +458,8 @@ export function ProviderSettings({
               existingIds={existingIds}
               onSave={canEdit ? saveExistingProvider : undefined}
               onDelete={canEdit ? deleteSelectedProvider : undefined}
+              onDraftChange={canEdit ? handleDraftChange : undefined}
+              onDraftDiscard={canEdit ? () => setPendingEdit(null) : undefined}
             />
           )}
         </div>

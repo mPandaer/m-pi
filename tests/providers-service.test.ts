@@ -452,3 +452,130 @@ it("还原回读失败时用 before-restore 备份回滚", async () => {
   expect((await service.listBackups()).some((backup) => backup.reason === "before-restore"))
     .toBe(true);
 });
+
+it("drift 时 overwrite 用完整列表覆盖并留 overwrite-external 备份", async () => {
+  const probe = mutableProbe(["relay/m1"]);
+  const service = makeService({ fileText: null, probe });
+  await service.takeover({ dryRun: false, revision: null });
+  const baseRevision = (await service.getOverview()).file.revision!;
+  await service.create(
+    { ...myrelayProvider, id: "relay", apiKey: "sk-test" },
+    baseRevision,
+    { relay: { m1: { contextWindow: "provider" } } },
+  );
+
+  const external = readFileSync(file, "utf8").replace("\"providers\"", "\"providers\" ");
+  writeFileSync(file, external);
+  expect((await service.getOverview()).file.state).toBe("drift");
+  const driftRevision = (await service.getOverview()).file.revision!;
+
+  probe.next = new Set(["renamed/m1"]);
+  const sources: ProviderSources = { renamed: { m1: { contextWindow: "catalog" } } };
+  const result = await service.overwrite(
+    [{ ...myrelayProvider, id: "renamed", apiKey: "sk-test" }],
+    driftRevision,
+    sources,
+  );
+
+  expect(result.file.state).toBe("managed");
+  expect(result.warnings).toEqual([]);
+  expect((await service.listBackups()).some((backup) => backup.reason === "overwrite-external"))
+    .toBe(true);
+  expect((await service.getProvider("renamed"))?.name).toBe("My Relay");
+  expect((await service.getOverview()).sources).toEqual(sources);
+  expect(readFileSync(file, "utf8")).not.toContain("\"providers\" ");
+});
+
+it("非 drift 状态 overwrite 返回 409 conflict；旧 revision 也拒绝", async () => {
+  const service = makeService({ fileText: null });
+  await service.takeover({ dryRun: false, revision: null });
+  const revision = (await service.getOverview()).file.revision!;
+  await expect(service.overwrite([myrelayProvider], revision))
+    .rejects.toMatchObject({ code: "conflict" });
+
+  await service.create(myrelayProvider, revision);
+  const drift = (await service.getOverview()).file.revision!;
+  writeFileSync(file, readFileSync(file, "utf8").replace("\"providers\"", "\"providers\" "));
+  await expect(service.overwrite([myrelayProvider], drift))
+    .rejects.toMatchObject({ code: "conflict" });
+});
+
+it("overwrite 回读失败时还原 drift 文件与状态", async () => {
+  const probe = mutableProbe(["relay/m1"]);
+  const service = makeService({ fileText: null, probe });
+  await service.takeover({ dryRun: false, revision: null });
+  const revision = (await service.getOverview()).file.revision!;
+  await service.create({ ...myrelayProvider, id: "relay", apiKey: "sk-test" }, revision);
+
+  const external = readFileSync(file, "utf8").replace("\"providers\"", "\"providers\" ");
+  writeFileSync(file, external);
+  const driftRevision = (await service.getOverview()).file.revision!;
+  probe.next = new Set();
+
+  await expect(
+    service.overwrite([{ ...myrelayProvider, id: "relay", apiKey: "sk-test" }], driftRevision),
+  ).rejects.toMatchObject({ code: "readback-failed" });
+
+  expect(readFileSync(file, "utf8")).toBe(external);
+  expect((await service.getOverview()).file.state).toBe("drift");
+});
+
+it("update 改标识会迁移供应商与 sources", async () => {
+  const service = makeService({ fileText: null });
+  await service.takeover({ dryRun: false, revision: null });
+  const revision = (await service.getOverview()).file.revision!;
+  await service.create(myrelayProvider, revision, {
+    myrelay: { m1: { contextWindow: "provider" } },
+  });
+  const nextRevision = (await service.getOverview()).file.revision!;
+
+  const result = await service.update(
+    "myrelay",
+    { ...myrelayProvider, id: "renamed", name: "Renamed" },
+    nextRevision,
+  );
+
+  expect(result.file.state).toBe("managed");
+  expect(await service.getProvider("myrelay")).toBeNull();
+  expect((await service.getProvider("renamed"))?.name).toBe("Renamed");
+  expect((await service.getOverview()).sources)
+    .toEqual({ renamed: { m1: { contextWindow: "provider" } } });
+  expect((await service.listBackups()).some((backup) => backup.reason === "save")).toBe(true);
+});
+
+it("update 改标识时请求里的 sources 覆盖迁移后的来源", async () => {
+  const service = makeService({ fileText: null });
+  await service.takeover({ dryRun: false, revision: null });
+  const revision = (await service.getOverview()).file.revision!;
+  await service.create(myrelayProvider, revision, {
+    myrelay: { m1: { contextWindow: "provider" } },
+  });
+  const nextRevision = (await service.getOverview()).file.revision!;
+
+  await service.update(
+    "myrelay",
+    { ...myrelayProvider, id: "renamed" },
+    nextRevision,
+    { renamed: { m1: { contextWindow: "catalog" } } },
+  );
+
+  expect((await service.getOverview()).sources)
+    .toEqual({ renamed: { m1: { contextWindow: "catalog" } } });
+});
+
+it("update 改标识冲突或非法返回 validation-failed", async () => {
+  const service = makeService({ fileText: null });
+  await service.takeover({ dryRun: false, revision: null });
+  let revision = (await service.getOverview()).file.revision!;
+  await service.create({ ...myrelayProvider, id: "relaya" }, revision);
+  revision = (await service.getOverview()).file.revision!;
+  await service.create({ ...myrelayProvider, id: "relayb" }, revision);
+  revision = (await service.getOverview()).file.revision!;
+
+  await expect(service.update("relaya", { ...myrelayProvider, id: "relayb" }, revision))
+    .rejects.toMatchObject({ code: "validation-failed" });
+  await expect(service.update("relaya", { ...myrelayProvider, id: "openai" }, revision))
+    .rejects.toMatchObject({ code: "validation-failed" });
+  await expect(service.update("relaya", { ...myrelayProvider, id: "Bad Id" }, revision))
+    .rejects.toMatchObject({ code: "validation-failed" });
+});

@@ -17,6 +17,9 @@ export interface ProviderDetailProps {
   /** 传入时才允许编辑；只读状态（unmanaged/invalid/absent）不要传。 */
   onSave?(provider: ProviderConfig, sources: ProviderSources): Promise<void>;
   onDelete?(id: string): Promise<void>;
+  /** 编辑中的草稿，供 drift 覆盖时带上未保存修改。 */
+  onDraftChange?(provider: ProviderConfig, sources: ProviderSources): void;
+  onDraftDiscard?(): void;
   reservedIds?: ReadonlySet<string>;
   existingIds?: ReadonlySet<string>;
 }
@@ -50,6 +53,8 @@ export function ProviderDetail({
   sources,
   onSave,
   onDelete,
+  onDraftChange,
+  onDraftDiscard,
   reservedIds,
   existingIds,
 }: ProviderDetailProps) {
@@ -69,14 +74,20 @@ export function ProviderDetail({
         onSave={async (next, nextSources) => {
           await onSave(next, nextSources);
           setEditing(false);
+          onDraftDiscard?.();
         }}
-        onCancel={() => setEditing(false)}
+        onCancel={() => {
+          setEditing(false);
+          onDraftDiscard?.();
+        }}
+        onDraftChange={onDraftChange}
         onDelete={
           onDelete === undefined
             ? undefined
             : async () => {
                 await onDelete(provider.id);
                 setEditing(false);
+                onDraftDiscard?.();
               }
         }
       />

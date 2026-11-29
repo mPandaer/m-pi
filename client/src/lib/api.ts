@@ -122,6 +122,19 @@ export function deleteProvider(id: string, revision: string): Promise<SaveResult
   return api<SaveResult>("DELETE", `/api/providers/${encodeURIComponent(id)}`, { revision });
 }
 
+/** drift 状态下用完整列表覆盖外部修改；服务端会先备份 `overwrite-external`。 */
+export function overwriteProviders(
+  providers: ProviderConfig[],
+  revision: string,
+  sources?: ProviderSources,
+): Promise<SaveResult> {
+  return api<SaveResult>(
+    "POST",
+    "/api/providers/overwrite",
+    sources === undefined ? { providers, revision } : { providers, revision, sources },
+  );
+}
+
 export function listProviderBackups(): Promise<BackupInfo[]> {
   return api<BackupInfo[]>("GET", "/api/providers/backups");
 }

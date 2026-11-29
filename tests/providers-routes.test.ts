@@ -50,6 +50,7 @@ function stubService(overrides: Partial<ProviderService> = {}): ProviderService 
     restore: async () => emptyOverview,
     create: async () => saveResult,
     update: async () => saveResult,
+    overwrite: async () => saveResult,
     remove: async () => saveResult,
     ...overrides,
   };
@@ -321,6 +322,44 @@ it("create/update/delete 校验 body 并透传参数", async () => {
     expect(res.statusCode).toBe(400);
     expect(res.json().error.code).toBe("invalid-body");
   }
+  await ctx.close();
+});
+
+it("POST /api/providers/overwrite 要求 Origin 并透传完整列表", async () => {
+  const overwrite = vi.fn(async () => saveResult);
+  const ctx = makeTestContext({ providerService: stubService({ overwrite }) });
+  const cookie = await login(ctx.app);
+  const sources = { relay: { m1: { contextWindow: "catalog" as const } } };
+  const payload = { providers: [relay], revision: "sha256:r1", sources };
+
+  const noOrigin = await ctx.app.inject({
+    method: "POST",
+    url: "/api/providers/overwrite",
+    headers: { cookie },
+    payload,
+  });
+  expect(noOrigin.statusCode).toBe(403);
+  expect(noOrigin.json().error.code).toBe("origin-required");
+  expect(overwrite).not.toHaveBeenCalled();
+
+  const ok = await ctx.app.inject({
+    method: "POST",
+    url: "/api/providers/overwrite",
+    headers: { cookie, origin: ORIGIN, host: HOST },
+    payload,
+  });
+  expect(ok.statusCode).toBe(200);
+  expect(ok.json()).toEqual(saveResult);
+  expect(overwrite).toHaveBeenCalledWith([relay], "sha256:r1", sources);
+
+  const bad = await ctx.app.inject({
+    method: "POST",
+    url: "/api/providers/overwrite",
+    headers: { cookie, origin: ORIGIN, host: HOST },
+    payload: { providers: relay, revision: "sha256:r1" },
+  });
+  expect(bad.statusCode).toBe(400);
+  expect(bad.json().error.code).toBe("invalid-body");
   await ctx.close();
 });
 

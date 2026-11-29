@@ -81,6 +81,12 @@ export interface ProviderService {
     revision: string,
     sources?: ProviderSources,
   ): Promise<SaveResult>;
+  /** drift 状态下用完整列表覆盖外部修改；先备份为 `overwrite-external`。 */
+  overwrite(
+    providers: ProviderConfig[],
+    revision: string,
+    sources?: ProviderSources,
+  ): Promise<SaveResult>;
   remove(id: string, revision: string): Promise<SaveResult>;
 }
 
@@ -536,6 +542,14 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     sources?: ProviderSources;
   }
 
+  interface DriftSnapshot {
+    hash: string;
+    schema: string;
+    providerIds: Set<string>;
+    sources?: ProviderSources;
+    stateRecord: FileStateRecord | undefined;
+  }
+
   /** 保存前读取并校验当前可写状态；任何非 managed 或 revision 不符都拒绝。 */
   function readManagedSnapshot(revision: string): ManagedSnapshot {
     const current = readCurrentFile(file, statePath);
@@ -570,6 +584,85 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       providerIds: new Set(Object.keys(parsed.providers)),
       sources: record?.sources,
     };
+  }
+
+  /** drift 状态快照：覆盖只允许用在外部修改后的文件上，并要求 revision 仍是最新。 */
+  function readDriftSnapshot(revision: string): DriftSnapshot {
+    const current = readCurrentFile(file, statePath);
+    if (current.info.state === "invalid") {
+      throw new HttpError(
+        422,
+        "file-invalid",
+        current.info.error ?? "models.json 不是有效的配置对象",
+      );
+    }
+    if (current.info.state !== "drift") {
+      throw new HttpError(409, "conflict", "只有外部修改（drift）状态才能覆盖");
+    }
+    const parsed = current.contents?.parsed;
+    if (!isRecord(parsed) || !isRecord(parsed.providers)) {
+      throw new HttpError(422, "file-invalid", "models.json 不是有效的配置对象");
+    }
+    const hash = current.info.revision;
+    if (hash === null || revision !== hash) {
+      throw new HttpError(409, "conflict", "文件已再次被修改，请重新加载");
+    }
+    const record = getFileRecord(readStateFile(statePath), file);
+    return {
+      hash,
+      schema: typeof parsed.$schema === "string"
+        ? parsed.$schema
+        : DEFAULT_MODELS_SCHEMA_URL,
+      providerIds: new Set(Object.keys(parsed.providers)),
+      sources: record?.sources,
+      stateRecord: record,
+    };
+  }
+
+  /** 改标识时把旧标识的来源整体搬到新标识。 */
+  function moveProviderSources(
+    sources: ProviderSources | undefined,
+    from: string,
+    to: string,
+  ): ProviderSources | undefined {
+    if (sources === undefined || from === to) return sources;
+    const next: ProviderSources = { ...sources };
+    const entry = next[from];
+    delete next[from];
+    if (entry !== undefined) next[to] = entry;
+    return next;
+  }
+
+  /** 回滚到覆盖前的状态记录（保留 drift 指纹，而不是把外部内容标成 managed）。 */
+  function restoreStateRecord(record: FileStateRecord | undefined): void {
+    const state = readStateFile(statePath);
+    if (record === undefined) delete state.files[file];
+    else setFileRecord(state, file, record);
+    writeStateFileAtomic(statePath, state);
+  }
+
+  /** 覆盖请求里的完整列表必须自带唯一 id。 */
+  function assertUniqueProviderIds(providers: ProviderConfig[]): void {
+    const seen = new Set<string>();
+    const issues: ValidationIssue[] = [];
+    providers.forEach((provider, index) => {
+      if (seen.has(provider.id)) {
+        issues.push({
+          level: "error",
+          path: `providers[${index}].id`,
+          message: "供应商标识重复",
+        });
+      }
+      seen.add(provider.id);
+    });
+    if (issues.length > 0) {
+      throw new HttpError(
+        400,
+        "validation-failed",
+        issues.map((issue) => `${issue.path}: ${issue.message}`).join("；"),
+        issues,
+      );
+    }
   }
 
   function affectedSessions(): string[] {
@@ -688,9 +781,79 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const snapshot = readManagedSnapshot(revision);
       const index = snapshot.providers.findIndex((existing) => existing.id === id);
       if (index < 0) throw new HttpError(404, "not-found", "供应商不存在");
+
+      const clean = stripSources(provider);
+      const newId = clean.id;
+      const renaming = newId !== id;
+      if (renaming && snapshot.providerIds.has(newId)) {
+        throw new HttpError(
+          400,
+          "validation-failed",
+          "id: 已存在同名供应商",
+          [{ level: "error", path: "id", message: "已存在同名供应商" }],
+        );
+      }
+
       const next = snapshot.providers.map((existing, current) =>
-        (current === index ? stripSources({ ...provider, id }) : existing));
-      return saveSnapshot(snapshot, next, sources);
+        (current === index ? clean : existing));
+      // 改标识时把旧来源搬到新标识；请求里的 sources 继续保持新标识。
+      const saveSnapshotBase = renaming
+        ? { ...snapshot, sources: moveProviderSources(snapshot.sources, id, newId) }
+        : snapshot;
+      return saveSnapshot(
+        saveSnapshotBase,
+        next,
+        sources,
+        renaming ? [id] : [],
+      );
+    });
+  }
+
+  async function overwrite(
+    providers: ProviderConfig[],
+    revision: string,
+    sources?: ProviderSources,
+  ): Promise<SaveResult> {
+    return serialized(async () => {
+      const snapshot = readDriftSnapshot(revision);
+      const clean = providers.map(stripSources);
+      assertUniqueProviderIds(clean);
+      validateAll(clean, new Set(clean.map((provider) => provider.id)));
+
+      const text = serializeModelsFile(clean, snapshot.schema);
+      const backupPath = backupModelsFile(file, backupDir, "overwrite-external", now());
+      if (!writeIfUnchanged(file, snapshot.hash, text)) {
+        throw new HttpError(409, "conflict", "文件已再次被修改，请重新加载");
+      }
+
+      const nextIds = new Set(clean.map((provider) => provider.id));
+      const removedIds = [...snapshot.providerIds].filter((id) => !nextIds.has(id));
+      writeSaveFingerprint(
+        statePath,
+        file,
+        text,
+        now(),
+        mergeSources(snapshot.sources, sources, removedIds),
+      );
+
+      const outcome = await verifyReadback(probe, collectWrittenProviders(JSON.parse(text)));
+      if (outcome.failures.length > 0) {
+        restoreBackup(backupPath, file);
+        restoreStateRecord(snapshot.stateRecord);
+        throw new HttpError(
+          422,
+          "readback-failed",
+          `回读失败：供应商 ${outcome.failures.join("、")} 在覆盖后不可见（apiKey 为字面量），`
+            + "已还原覆盖前的文件",
+          { providers: outcome.failures },
+        );
+      }
+
+      return {
+        file: readCurrentFile(file, statePath).info,
+        warnings: unresolvedWarnings("已覆盖", outcome.unresolved),
+        affectedSessions: affectedSessions(),
+      };
     });
   }
 
@@ -773,6 +936,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     restore,
     create,
     update,
+    overwrite,
     remove,
   };
 }

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import type {
   ModelCost,
   ProviderApi,
@@ -51,6 +51,8 @@ export interface ProviderFormProps {
   onSave(provider: ProviderConfig, sources: ProviderSources): Promise<void>;
   onCancel(): void;
   onDelete?(): Promise<void>;
+  /** 编辑中的草稿，供 drift 覆盖时带上未保存修改。 */
+  onDraftChange?(provider: ProviderConfig, sources: ProviderSources): void;
 }
 
 function messageOf(error: unknown): string {
@@ -139,6 +141,7 @@ export function ProviderForm({
   onSave,
   onCancel,
   onDelete,
+  onDraftChange,
 }: ProviderFormProps) {
   const [name, setName] = useState(initial?.name ?? "");
   const [id, setId] = useState(initial?.id ?? "");
@@ -158,6 +161,8 @@ export function ProviderForm({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [idUnlocked, setIdUnlocked] = useState(initial === null);
+  const [confirmUnlock, setConfirmUnlock] = useState(false);
 
   const idIssue = ((): string | null => {
     if (id === "") return "标识不能为空";
@@ -266,6 +271,12 @@ export function ProviderForm({
     }
   }
 
+  useEffect(() => {
+    onDraftChange?.(buildProvider(), buildSources(id.trim(), models, providerSources));
+    // 草稿回调只随表单值变化触发；回调本身的变化不重置草稿。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [name, id, api, baseUrl, apiKey, models, providerAdvanced]);
+
   return (
     <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4 p-4">
       <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
@@ -288,15 +299,50 @@ export function ProviderForm({
           <input
             id="provider-id"
             value={id}
+            disabled={!idUnlocked}
             onChange={(event) => handleId(event.target.value)}
-            className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 font-mono text-sm text-neutral-200 outline-none focus:border-neutral-500"
+            className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 font-mono text-sm text-neutral-200 outline-none focus:border-neutral-500 disabled:cursor-not-allowed disabled:opacity-60"
           />
           {idIssue === null ? null : (
             <p role="alert" className="mt-1 text-xs text-red-300">
               {idIssue}
             </p>
           )}
-          {initial !== null && id !== initial.id ? (
+          {initial !== null && !idUnlocked && !confirmUnlock ? (
+            <button
+              type="button"
+              onClick={() => setConfirmUnlock(true)}
+              className="mt-1 rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
+            >
+              修改标识
+            </button>
+          ) : null}
+          {confirmUnlock ? (
+            <div
+              role="alertdialog"
+              className="mt-1 flex flex-wrap items-center gap-2 text-xs text-amber-300"
+            >
+              <span>修改标识会让旧会话里的模型选择失效。确认继续？</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIdUnlocked(true);
+                  setConfirmUnlock(false);
+                }}
+                className="rounded border border-amber-700 px-2 py-0.5 hover:bg-amber-950"
+              >
+                确认修改标识
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmUnlock(false)}
+                className="rounded border border-neutral-700 px-2 py-0.5 text-neutral-300 hover:bg-neutral-800"
+              >
+                取消
+              </button>
+            </div>
+          ) : null}
+          {initial !== null && idUnlocked ? (
             <p className="mt-1 text-xs text-amber-300">
               修改标识会让旧会话里的模型选择失效。
             </p>

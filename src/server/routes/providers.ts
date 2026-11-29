@@ -59,6 +59,18 @@ function requireProvider(body: Body): ProviderConfig {
   return provider as unknown as ProviderConfig;
 }
 
+/** 覆盖请求必须带完整列表；逐条语义校验归 service。 */
+function requireProviders(body: Body): ProviderConfig[] {
+  const providers = body.providers;
+  if (!Array.isArray(providers)) {
+    throw new HttpError(400, "invalid-body", "providers 必须是数组");
+  }
+  if (providers.some((provider) => !isRecord(provider))) {
+    throw new HttpError(400, "invalid-body", "providers 里的每一项必须是对象");
+  }
+  return providers as unknown as ProviderConfig[];
+}
+
 function optionalSources(body: Body): ProviderSources | undefined {
   const sources = body.sources;
   if (sources === undefined) return undefined;
@@ -118,6 +130,14 @@ export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRoute
       ...(dryRun === undefined ? {} : { dryRun }),
       ...(revision === undefined ? {} : { revision }),
     });
+  });
+
+  app.post("/api/providers/overwrite", async (request) => {
+    const body = readBody(request.body);
+    const providers = requireProviders(body);
+    const revision = requireString(body, "revision");
+    const sources = optionalSources(body);
+    return service.overwrite(providers, revision, sources);
   });
 
   app.post("/api/providers", async (request) => {
