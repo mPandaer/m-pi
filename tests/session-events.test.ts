@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createViewState, reducePiLine } from "../src/server/sessions/events.js";
+import { createViewState, finalizePending, reducePiLine } from "../src/server/sessions/events.js";
 
 it("handled 系统行不进入运行态，随后 agent_start 进入运行态", () => {
   const state = createViewState();
@@ -249,6 +249,20 @@ it("工具结束合并 arguments 与 result，命令在完成后仍可读", () =
     arguments: { command: "npm test" }, durationMs: 1200, isError: false,
   });
   expect(JSON.stringify(tool.details)).toContain("\"ok\"");
+});
+
+it("中止时保留 pending 的半截正文并标记 interrupted", () => {
+  const state = createViewState();
+  reducePiLine(state, { kind: "event", name: "message_start", data: { message: { role: "assistant", content: [] } } });
+  reducePiLine(state, { kind: "event", name: "message_update", data: {
+    assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "写到一半" },
+  } });
+  const ops = finalizePending(state, true);
+  expect(ops).toEqual([
+    { op: "entry.finalize", entry: expect.objectContaining({ text: "写到一半", interrupted: true }) },
+  ]);
+  expect(state.entries[0]).toMatchObject({ text: "写到一半", interrupted: true });
+  expect(state.entries[0].pending).not.toBe(true);
 });
 
 it("工具卡排在 pending assistant 之后", () => {

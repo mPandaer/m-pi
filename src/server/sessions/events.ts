@@ -148,7 +148,6 @@ function settlePending(state: SessionViewState): PatchOp[] {
 
 /**
  * 关闭/退出时把 pending 条目转正但保留半截正文。
- * Task 7 会把它扩展为带 interrupted 标记的 finalizePending。
  */
 export function settlePendingEntry(state: SessionViewState): void {
   const id = state.currentAssistantId;
@@ -156,6 +155,22 @@ export function settlePendingEntry(state: SessionViewState): void {
   state.currentAssistantId = null;
   const entry = findEntry(state, id);
   if (entry !== undefined) delete entry.pending;
+}
+
+/** 中止/退出时把 pending 条目转正，保留半截正文并标记 interrupted。 */
+export function finalizePending(state: SessionViewState, interrupted: boolean): PatchOp[] {
+  const id = state.currentAssistantId;
+  if (id === null) return [];
+  state.currentAssistantId = null;
+  const entry = findEntry(state, id);
+  if (entry === undefined) return [];
+  if (entry.text === "" && (entry.thinking ?? "") === "") {
+    state.entries = state.entries.filter((item) => item.id !== id);
+    return [{ op: "entry.remove", id }];
+  }
+  if (interrupted) entry.interrupted = true;
+  delete entry.pending;
+  return [{ op: "entry.finalize", entry: { ...entry } }];
 }
 
 function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord): PatchOp[] {

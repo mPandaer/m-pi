@@ -552,6 +552,29 @@ it("非 prompt 命令返回的 handled 不生成系统行", async () => {
   }
 });
 
+it("abort 时保留正在生成的半截正文", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [{
+      match: "prompt", response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "写到一半" } },
+      ],
+    }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    await ctx.manager.abort(session.id);
+    const entry = ctx.manager.getSnapshot(session.id)!.entries.find((item) => item.type === "assistant");
+    expect(entry).toMatchObject({ text: "写到一半", interrupted: true });
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
 it("流式事件进入快照的 pending 条目并标记运行中", async () => {
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],

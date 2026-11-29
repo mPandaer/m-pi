@@ -38,7 +38,7 @@ import {
   setModel as requestSetModel,
   setThinkingLevel as requestSetThinkingLevel,
 } from "./commands.js";
-import { createViewState, reducePiLine, settlePendingEntry, type SessionViewState } from "./events.js";
+import { createViewState, finalizePending, reducePiLine, settlePendingEntry, type SessionViewState } from "./events.js";
 
 export type { ModelOption, ModelState } from "../../shared/session.js";
 
@@ -433,10 +433,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   };
 
   const handleExit = (session: RpcSession, code: number | null, signal: NodeJS.Signals | null): void => {
-    if (session.dirty) {
-      session.dirty = false;
-      settlePendingEntry(session.view);
-    }
+    // 进程退出时保留正在生成的半截正文。
+    session.pendingOps.push(...finalizePending(session.view, true));
     stopFlusher(session);
     if (getSession(db, session.id) !== null) {
       updateSession(db, session.id, { running: false });
@@ -447,7 +445,6 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       (code !== 0 || signal !== null) || (session.view.sawAgentStart && !session.view.sawAgentSettled)
     )) {
       session.view.sawAgentSettled = true;
-      settlePendingEntry(session.view);
       session.view.error = "pi 进程异常退出";
       if (getSession(db, session.id) !== null) {
         updateSession(db, session.id, {
@@ -458,6 +455,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       // 后台会话异常退出同样要驱动列表状态刷新。
       emitSessionsChanged();
     }
+    if (session.pendingOps.length > 0) emitOps(session, true);
   };
 
   const startProcess = (session: RpcSession, sessionArgs: string[]): PiProcess => {
@@ -630,7 +628,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     // 主动关闭时不会等到 agent_settled：立即收束运行态，避免快照永远是 running。
     if (session.view.sawAgentStart && !session.view.sawAgentSettled) {
       session.view.sawAgentSettled = true;
-      settlePendingEntry(session.view);
+      session.pendingOps.push(...finalizePending(session.view, true));
       if (getSession(db, session.id) !== null) {
         updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
       }
@@ -648,7 +646,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.proc = undefined;
         session.closing = false;
         stopFlusher(session);
-        settlePendingEntry(session.view);
+        session.pendingOps.push(...finalizePending(session.view, true));
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: false });
         }
