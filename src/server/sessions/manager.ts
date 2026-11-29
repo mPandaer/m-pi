@@ -24,6 +24,7 @@ import { classifyRpcLine } from "../rpc/client.js";
 import {
   assertPiVersion,
   closePi,
+  EXIT_GRACE_MS,
   helperExtensionPath,
   spawnPi,
   type PiLauncher,
@@ -39,7 +40,17 @@ import {
   setModel as requestSetModel,
   setThinkingLevel as requestSetThinkingLevel,
 } from "./commands.js";
-import { createViewState, beginTurnCandidate, dropTurnCandidate, finalizePending, reducePiLine, settlePendingEntry, type SessionViewState } from "./events.js";
+import {
+  beginStopTurn,
+  beginTurnCandidate,
+  createViewState,
+  dropTurnCandidate,
+  finalizePending,
+  reducePiLine,
+  settlePendingEntry,
+  settleTurnAfterClose,
+  type SessionViewState,
+} from "./events.js";
 import { mergeCommands } from "../ws/app-commands.js";
 
 export type { ModelOption, ModelState } from "../../shared/session.js";
@@ -66,6 +77,8 @@ export interface ManagerOptions {
   idleCloseMs?: number;
   /** 回收扫描间隔；默认 60 秒。 */
   sweepIntervalMs?: number;
+  /** 停止请求等待 pi 确认（`agent_settled`）的窗口；默认复用进程关闭宽限期。 */
+  stopSettleMs?: number;
 }
 
 export interface SessionManager {
@@ -128,6 +141,8 @@ interface RpcSession {
   awaitingPromptResponse: boolean;
   promptRequestId?: number;
   hasReloadHelper: boolean;
+  /** 停止请求等待 pi 的 `agent_settled`；收到确认或进程退出时解除。 */
+  stopWait?: () => void;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -138,6 +153,15 @@ function record(value: unknown): UnknownRecord | null {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** pi 已退出或 RPC 已关闭时 abort 发不出去：没有确认可用，按强制结束处理。 */
+async function sendAbort(proc: PiProcess): Promise<void> {
+  try {
+    await proc.client.send("abort");
+  } catch {
+    // 关闭流程继续，轮次结果按实际证据收束。
+  }
 }
 
 /**
@@ -454,6 +478,11 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     let sessionsChanged = false;
 
     if (decoded.kind === "event") {
+      // 停止请求等的就是这一次确认：到此不可能再有同轮的 agent_settled。
+      if (decoded.name === "agent_settled") {
+        session.stopWait?.();
+        session.stopWait = undefined;
+      }
       if (decoded.name === "agent_start") {
         // 新一轮开始才清除上一轮错误。真实 pi 在失败 prompt 的 finally 里也会发
         // agent_settled，若在那里清错会把本轮 provider 错误立即抹掉。
@@ -494,6 +523,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   };
 
   const handleExit = (session: RpcSession, code: number | null, signal: NodeJS.Signals | null): void => {
+    // 进程已退出：停止请求不可能再收到 pi 的确认。
+    session.stopWait?.();
+    session.stopWait = undefined;
     // 进程退出时保留正在生成的半截正文。
     session.pendingOps.push(...finalizePending(session.view, true));
     stopFlusher(session);
@@ -507,6 +539,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     )) {
       session.view.sawAgentSettled = true;
       session.view.error = "pi 进程异常退出";
+      // 没有 pi 的收尾事件：轮次只能按已中断处理。
+      session.pendingOps.push(...settleTurnAfterClose(session.view));
       if (getSession(db, session.id) !== null) {
         updateSession(db, session.id, {
           lastCompletedAt: timestamp(), running: false, lastError: "pi 进程异常退出",
@@ -588,6 +622,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.view.sawAgentSettled = false;
         session.view.sawAssistantDelta = false;
         session.view.currentTurnId = null;
+        session.view.stopRequest = null;
         session.view.turnCandidate = null;
         session.view.candidateTurnIds = [];
         session.view.error = row?.lastError ?? null;
@@ -704,32 +739,68 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return { path: tempPath, source: "local" };
   };
 
+  /** 关闭前的兜底：仍未收到 `agent_settled` 时立即收束运行态，避免快照永远是 running。 */
+  const settleRunningState = (session: RpcSession): void => {
+    if (!session.view.sawAgentStart || session.view.sawAgentSettled) return;
+    session.view.sawAgentSettled = true;
+    session.pendingOps.push(...finalizePending(session.view, true));
+    if (getSession(db, session.id) !== null) {
+      updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
+    }
+    emitOps(session, true);
+  };
+
+  /**
+   * 停止本轮：先发 abort，再给同一运行的 `agent_settled` 留一个有界窗口（复用进程关闭宽限期）。
+   * 没有运行中的轮次或超时都直接继续关闭进程，由关闭流程按实际证据发布轮次结果。
+   */
+  const requestStop = async (session: RpcSession, proc: PiProcess): Promise<void> => {
+    const stopping = beginStopTurn(session.view);
+    if (stopping.length === 0) {
+      // 没有运行中的轮次：没有可等的确认，按原方式关闭进程。
+      await sendAbort(proc);
+      return;
+    }
+    session.pendingOps.push(...stopping);
+    emitOps(session, true);
+    // 先挂上等待再发 abort：确认与响应落在哪个数据块都不影响收束；
+    // abort 的响应不参与等待，真正的证据只有同轮的 `agent_settled`。
+    const settled = new Promise<void>((resolve) => { session.stopWait = resolve; });
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, stopSettleMs);
+      timer.unref?.();
+    });
+    void sendAbort(proc);
+    try {
+      await Promise.race([settled, timeout]);
+    } finally {
+      clearTimeout(timer);
+      session.stopWait = undefined;
+    }
+  };
+
   const closeProcess = (session: RpcSession, abortFirst: boolean): Promise<void> => {
     if (session.closingProcess !== undefined) return session.closingProcess;
     // 同步置位：并发的 open 必须等待这次关闭完成，不能看到「无进程」。
     session.closing = true;
-    // 主动关闭时不会等到 agent_settled：立即收束运行态，避免快照永远是 running。
-    if (session.view.sawAgentStart && !session.view.sawAgentSettled) {
-      session.view.sawAgentSettled = true;
-      session.pendingOps.push(...finalizePending(session.view, true));
-      if (getSession(db, session.id) !== null) {
-        updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
-      }
-      emitOps(session, true);
-    }
     const proc = session.proc;
     const closing = (async () => {
       try {
         if (proc !== undefined) {
-          await closePi(proc, abortFirst
-            ? async () => { await proc.client.send("abort"); }
-            : undefined);
+          // 同一运行的停止请求合并到这一次关闭里，pi 只会收到一次 abort。
+          if (abortFirst && !proc.exited) await requestStop(session, proc);
+          settleRunningState(session);
+          await closePi(proc);
         }
       } finally {
         session.proc = undefined;
         session.closing = false;
         stopFlusher(session);
-        session.pendingOps.push(...finalizePending(session.view, true));
+        session.pendingOps.push(
+          ...finalizePending(session.view, true),
+          ...settleTurnAfterClose(session.view),
+        );
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: false });
         }
@@ -744,6 +815,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return closing;
   };
 
+  const stopSettleMs = options.stopSettleMs ?? EXIT_GRACE_MS;
   const maxOpenProcesses = options.maxOpenProcesses ?? 8;
   const idleCloseMs = options.idleCloseMs ?? 30 * 60 * 1000;
   const sweepIntervalMs = options.sweepIntervalMs ?? 60 * 1000;

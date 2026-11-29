@@ -6,6 +6,7 @@ import {
   type ExtensionRequest,
   type PatchOp,
   type ToolPhase,
+  type TurnState,
 } from "../../shared/session.js";
 import type { PiLine } from "../rpc/client.js";
 import { readAssistantContent, readAssistantEnd } from "./content.js";
@@ -32,10 +33,19 @@ export interface SessionViewState {
   activeBlocks: Map<number, ActiveBlock>;
   // 当前运行的轮次条目 id；运行结束后清空。
   currentTurnId: string | null;
+  // 停止请求：`aborted` 为 `null` 表示 pi 尚未确认本轮如何结束。
+  stopRequest: StopRequest | null;
   // 乐观用户气泡对本次 prompt 的候选归属；确认前不写入用户条目。
   turnCandidate: TurnCandidate | null;
   // prompt 结果到达前启动的轮次；多于一条时响应无法唯一归属。
   candidateTurnIds: string[];
+}
+
+/** 一次停止请求：结果只在进程关闭后按 pi 的确认发布。 */
+interface StopRequest {
+  turnId: string;
+  /** `agent_settled.aborted`；`null` 表示没等到确认。 */
+  aborted: boolean | null;
 }
 
 /** 一次 prompt 发出的用户消息：只有 pi 的证据能确认它属于哪一轮运行。 */
@@ -58,6 +68,7 @@ export function createViewState(): SessionViewState {
     sawAssistantDelta: false,
     activeBlocks: new Map(),
     currentTurnId: null,
+    stopRequest: null,
     turnCandidate: null,
     candidateTurnIds: [],
   };
@@ -227,14 +238,47 @@ function startTurn(state: SessionViewState): PatchOp[] {
 }
 
 /** 运行结束：封口本轮状态条目。 */
-function closeTurn(state: SessionViewState): PatchOp[] {
+function closeTurn(state: SessionViewState, turnState: TurnState = "completed"): PatchOp[] {
   const id = state.currentTurnId;
   if (id === null) return [];
   state.currentTurnId = null;
   const turn = findEntry(state, id);
   if (turn === undefined) return [];
-  turn.turnState = "completed";
+  turn.turnState = turnState;
   return [{ op: "entry.upsert", entry: { ...turn } }];
+}
+
+/**
+ * 停止请求：把运行中的轮次标成 stopping，并记录这次停止要等的确认。
+ * 返回空数组表示没有可停止的轮次，不需要等 pi 的 `agent_settled`。
+ */
+export function beginStopTurn(state: SessionViewState): PatchOp[] {
+  const id = state.currentTurnId;
+  if (id === null) return [];
+  const turn = findEntry(state, id);
+  if (turn === undefined || turn.turnState !== "running") return [];
+  state.stopRequest = { turnId: id, aborted: null };
+  turn.turnState = "stopping";
+  return [{ op: "entry.upsert", entry: { ...turn } }];
+}
+
+/**
+ * 关闭进程后发布轮次结果：pi 确认中止才是 stopped，确认自然完成才是 completed，
+ * 没有确认（强制关闭、异常退出）只能记 interrupted。
+ */
+export function settleTurnAfterClose(state: SessionViewState): PatchOp[] {
+  const stop = state.stopRequest;
+  state.stopRequest = null;
+  const id = stop?.turnId ?? state.currentTurnId;
+  if (state.currentTurnId === id) state.currentTurnId = null;
+  const ops = settleUnknownTools(state);
+  if (id === null) return ops;
+  const turn = findEntry(state, id);
+  if (turn === undefined) return ops;
+  if (turn.turnState !== "running" && turn.turnState !== "stopping") return ops;
+  const aborted = stop !== null && stop.turnId === id ? stop.aborted : null;
+  turn.turnState = aborted === true ? "stopped" : aborted === false ? "completed" : "interrupted";
+  return [...ops, { op: "entry.upsert", entry: { ...turn } }];
 }
 
 /** pi 的 `started` 响应：这次 prompt 确定启动了一轮运行。 */
@@ -381,7 +425,15 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
       return startTurn(state);
     case "agent_settled":
       state.sawAgentSettled = true;
-      return [...settleUnknownTools(state), ...closeTurn(state)];
+      // 停止流程中的轮次等进程关闭后再发布结果（服务端确认且进程已关闭）。
+      if (state.stopRequest !== null && state.stopRequest.turnId === state.currentTurnId) {
+        state.stopRequest.aborted = data.aborted === true;
+        return settleUnknownTools(state);
+      }
+      return [
+        ...settleUnknownTools(state),
+        ...closeTurn(state, data.aborted === true ? "stopped" : "completed"),
+      ];
     case "message_start": {
       const message = record(data.message);
       if (message === null) return [];

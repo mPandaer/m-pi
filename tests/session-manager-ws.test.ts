@@ -16,6 +16,7 @@ function context() {
     steps: [
       { match: "get_commands", response: { commands: [{ name: "m-pi:reload", source: "extension" }] } },
       { match: "prompt", response: { disposition: "accepted" }, events: [{ type: "agent_start" }] },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
     ],
   }));
   const db = openDatabase(join(dir, "m.db"));

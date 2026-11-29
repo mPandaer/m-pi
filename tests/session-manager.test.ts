@@ -658,7 +658,7 @@ it("abort 时保留正在生成的半截正文", async () => {
         { type: "message_start", message: { role: "assistant", content: [] } },
         { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "写到一半" } },
       ],
-    }],
+    }, { match: "abort", events: [{ type: "agent_settled", aborted: true }] }],
   } });
   try {
     const session = await ctx.manager.create({ projectPath: ctx.projectPath });
@@ -971,7 +971,10 @@ it("prompt 的 handled 响应按 RPC id 关联，忽略其他响应", async () =
 it("abort 结束 agent_start 的运行态并写入完成时间，不留下错误", async () => {
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
-    steps: [{ match: "prompt", events: [{ type: "agent_start" }] }],
+    steps: [
+      { match: "prompt", events: [{ type: "agent_start" }] },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+    ],
   } });
   try {
     const session = await ctx.manager.create({ projectPath: ctx.projectPath });
@@ -984,6 +987,157 @@ it("abort 结束 agent_start 的运行态并写入完成时间，不留下错误
     expect(snapshot.entries.some((entry) => entry.text.includes("RPC 客户端已关闭"))).toBe(false);
     expect(ctx.manager.listSummaries()[0]).toMatchObject({ running: false, lastError: null });
     expect(typeof ctx.manager.listSummaries()[0]!.lastCompletedAt).toBe("string");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+// 收集轮次条目发布过的 turnState，用来断言 stopping → stopped 的顺序。
+function turnStatesOf(manager: ReturnType<typeof context>["manager"], sessionId: string): string[] {
+  const states: string[] = [];
+  manager.subscribe((event) => {
+    if (event.type !== "ops" || event.sessionId !== sessionId) return;
+    for (const op of event.ops) {
+      if (!("entry" in op) || op.entry.type !== "turn") continue;
+      states.push(op.entry.turnState ?? "");
+    }
+  });
+  return states;
+}
+
+it("首字之前停止：轮次只经 pi 确认后从 stopping 变为 stopped", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [
+      { match: "prompt", response: { disposition: "started" }, events: [{ type: "agent_start" }] },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+    ],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const states = turnStatesOf(ctx.manager, session.id);
+    await ctx.manager.prompt(session.id, "开始");
+    expect(states).toEqual(["running"]);
+    await ctx.manager.abort(session.id);
+    const snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(states).toEqual(["running", "stopping", "stopped"]);
+    expect(snapshot.entries.filter((entry) => entry.type === "turn").map((entry) => entry.turnState))
+      .toEqual(["stopped"]);
+    expect(snapshot.entries.some((entry) => entry.type === "assistant")).toBe(false);
+    expect(snapshot.state.status).toMatch(/^completed-/);
+    expect(snapshot.state.error).toBeNull();
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("工具执行中停止：轮次 stopped、工具 unknown、半截正文保留", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [
+      { match: "prompt", response: { disposition: "started" }, events: [
+        { type: "agent_start" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "先检查目录" } },
+        { type: "message_update", assistantMessageEvent: {
+          type: "toolcall_end", contentIndex: 1,
+          toolCall: { id: "call-1", name: "bash", arguments: { command: "ls" } },
+        } },
+        { type: "tool_execution_start", toolCallId: "call-1", toolName: "bash", args: { command: "ls" } },
+      ] },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+    ],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    expect(ctx.manager.getSnapshot(session.id)!.entries.find((entry) => entry.type === "tool"))
+      .toMatchObject({ toolPhase: "running" });
+    await ctx.manager.abort(session.id);
+    const snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(snapshot.entries.find((entry) => entry.type === "turn")?.turnState).toBe("stopped");
+    expect(snapshot.entries.find((entry) => entry.type === "tool")?.toolPhase).toBe("unknown");
+    expect(snapshot.entries.find((entry) => entry.type === "assistant"))
+      .toMatchObject({ text: "先检查目录", interrupted: true });
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("停止窗口内自然完成保持 completed，不覆盖成 stopped", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [
+      { match: "prompt", response: { disposition: "started" }, events: [{ type: "agent_start" }] },
+      { match: "abort", events: [
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "检查完成" }] } },
+        { type: "agent_settled", aborted: false },
+      ] },
+    ],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const states = turnStatesOf(ctx.manager, session.id);
+    await ctx.manager.prompt(session.id, "开始");
+    await ctx.manager.abort(session.id);
+    const snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(states).toEqual(["running", "stopping", "completed"]);
+    const assistant = snapshot.entries.find((entry) => entry.type === "assistant");
+    expect(assistant).toMatchObject({ text: "检查完成" });
+    expect(assistant?.interrupted).toBeUndefined();
+    expect(snapshot.state.error).toBeNull();
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("进程异常退出把运行中的轮次记为 interrupted", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    exitAfterEvents: true,
+    steps: [{ match: "prompt", response: { disposition: "started" }, events: [
+      { type: "agent_start" },
+      { type: "message_start", message: { role: "assistant", content: [] } },
+      { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "写一半" } },
+      { type: "tool_execution_start", toolCallId: "call-9", toolName: "bash", args: { command: "sleep 1" } },
+    ] }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    for (let i = 0; i < 100; i += 1) {
+      if (ctx.manager.getSnapshot(session.id)?.state.error !== null) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(snapshot.state.error).toBe("pi 进程异常退出");
+    expect(snapshot.entries.find((entry) => entry.type === "turn")?.turnState).toBe("interrupted");
+    expect(snapshot.entries.find((entry) => entry.type === "tool")?.toolPhase).toBe("unknown");
+    expect(snapshot.entries.find((entry) => entry.type === "assistant"))
+      .toMatchObject({ text: "写一半", interrupted: true });
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("同一运行的重复停止请求合并为一次 abort 命令", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "prompt", response: { disposition: "started" }, events: [{ type: "agent_start" }] },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+    ],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    await Promise.all([ctx.manager.abort(session.id), ctx.manager.abort(session.id)]);
+    const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
+      .trim().split("\n").map((line) => JSON.parse(line) as { method: string });
+    expect(calls.filter((call) => call.method === "abort")).toHaveLength(1);
+    expect(ctx.manager.getSnapshot(session.id)!.entries.find((entry) => entry.type === "turn")?.turnState)
+      .toBe("stopped");
   } finally {
     await ctx.manager.shutdown();
   }
@@ -1036,6 +1190,8 @@ it("prompt 尚未返回时 abort 不把客户端关闭写成对话错误", async
   const manager = createSessionManager({
     config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
     launcher: { path: process.execPath, args: [scriptPath, scenarioPath] },
+    // 这个脚本不会确认停止：用短窗口覆盖「没有确认就强制关闭」的路径。
+    stopSettleMs: 50,
   });
   try {
     const session = await manager.create({ projectPath: dir });
@@ -1050,6 +1206,8 @@ it("prompt 尚未返回时 abort 不把客户端关闭写成对话错误", async
     const snapshot = manager.getSnapshot(session.id)!;
     expect(snapshot.state.status).toMatch(/^completed-/);
     expect(snapshot.state.error).toBeNull();
+    // 没等到 pi 的确认：只能按强制结束记「已中断」，不能显示「已停止」。
+    expect(snapshot.entries.find((entry) => entry.type === "turn")?.turnState).toBe("interrupted");
   } finally {
     await manager.shutdown();
   }

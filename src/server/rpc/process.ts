@@ -6,7 +6,8 @@ import { promisify } from "node:util";
 import { RpcClient } from "./client.js";
 import { createJsonlDecoder } from "./jsonl.js";
 
-const EXIT_GRACE_MS = 5000;
+/** 关闭进程时等待退出的宽限期；停止请求也复用它等 pi 的 `agent_settled`。 */
+export const EXIT_GRACE_MS = 5000;
 const LOG_FLUSH_TIMEOUT_MS = 1000;
 const execFileAsync = promisify(execFile);
 
