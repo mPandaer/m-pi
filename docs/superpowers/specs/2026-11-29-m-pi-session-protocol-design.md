@@ -718,6 +718,12 @@ function applyPatch(view: SessionView, frame: PatchFrame): ApplyResult {
 - 生产服务：3.3h 内 66min CPU；9 个 pi 进程约 1.2GB；cgroup 峰值 3.6GB。
 - pi 冷开 5.17MB 会话：`get_state` 0.32s + `get_entries` 0.29s ≈ 0.61s。
 
+### 实现后复测（2026-11-29，Task 14）
+
+- 5MB 视图（2000 条 × 2.5KB）上 10k 次 `text_delta` 归约：平均 < 0.2ms，且没有对整段 entries 做 `JSON.stringify`（`tests/performance/reduce.test.ts`）。
+- 25Mbps 下行 + 流式中切会话：e2e 断言 < 2s（CI 宽松阈值；目标 < 1s，实测点击到画面为亚秒级，`e2e/protocol-throttle.spec.ts`）。
+- 流式正文改为增量 op，单帧从 658KB 降到 KB 级；出站队列高水位 1MiB。
+
 ## 附录 B：代码地图
 
 - 协议类型：`src/shared/ws.ts`、`src/shared/session.ts`
