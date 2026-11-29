@@ -72,10 +72,10 @@ export function ChatView({
   // 也不要把旧快照挂到新会话头下面。hooks 必须始终调用，故在声明后返回。
   if (expectedSessionId !== null && sessionId !== expectedSessionId) return null;
 
-  function handleOpenPath(path: string): void {
+  const handleOpenPath = useCallback((path: string): void => {
     setOpenPath(path);
     onOpenPath?.(path);
-  }
+  }, [onOpenPath]);
 
   function handleSend(text: string): boolean | void {
     // 发送新消息后恢复贴底（即使此前用户上滚）。

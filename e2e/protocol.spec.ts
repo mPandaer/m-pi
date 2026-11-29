@@ -57,9 +57,16 @@ test("流式会话在后台更新，切回时无白屏", async ({ page }) => {
   await expect(page.getByTestId("chat-scroll").getByText(/后台流式1[0-9]/)).toBeVisible({ timeout: 10_000 });
 
   // 清理本用例创建的会话，避免后台完成后的未读泄漏到共享数据库的其它用例。
-  const list = await page.request.get("/api/sessions");
-  const { sessions } = (await list.json()) as { sessions: Array<{ id: string; title: string }> };
-  for (const session of sessions.filter((item) => item.title.includes("后台流式"))) {
-    await page.request.delete(`/api/sessions/${encodeURIComponent(session.id)}`);
-  }
+  // 用页面内 fetch，带上 Origin 与登录 Cookie；DELETE 有 Origin 校验。
+  await page.evaluate(async () => {
+    const response = await fetch("/api/sessions");
+    const { sessions } = (await response.json()) as {
+      sessions: Array<{ id: string; title: string }>;
+    };
+    await Promise.all(
+      sessions
+        .filter((session) => session.title.includes("后台流式"))
+        .map((session) => fetch(`/api/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" })),
+    );
+  });
 });

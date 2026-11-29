@@ -1,3 +1,4 @@
+import { startTransition } from "react";
 import { create } from "zustand";
 import type {
   ChatEntry,
@@ -205,7 +206,8 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
     function updateViews(view: SessionView): void {
       const views = new Map(get().views);
       views.set(view.sessionId, view);
-      set({ views });
+      // 用 transition 标记视图更新，React 会合并同一帧内的多次补丁，避免逐帧阻塞输入。
+      startTransition(() => set({ views }));
     }
 
     function markStale(sessionId: string): void {
@@ -259,7 +261,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             clearPendingPrompt();
             const views = new Map(get().views);
             views.set(view.sessionId, view);
-            set({ views, visibleId: get().visibleId ?? view.sessionId });
+            startTransition(() => set({ views, visibleId: get().visibleId ?? view.sessionId }));
             useAppStore.getState().setNeedsAction(view.sessionId, view.state.needsAction);
             return;
           }
@@ -376,7 +378,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           hot.splice(hot.indexOf(victim), 1);
           views.delete(victim);
         }
-        set({ hot, views });
+        startTransition(() => set({ hot, views }));
         sendWatch();
       },
 

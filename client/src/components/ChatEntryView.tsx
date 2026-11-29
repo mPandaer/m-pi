@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { ChatEntry } from "@shared/session.js";
 import { CopyButton } from "./CopyButton.js";
 import { Markdown } from "./Markdown.js";
@@ -8,7 +9,7 @@ export interface ChatEntryViewProps {
   onOpenPath?: (path: string) => void;
 }
 
-export function ChatEntryView({ entry, onOpenPath }: ChatEntryViewProps) {
+export const ChatEntryView = memo(function ChatEntryView({ entry, onOpenPath }: ChatEntryViewProps) {
   switch (entry.type) {
     case "user":
       return (
@@ -66,4 +67,4 @@ export function ChatEntryView({ entry, onOpenPath }: ChatEntryViewProps) {
     default:
       return null;
   }
-}
+});
