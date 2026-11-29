@@ -7,6 +7,7 @@ import type {
   ProviderConfig,
   ProviderModel,
   ProviderSources,
+  SaveResult,
   SourceField,
   SourceKind,
 } from "@shared/providers.js";
@@ -55,7 +56,7 @@ export interface ProviderFormProps {
   fetchModels?(
     request: FetchModelsRequest,
   ): Promise<{ models: FetchedModel[]; warnings: string[] }>;
-  onSave(provider: ProviderConfig, sources: ProviderSources): Promise<void>;
+  onSave(provider: ProviderConfig, sources: ProviderSources): Promise<SaveResult | void>;
   onCancel(): void;
   onDelete?(): Promise<void>;
   /** 编辑中的草稿，供 drift 覆盖时带上未保存修改。 */
@@ -169,6 +170,8 @@ export function ProviderForm({
   const [newModelId, setNewModelId] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [providerJsonValid, setProviderJsonValid] = useState(true);
+  const [modelJsonValidity, setModelJsonValidity] = useState<Record<string, boolean>>({});
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [idUnlocked, setIdUnlocked] = useState(initial === null);
   const [confirmUnlock, setConfirmUnlock] = useState(false);
@@ -197,6 +200,13 @@ export function ProviderForm({
   })();
 
   const providerSources = sources?.[initial?.id ?? ""];
+  const jsonValid = providerJsonValid
+    && Object.values(modelJsonValidity).every((valid) => valid);
+
+  function handleModelValidity(key: string, valid: boolean): void {
+    setModelJsonValidity((current) =>
+      (current[key] === valid ? current : { ...current, [key]: valid }));
+  }
 
   function handleName(next: string): void {
     setName(next);
@@ -427,7 +437,7 @@ export function ProviderForm({
 
   async function handleSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (saving || idIssue !== null) return;
+    if (saving || idIssue !== null || !jsonValid) return;
     setSaving(true);
     setError(null);
     try {
@@ -665,6 +675,7 @@ export function ProviderForm({
                 onToggle={() => toggleModel(draft.key)}
                 onChange={(next) => updateModel(draft.key, next)}
                 onRemove={() => removeModel(draft.key)}
+                onValidityChange={(valid) => handleModelValidity(draft.key, valid)}
               />
             ))}
           </ul>
@@ -695,7 +706,14 @@ export function ProviderForm({
         value={providerAdvanced}
         onChange={setProviderAdvanced}
         forbidden={PROVIDER_ADVANCED_FORBIDDEN}
+        onValidityChange={setProviderJsonValid}
       />
+
+      {jsonValid ? null : (
+        <p role="alert" className="rounded border border-red-900 bg-red-950/60 px-3 py-2 text-sm text-red-200">
+          高级 JSON 有错误，请先修正再保存。
+        </p>
+      )}
 
       {error === null ? null : (
         <p role="alert" className="rounded border border-red-900 bg-red-950/60 px-3 py-2 text-sm text-red-200">
@@ -707,7 +725,7 @@ export function ProviderForm({
         <div className="flex gap-2">
           <button
             type="submit"
-            disabled={saving || idIssue !== null}
+            disabled={saving || idIssue !== null || !jsonValid}
             className="rounded-md bg-neutral-200 px-3 py-1.5 text-sm font-medium text-neutral-900 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
           >
             {saving ? "写入并校验…" : "保存"}

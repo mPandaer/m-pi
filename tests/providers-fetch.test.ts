@@ -52,6 +52,24 @@ function fakeCatalog(
 
 const EMPTY_CATALOG: ModelCatalog = { lookup: async () => null };
 
+it("fetch 被拒绝时也清理超时定时器", async () => {
+  vi.useFakeTimers();
+  try {
+    await expect(fetchModelsFromProvider(
+      { api: "openai-completions", baseUrl: "http://x/v1" },
+      {
+        catalog: EMPTY_CATALOG,
+        fetchImpl: async () => {
+          throw new Error("boom");
+        },
+      },
+    )).rejects.toMatchObject({ code: "upstream-error" });
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("openai-completions 带 Bearer 并解析 data[].id", async () => {
   const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
   const result = await fetchModelsFromProvider(

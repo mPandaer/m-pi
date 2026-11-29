@@ -137,3 +137,66 @@ it("核心内置供应商清单包含保守集合", () => {
   expect(CORE_PROVIDER_IDS.has("cerebras")).toBe(true);
   expect(CORE_PROVIDER_IDS.has("relay")).toBe(false);
 });
+
+it("部分 cost 按 0 补齐；非法建模字段进入 dropped", () => {
+  const result = normalizeModelsFile({
+    providers: {
+      relay: {
+        baseUrl: "http://x/v1",
+        api: "openai-completions",
+        models: [{
+          id: "m1",
+          cost: { input: 1 },
+          contextWindow: "big",
+          thinkingLevelMap: { turbo: 1 },
+        }],
+      },
+    },
+  }, { managed: false, reservedIds: new Set() });
+
+  expect(result.providers[0]?.models[0]?.cost).toEqual({
+    input: 1,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+  });
+  expect(result.dropped).toEqual(expect.arrayContaining([
+    "providers.relay.models[0].contextWindow",
+    "providers.relay.models[0].thinkingLevelMap",
+  ]));
+});
+
+it("部分 cost 里的非法值归零并记录到 dropped", () => {
+  const result = normalizeModelsFile({
+    providers: {
+      relay: {
+        baseUrl: "http://x/v1",
+        api: "openai-completions",
+        models: [{ id: "m1", cost: { input: 1, output: "free" } }],
+      },
+    },
+  }, { managed: false, reservedIds: new Set() });
+
+  expect(result.providers[0]?.models[0]?.cost).toEqual({
+    input: 1,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+  });
+  expect(result.dropped).toContain("providers.relay.models[0].cost.output");
+});
+
+it("保留标识 constructor/prototype 被校验拒绝，序列化不改写原型", () => {
+  for (const id of ["constructor", "prototype"]) {
+    expect(validateProviderConfig({
+      id, api: "openai-completions", baseUrl: "http://x/v1", models: [],
+    }, { reservedIds: new Set(), existingIds: new Set() }).map((i) => i.path))
+      .toContain("id");
+  }
+
+  const parsed = JSON.parse(serializeModelsFile([{
+    id: "constructor", api: "openai-completions", baseUrl: "http://x/v1", models: [],
+  }])) as { providers: Record<string, unknown> };
+  expect(Object.hasOwn(parsed.providers, "constructor")).toBe(true);
+  expect(Object.keys(parsed.providers)).toEqual(["constructor"]);
+});

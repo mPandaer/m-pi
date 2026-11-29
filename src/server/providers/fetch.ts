@@ -188,37 +188,40 @@ async function requestJson(
 ): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
-  let response: Response;
   try {
-    response = await fetchImpl(url, {
-      method: "GET",
-      headers,
-      redirect: "manual",
-      signal: controller.signal,
-    });
-  } catch {
-    throw upstreamError(
-      controller.signal.aborted ? "拉取模型超时" : "无法连接供应商",
-    );
-  }
-
-  try {
-    if (response.status >= 300 && response.status < 400) {
-      throw upstreamError("上游返回重定向，已拒绝跟随");
-    }
-    if (!response.ok) {
-      throw upstreamError(`上游返回 HTTP ${response.status}`);
-    }
-    const text = await readLimited(response, PROVIDER_MAX_BYTES);
+    let response: Response;
     try {
-      return JSON.parse(text) as unknown;
+      response = await fetchImpl(url, {
+        method: "GET",
+        headers,
+        redirect: "manual",
+        signal: controller.signal,
+      });
     } catch {
-      throw upstreamError("上游响应不是合法 JSON");
+      throw upstreamError(
+        controller.signal.aborted ? "拉取模型超时" : "无法连接供应商",
+      );
     }
-  } catch (error) {
-    if (error instanceof HttpError) throw error;
-    throw upstreamError("读取上游响应失败");
+
+    try {
+      if (response.status >= 300 && response.status < 400) {
+        throw upstreamError("上游返回重定向，已拒绝跟随");
+      }
+      if (!response.ok) {
+        throw upstreamError(`上游返回 HTTP ${response.status}`);
+      }
+      const text = await readLimited(response, PROVIDER_MAX_BYTES);
+      try {
+        return JSON.parse(text) as unknown;
+      } catch {
+        throw upstreamError("上游响应不是合法 JSON");
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw upstreamError("读取上游响应失败");
+    }
   } finally {
+    // fetch 本身被拒绝时也必须清掉定时器，避免泄漏。
     clearTimeout(timer);
   }
 }

@@ -3,6 +3,7 @@ import type {
   ProviderConfig,
   ProviderSources,
   ProvidersResponse,
+  SaveResult,
   TakeoverPreview,
 } from "@shared/providers.js";
 import {
@@ -61,6 +62,12 @@ function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error && error.message) return error.message;
   return "供应商配置加载失败";
+}
+
+interface SaveNotice {
+  verb: string;
+  warnings: string[];
+  affectedSessions: string[];
 }
 
 function ActionButton({
@@ -186,6 +193,7 @@ export function ProviderSettings({
   const [takeover, setTakeover] = useState<TakeoverPreview | null>(null);
   const [showBackups, setShowBackups] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<SaveNotice | null>(null);
   const [pendingEdit, setPendingEdit] = useState<{
     id: string;
     provider: ProviderConfig;
@@ -280,44 +288,82 @@ export function ProviderSettings({
     }
   }
 
+  function noticeFrom(verb: string, result: SaveResult): void {
+    setNotice({
+      verb,
+      warnings: result.warnings ?? [],
+      affectedSessions: result.affectedSessions ?? [],
+    });
+  }
+
+  /** 保存时遇到 409 drift：重新加载概览（草稿仍在 pendingEdit 里），让恢复条出现。 */
+  function reloadOnDrift(error: unknown): void {
+    if (error instanceof ApiError && error.code === "drift") reload();
+  }
+
   async function saveNewProvider(
     provider: ProviderConfig,
     nextSources: ProviderSources,
-  ): Promise<void> {
+  ): Promise<SaveResult> {
     if (revision === null) throw new Error("当前文件不可写");
-    await createProvider(provider, revision, nextSources);
-    setCreating(false);
-    setSelectedKey(providerKey(provider.id));
-    reload();
+    setNotice(null);
+    try {
+      const result = await createProvider(provider, revision, nextSources);
+      setCreating(false);
+      setSelectedKey(providerKey(provider.id));
+      noticeFrom("已保存", result);
+      reload();
+      return result;
+    } catch (saveError) {
+      reloadOnDrift(saveError);
+      throw saveError;
+    }
   }
 
   async function saveExistingProvider(
     provider: ProviderConfig,
     nextSources: ProviderSources,
-  ): Promise<void> {
+  ): Promise<SaveResult> {
     if (subject?.kind !== "provider" || revision === null) {
       throw new Error("当前文件不可写");
     }
     const originalId = subject.provider.id;
-    await updateProvider(originalId, provider, revision, nextSources);
-    setPendingEdit(null);
-    setSelectedKey(providerKey(provider.id));
-    reload();
+    setNotice(null);
+    try {
+      const result = await updateProvider(originalId, provider, revision, nextSources);
+      setPendingEdit(null);
+      setSelectedKey(providerKey(provider.id));
+      noticeFrom("已保存", result);
+      reload();
+      return result;
+    } catch (saveError) {
+      // 保留 pendingEdit：drift 恢复条的「覆盖」会带上这份草稿。
+      reloadOnDrift(saveError);
+      throw saveError;
+    }
   }
 
   async function deleteSelectedProvider(): Promise<void> {
     if (subject?.kind !== "provider" || revision === null) {
       throw new Error("当前文件不可写");
     }
-    await deleteProvider(subject.provider.id, revision);
-    setPendingEdit(null);
-    setSelectedKey(null);
-    reload();
+    setNotice(null);
+    try {
+      const result = await deleteProvider(subject.provider.id, revision);
+      setPendingEdit(null);
+      setSelectedKey(null);
+      noticeFrom("已删除", result);
+      reload();
+    } catch (deleteError) {
+      reloadOnDrift(deleteError);
+      throw deleteError;
+    }
   }
 
   function selectProvider(key: string | null): void {
     setSelectedKey(key);
     setPendingEdit(null);
+    setNotice(null);
   }
 
   function handleDraftChange(
@@ -339,17 +385,18 @@ export function ProviderSettings({
       (pendingEdit !== null && pendingEdit.id === existing.id
         ? pendingEdit.provider
         : existing));
-    const nextSources: ProviderSources = { ...overview.sources };
-    if (pendingEdit !== null) {
-      delete nextSources[pendingEdit.id];
-      const draftSources = pendingEdit.sources[pendingEdit.provider.id];
-      if (draftSources !== undefined) nextSources[pendingEdit.provider.id] = draftSources;
-    }
+    // 外部修改后旧来源已失效（spec §9.3）：只带草稿自己在本次编辑中产生的来源。
+    const draftSources = pendingEdit?.sources[pendingEdit.provider.id];
+    const nextSources = draftSources === undefined || Object.keys(draftSources).length === 0
+      ? undefined
+      : { [pendingEdit!.provider.id]: draftSources };
     try {
-      await overwriteProviders(nextProviders, revision, nextSources);
+      const result = await overwriteProviders(nextProviders, revision, nextSources);
       setPendingEdit(null);
+      noticeFrom("已覆盖", result);
       reload();
     } catch (overwriteError) {
+      reloadOnDrift(overwriteError);
       setActionError(errorMessage(overwriteError));
     }
   }
@@ -420,6 +467,27 @@ export function ProviderSettings({
         </div>
       )}
 
+      {notice === null ? null : (
+        <div
+          role="status"
+          className="border-b border-emerald-900 bg-emerald-950/40 px-4 py-2 text-sm text-emerald-200"
+        >
+          <p className="font-medium">{notice.verb}。新会话生效</p>
+          {notice.warnings.length === 0 ? null : (
+            <ul className="mt-1 space-y-1 text-xs text-amber-200">
+              {notice.warnings.map((warning, index) => (
+                <li key={`${index}:${warning}`} className="break-words">{warning}</li>
+              ))}
+            </ul>
+          )}
+          {notice.affectedSessions.length === 0 ? null : (
+            <p className="mt-1 text-xs text-amber-200">
+              受影响的运行中会话：{notice.affectedSessions.join("、")}。请重开这些会话（不会自动中断）。
+            </p>
+          )}
+        </div>
+      )}
+
       {data.warnings === undefined || data.warnings.length === 0 ? null : (
         <ul className="border-b border-amber-900 bg-amber-950/40 px-4 py-2 text-xs text-amber-200">
           {data.warnings.map((warning, index) => (
@@ -435,6 +503,7 @@ export function ProviderSettings({
             external={data.external}
             selectedKey={selectedKey}
             sources={sources}
+            fileState={data.file.state}
             onSelect={selectProvider}
           />
         </div>

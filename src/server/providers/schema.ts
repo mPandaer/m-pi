@@ -87,6 +87,13 @@ const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 const PROVIDER_ID_MAX_LENGTH = 64;
 const MODEL_ID_MAX_LENGTH = 200;
 
+/** 会污染对象原型或与原型属性混淆的保留标识。 */
+const RESERVED_PROVIDER_IDS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
 type UnknownRecord = Record<string, unknown>;
 
 /** models.json 结构性错误；Task 4 的读写层复用该类型。 */
@@ -222,20 +229,46 @@ function normalizeModel(
   dropped: string[],
 ): ProviderModel {
   const path = `providers.${providerId}.models[${index}]`;
+  const dropMalformed = (key: string): void => {
+    if (!managed) dropped.push(`${path}.${key}`);
+  };
   const model: ProviderModel = {
     id: typeof raw.id === "string" ? raw.id : "",
   };
-  if (typeof raw.name === "string") model.name = raw.name;
-  if (typeof raw.reasoning === "boolean") model.reasoning = raw.reasoning;
-  if (Array.isArray(raw.input)) {
-    model.input = raw.input as Array<"text" | "image">;
+  if (raw.id !== undefined && typeof raw.id !== "string") dropMalformed("id");
+  if (raw.name !== undefined) {
+    if (typeof raw.name === "string") model.name = raw.name;
+    else dropMalformed("name");
   }
-  if (typeof raw.contextWindow === "number") model.contextWindow = raw.contextWindow;
-  if (typeof raw.maxTokens === "number") model.maxTokens = raw.maxTokens;
+  if (raw.reasoning !== undefined) {
+    if (typeof raw.reasoning === "boolean") model.reasoning = raw.reasoning;
+    else dropMalformed("reasoning");
+  }
+  if (raw.input !== undefined) {
+    if (Array.isArray(raw.input)) model.input = raw.input as Array<"text" | "image">;
+    else dropMalformed("input");
+  }
+  if (raw.contextWindow !== undefined) {
+    if (typeof raw.contextWindow === "number") model.contextWindow = raw.contextWindow;
+    else dropMalformed("contextWindow");
+  }
+  if (raw.maxTokens !== undefined) {
+    if (typeof raw.maxTokens === "number") model.maxTokens = raw.maxTokens;
+    else dropMalformed("maxTokens");
+  }
   const cost = normalizeCost(raw.cost);
-  if (cost !== undefined) model.cost = cost;
+  if (cost !== undefined) {
+    model.cost = cost.cost;
+    if (!managed) {
+      // 部分价格按 0 补齐；被补掉的非法值仍要在 dry-run 里列出来。
+      for (const field of cost.malformed) dropped.push(`${path}.cost.${field}`);
+    }
+  } else if (raw.cost !== undefined) {
+    dropMalformed("cost");
+  }
   const thinkingLevelMap = normalizeThinkingLevelMap(raw.thinkingLevelMap);
   if (thinkingLevelMap !== undefined) model.thinkingLevelMap = thinkingLevelMap;
+  else if (raw.thinkingLevelMap !== undefined) dropMalformed("thinkingLevelMap");
 
   const advanced: UnknownRecord = {};
   for (const [key, value] of Object.entries(raw)) {
@@ -253,17 +286,30 @@ function normalizeModel(
   return model;
 }
 
-function normalizeCost(value: unknown): ModelCost | undefined {
+interface NormalizedCost {
+  cost: ModelCost;
+  /** present 但不是非负数字段；归零后仍要在 dry-run 里提示。 */
+  malformed: Array<(typeof COST_FIELDS)[number]>;
+}
+
+function normalizeCost(value: unknown): NormalizedCost | undefined {
   if (!isRecord(value)) return undefined;
-  const input = value.input;
-  const output = value.output;
-  const cacheRead = value.cacheRead;
-  const cacheWrite = value.cacheWrite;
-  if (!isNonNegativeNumber(input) || !isNonNegativeNumber(output)
-    || !isNonNegativeNumber(cacheRead) || !isNonNegativeNumber(cacheWrite)) {
-    return undefined;
+  const present = COST_FIELDS.some((field) => Object.hasOwn(value, field));
+  if (!present) return undefined;
+
+  const cost = {} as ModelCost;
+  const malformed: NormalizedCost["malformed"] = [];
+  for (const field of COST_FIELDS) {
+    const entry = value[field];
+    if (isNonNegativeNumber(entry)) {
+      cost[field] = entry;
+    } else {
+      // 部分价格：缺省或非法值按 0 补齐（spec §10.3）。
+      cost[field] = 0;
+      if (Object.hasOwn(value, field)) malformed.push(field);
+    }
   }
-  return { input, output, cacheRead, cacheWrite };
+  return { cost, malformed };
 }
 
 function normalizeThinkingLevelMap(
@@ -286,7 +332,8 @@ export function serializeModelsFile(
   providers: ProviderConfig[],
   schema: string = DEFAULT_MODELS_SCHEMA_URL,
 ): string {
-  const providerMap: Record<string, unknown> = {};
+  // 空原型：非法标识（如 constructor）不能改写对象原型。
+  const providerMap: Record<string, unknown> = Object.create(null);
   for (const provider of providers) {
     providerMap[provider.id] = serializeProvider(provider);
   }
@@ -299,7 +346,7 @@ export function serializeModelsFile(
 }
 
 function serializeProvider(provider: ProviderConfig): UnknownRecord {
-  const body: UnknownRecord = {};
+  const body: UnknownRecord = Object.create(null);
   if (provider.name !== undefined) body.name = provider.name;
   body.baseUrl = provider.baseUrl;
   body.api = provider.api;
@@ -310,7 +357,8 @@ function serializeProvider(provider: ProviderConfig): UnknownRecord {
 }
 
 function serializeModel(model: ProviderModel): UnknownRecord {
-  const body: UnknownRecord = { id: model.id };
+  const body: UnknownRecord = Object.create(null);
+  body.id = model.id;
   if (model.name !== undefined) body.name = model.name;
   if (model.reasoning !== undefined) body.reasoning = model.reasoning;
   if (model.input !== undefined) body.input = model.input;
@@ -381,6 +429,10 @@ function validateProviderId(
   }
   if (!PROVIDER_ID_PATTERN.test(id)) {
     error("id", "标识只能包含小写字母、数字、点、下划线和连字符，且必须以字母或数字开头");
+    return;
+  }
+  if (RESERVED_PROVIDER_IDS.has(id)) {
+    error("id", "标识不能使用保留字");
     return;
   }
   if (options.reservedIds.has(id)) {

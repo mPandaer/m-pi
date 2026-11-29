@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -80,6 +81,23 @@ it("原子写保留目标文件权限", () => {
   expect(statSync(file).mode & 0o777).toBe(0o600);
 });
 
+it("首次写入 models.json 与 state 文件权限为 0600", () => {
+  writeModelsFileAtomic(file, "{\"providers\":{}}\n");
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+
+  const statePath = join(dir, "state", "models-state.json");
+  const state = readStateFile(statePath);
+  writeStateFileAtomic(statePath, state);
+  expect(statSync(statePath).mode & 0o777).toBe(0o600);
+});
+
+it("agent 目录不存在时明确报错且不创建目录", () => {
+  const missingDir = join(dir, "no-agent");
+  expect(() => writeModelsFileAtomic(join(missingDir, "models.json"), "x"))
+    .toThrow(/agent 目录不存在/);
+  expect(existsSync(missingDir)).toBe(false);
+});
+
 it("hashText 是带前缀的 sha256", () => {  expect(hashText("a")).toBe(
     "sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
   );
@@ -141,12 +159,32 @@ it("listBackups 解析模型数，无法解析为 null，目录不存在为空",
   expect(typeof oldest?.size).toBe("number");
 });
 
-it("restoreBackup 覆盖目标文件", () => {
+it("restoreBackup 通过原子写覆盖目标文件，不残留临时文件", () => {
   const backup = join(dir, "models-20261129-100000-000-takeover.json");
   writeFileSync(backup, "backup-content");
   writeFileSync(file, "current");
   restoreBackup(backup, file);
   expect(readFileSync(file, "utf8")).toBe("backup-content");
+  expect(readdirSync(dir).filter((name) => name.startsWith(".tmp"))).toEqual([]);
+});
+
+it("state 文件跳过 __proto__/constructor/prototype 键", () => {
+  const statePath = join(dir, "state", "models-state.json");
+  mkdirSync(dirname(statePath), { recursive: true });
+  writeFileSync(statePath, JSON.stringify({
+    version: 1,
+    files: {
+      "/a.json": { lastWrittenHash: "sha256:a", lastWrittenAt: "t" },
+    },
+  }).replace(
+    "\"/a.json\"",
+    "\"__proto__\":{\"lastWrittenHash\":\"x\",\"lastWrittenAt\":\"t\"},"
+      + "\"constructor\":{\"lastWrittenHash\":\"y\",\"lastWrittenAt\":\"t\"},"
+      + "\"prototype\":{\"lastWrittenHash\":\"z\",\"lastWrittenAt\":\"t\"},"
+      + "\"/a.json\"",
+  ));
+  const state = readStateFile(statePath);
+  expect(Object.keys(state.files)).toEqual(["/a.json"]);
 });
 
 it("路径基于 dbPath 的目录与 piAgentDir", () => {

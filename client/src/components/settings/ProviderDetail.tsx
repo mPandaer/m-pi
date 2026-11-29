@@ -3,6 +3,7 @@ import type {
   ExternalProvider,
   ProviderConfig,
   ProviderSources,
+  SaveResult,
   TestModelResponse,
 } from "@shared/providers.js";
 import { ProviderForm } from "./ProviderForm.js";
@@ -16,7 +17,7 @@ export interface ProviderDetailProps {
   /** 逐字段来源，用于编辑模式的来源徽章。 */
   sources?: ProviderSources;
   /** 传入时才允许编辑；只读状态（unmanaged/invalid/absent）不要传。 */
-  onSave?(provider: ProviderConfig, sources: ProviderSources): Promise<void>;
+  onSave?(provider: ProviderConfig, sources: ProviderSources): Promise<SaveResult | void>;
   onDelete?(id: string): Promise<void>;
   /** 编辑中的草稿，供 drift 覆盖时带上未保存修改。 */
   onDraftChange?(provider: ProviderConfig, sources: ProviderSources): void;
@@ -136,6 +137,7 @@ export function ProviderDetail({
     provider.advanced === undefined || Object.keys(provider.advanced).length === 0
       ? null
       : JSON.stringify(provider.advanced, null, 2);
+  const firstModel = provider.models[0];
 
   return (
     <div className="p-4">
@@ -143,15 +145,28 @@ export function ProviderDetail({
         <h2 className="text-base font-semibold text-neutral-100">
           {provider.name ?? provider.id}
         </h2>
-        {onSave === undefined ? null : (
-          <button
-            type="button"
-            onClick={() => setEditing(true)}
-            className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800"
-          >
-            编辑
-          </button>
-        )}
+        <div className="flex shrink-0 gap-2">
+          {onTestModel === undefined || firstModel === undefined ? null : (
+            <button
+              type="button"
+              onClick={() => setConfirmingModel(firstModel.id)}
+              disabled={hasUnsavedChanges || testingModel !== null}
+              title={hasUnsavedChanges ? "先保存再测试" : "测试第一个已选模型"}
+              className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              测试连接
+            </button>
+          )}
+          {onSave === undefined ? null : (
+            <button
+              type="button"
+              onClick={() => setEditing(true)}
+              className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800"
+            >
+              编辑
+            </button>
+          )}
+        </div>
       </div>
 
       <dl className="mt-3 divide-y divide-neutral-800">

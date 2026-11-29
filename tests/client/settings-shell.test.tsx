@@ -91,8 +91,10 @@ it("设置页面显示「由 m-pi 管理」与「由扩展/内置提供」分组
 
   expect(await screen.findByText("Relay")).toBeInTheDocument();
   expect(screen.getByText("由 m-pi 管理")).toBeInTheDocument();
-  expect(screen.getByText("由扩展/内置提供")).toBeInTheDocument();
-  expect(screen.getByText("anthropic")).toBeInTheDocument();
+  const externalToggle = screen.getByRole("button", { name: /由扩展\/内置提供/ });
+  expect(externalToggle).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(externalToggle);
+  expect(screen.getAllByText("anthropic").length).toBeGreaterThan(0);
 });
 
 it("点击供应商后显示只读详情，不出现表单输入", async () => {

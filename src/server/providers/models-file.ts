@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   copyFileSync,
+  existsSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -54,7 +55,11 @@ export function readModelsFile(path: string): ModelsFileContents | null {
  */
 export function writeModelsFileAtomic(path: string, text: string): void {
   const target = resolveWriteTarget(path);
-  mkdirSync(dirname(target), { recursive: true });
+  // agent 目录必须由 pi 预先创建；这里不替用户创建，避免写进错误的路径。
+  const targetDir = dirname(target);
+  if (!existsSync(targetDir)) {
+    throw new Error(`pi agent 目录不存在，无法写入 ${target}`);
+  }
 
   const temp = join(dirname(target), `.tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
   let fd: number | null = null;
@@ -147,10 +152,9 @@ export function listBackups(dir: string): BackupInfo[] {
     b.createdAt.localeCompare(a.createdAt) || b.name.localeCompare(a.name));
 }
 
-/** 用备份内容覆盖目标文件。 */
+/** 用备份内容覆盖目标文件（原子写）。 */
 export function restoreBackup(backupPath: string, targetPath: string): void {
-  mkdirSync(dirname(targetPath), { recursive: true });
-  copyFileSync(backupPath, targetPath);
+  writeModelsFileAtomic(targetPath, readFileSync(backupPath, "utf8"));
 }
 
 function resolveWriteTarget(path: string): string {
@@ -166,7 +170,7 @@ function existingMode(path: string): number {
   try {
     return statSync(path).mode & 0o777;
   } catch (error) {
-    if (isMissing(error)) return 0o666;
+    if (isMissing(error)) return 0o600;
     throw error;
   }
 }

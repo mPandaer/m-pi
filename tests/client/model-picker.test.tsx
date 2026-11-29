@@ -158,6 +158,20 @@ it("非当前模型按 thinkingLevelMap 推导级别：null 隐藏、xhigh 需�
   expect(screen.getByRole("option", { name: "high" })).toBeInTheDocument();
 });
 
+it("高亮非当前模型时，思考级别不显示当前生效的 ✓", async () => {
+  installMocks();
+  seed();
+  const user = userEvent.setup();
+  renderPicker();
+
+  // 当前模型 M0、当前级别 low：唯一选项带 ✓。
+  expect(screen.getByRole("option", { name: "low" }).textContent).toContain("✓");
+
+  await user.hover(screen.getByRole("option", { name: /relay\/m1/ }));
+  // M1 不是当前模型，即使同一级别也不该显示 ✓。
+  expect(screen.getByRole("option", { name: "low" }).textContent).not.toContain("✓");
+});
+
 it("setModel 拒绝时保留旧选择并显示错误", async () => {
   installMocks({ rejectModel: new Error("模型不可用") });
   seed();

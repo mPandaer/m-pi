@@ -331,20 +331,22 @@ interface ReadbackOutcome {
   failures: string[];
   /** 无 key 或引用型 key 且回读看不到的供应商：保留文件并警告。 */
   unresolved: string[];
+  /** 回读缺失的完整 `provider/modelId` 列表。 */
+  missing: string[];
 }
 
 /**
- * 回读校验：写入后的 `provider/modelId` 是否出现在 pi 的可用模型里。
+ * 回读校验：写入的每个 `provider/modelId` 是否都出现在 pi 的可用模型里。
  *
- * 供应商「缺失」定义为它没有任何一个写入的模型出现在可用集合里；探针失败
- * （抛错或返回非 Set）时无法确认，一律按缺失处理，不能静默报告成功。
+ * 任一所写模型缺失即视为该供应商未通过回读；探针失败（抛错或返回非 Set）
+ * 时无法确认，一律按缺失处理，不能静默报告成功。
  */
 async function verifyReadback(
   probe: ProviderProbe,
   written: WrittenProvider[],
 ): Promise<ReadbackOutcome> {
   if (!written.some((provider) => provider.models.length > 0)) {
-    return { failures: [], unresolved: [] };
+    return { failures: [], unresolved: [], missing: [] };
   }
 
   let available: Set<string> | null;
@@ -357,21 +359,29 @@ async function verifyReadback(
 
   const failures: string[] = [];
   const unresolved: string[] = [];
+  const missing: string[] = [];
   for (const provider of written) {
     if (provider.models.length === 0) continue;
-    const visible = available !== null
-      && provider.models.some((modelId) => available!.has(`${provider.id}/${modelId}`));
-    if (visible) continue;
+    const providerMissing = provider.models.filter(
+      (modelId) => available === null || !available.has(`${provider.id}/${modelId}`),
+    );
+    if (providerMissing.length === 0) continue;
+    missing.push(...providerMissing.map((modelId) => `${provider.id}/${modelId}`));
     if (isLiteralCredential(provider.apiKey)) failures.push(provider.id);
     else unresolved.push(provider.id);
   }
-  return { failures, unresolved };
+  return { failures, unresolved, missing };
 }
 
-function unresolvedWarnings(action: string, unresolved: string[]): string[] {
+function unresolvedWarnings(
+  action: string,
+  unresolved: string[],
+  missing: string[] = [],
+): string[] {
   if (unresolved.length === 0) return [];
+  const detail = missing.length === 0 ? "" : `；缺少模型 ${missing.join("、")}`;
   return [
-    `${action}，但凭据未在服务环境解析：${unresolved.join("、")}；`
+    `${action}，但凭据未在服务环境解析：${unresolved.join("、")}${detail}；`
       + "当前环境看不到这些供应商的模型，请检查服务环境变量",
   ];
 }
@@ -466,69 +476,95 @@ export function createProviderService(options: ProviderServiceOptions): Provider
   async function takeover(input: TakeoverInput = {}): Promise<TakeoverPreview> {
     const dryRun = input.dryRun ?? false;
     const revision = input.revision ?? null;
-    const current = readCurrentFile(file, statePath);
+    // 接管同样走保存写锁：不能插进保存的写入/回读窗口。
+    return serialized(async () => {
+      const current = readCurrentFile(file, statePath);
 
-    if (current.info.state === "invalid") {
-      throw new HttpError(
-        422,
-        "file-invalid",
-        current.info.error ?? "models.json 不是有效的配置对象",
+      if (current.info.state === "invalid") {
+        throw new HttpError(
+          422,
+          "file-invalid",
+          current.info.error ?? "models.json 不是有效的配置对象",
+        );
+      }
+      if (current.info.state === "drift") {
+        throw new HttpError(409, "drift", "文件已被外部修改，请先处理");
+      }
+      if (current.info.state === "managed") {
+        return { file: current.info, dropped: [], overrides: [] };
+      }
+
+      // 请求带上旧 revision 时，文件必须仍是同一份。
+      if (revision !== null && revision !== current.info.revision) {
+        throw new HttpError(409, "drift", "文件已被外部修改，请先处理");
+      }
+
+      if (current.info.state === "absent") {
+        if (dryRun) return { file: current.info, dropped: [], overrides: [] };
+        const text = serializeModelsFile([], DEFAULT_MODELS_SCHEMA_URL);
+        writeModelsFileAtomic(file, text);
+        writeFingerprint(statePath, file, text, now());
+        return {
+          file: readCurrentFile(file, statePath).info,
+          dropped: [],
+          overrides: [],
+        };
+      }
+
+      // 未接管：按「丢弃未知字段与内置/扩展覆盖」的方式归一化。
+      const parsed = current.contents?.parsed;
+      if (!isRecord(parsed) || !isRecord(parsed.providers)) {
+        throw new HttpError(422, "file-invalid", "models.json 不是有效的配置对象");
+      }
+      const { available } = await loadAvailable(probe);
+      const normalized = normalizeModelsFile(parsed, {
+        managed: false,
+        reservedIds: reservedIds(available, new Set(Object.keys(parsed.providers))),
+      });
+      // 试运行也要暴露校验问题；真实接管更要在写盘前拒绝。
+      validateAll(
+        normalized.providers,
+        new Set(normalized.providers.map((provider) => provider.id)),
       );
-    }
-    if (current.info.state === "drift") {
-      throw new HttpError(409, "drift", "文件已被外部修改，请先处理");
-    }
-    if (current.info.state === "managed") {
-      return { file: current.info, dropped: [], overrides: [] };
-    }
+      if (dryRun) {
+        return {
+          file: current.info,
+          dropped: normalized.dropped,
+          overrides: normalized.overrides,
+        };
+      }
 
-    // 请求带上旧 revision 时，文件必须仍是同一份。
-    if (revision !== null && revision !== current.info.revision) {
-      throw new HttpError(409, "drift", "文件已被外部修改，请先处理");
-    }
-
-    if (current.info.state === "absent") {
-      if (dryRun) return { file: current.info, dropped: [], overrides: [] };
-      const text = serializeModelsFile([], DEFAULT_MODELS_SCHEMA_URL);
+      const backupPath = backupModelsFile(file, backupDir, "takeover", now());
+      const text = serializeModelsFile(
+        normalized.providers,
+        normalized.schema ?? DEFAULT_MODELS_SCHEMA_URL,
+      );
       writeModelsFileAtomic(file, text);
       writeFingerprint(statePath, file, text, now());
+
+      // 回读确认；字面量 key 看不到模型时把刚做的 takeover 备份还回去。
+      const outcome = await verifyReadback(probe, collectWrittenProviders(JSON.parse(text)));
+      if (outcome.failures.length > 0) {
+        restoreBackup(backupPath, file);
+        writeFingerprint(statePath, file, readFileSync(file, "utf8"), now());
+        const detail = outcome.missing.length === 0
+          ? ""
+          : `（缺少模型 ${outcome.missing.join("、")}）`;
+        throw new HttpError(
+          422,
+          "readback-failed",
+          `回读失败：供应商 ${outcome.failures.join("、")} 在接管后不可见（apiKey 为字面量）${detail}，`
+            + "已还原接管前的文件",
+          { providers: outcome.failures, missing: outcome.missing },
+        );
+      }
+
       return {
         file: readCurrentFile(file, statePath).info,
-        dropped: [],
-        overrides: [],
-      };
-    }
-
-    // 未接管：按「丢弃未知字段与内置/扩展覆盖」的方式归一化。
-    const parsed = current.contents?.parsed;
-    if (!isRecord(parsed) || !isRecord(parsed.providers)) {
-      throw new HttpError(422, "file-invalid", "models.json 不是有效的配置对象");
-    }
-    const { available } = await loadAvailable(probe);
-    const normalized = normalizeModelsFile(parsed, {
-      managed: false,
-      reservedIds: reservedIds(available, new Set(Object.keys(parsed.providers))),
-    });
-    if (dryRun) {
-      return {
-        file: current.info,
         dropped: normalized.dropped,
         overrides: normalized.overrides,
       };
-    }
-
-    backupModelsFile(file, backupDir, "takeover", now());
-    const text = serializeModelsFile(
-      normalized.providers,
-      normalized.schema ?? DEFAULT_MODELS_SCHEMA_URL,
-    );
-    writeModelsFileAtomic(file, text);
-    writeFingerprint(statePath, file, text, now());
-    return {
-      file: readCurrentFile(file, statePath).info,
-      dropped: normalized.dropped,
-      overrides: normalized.overrides,
-    };
+    });
   }
 
   async function listBackups(): Promise<BackupInfo[]> {
@@ -706,8 +742,10 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     snapshot: ManagedSnapshot,
     backupPath: string,
     failures: string[],
+    missing: string[],
   ): never {
     const ids = failures.join("、");
+    const detail = missing.length === 0 ? "" : `（缺少模型 ${missing.join("、")}）`;
     if (snapshot.providers.length === 0) {
       // 首次创建：原本没有可回滚的供应商内容；把尝试写入的文本留档后删除新文件。
       backupModelsFile(file, backupDir, "failed-save", now());
@@ -716,9 +754,9 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       throw new HttpError(
         422,
         "readback-failed",
-        `回读失败：供应商 ${ids} 在写入后不可见（apiKey 为字面量），`
+        `回读失败：供应商 ${ids} 在写入后不可见（apiKey 为字面量）${detail}，`
           + "已删除新文件并保留 failed-save 备份",
-        { providers: failures },
+        { providers: failures, missing },
       );
     }
     restoreBackup(backupPath, file);
@@ -732,8 +770,8 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     throw new HttpError(
       422,
       "readback-failed",
-      `回读失败：供应商 ${ids} 在写入后不可见（apiKey 为字面量），已还原保存前的配置`,
-      { providers: failures },
+      `回读失败：供应商 ${ids} 在写入后不可见（apiKey 为字面量）${detail}，已还原保存前的配置`,
+      { providers: failures, missing },
     );
   }
 
@@ -760,11 +798,11 @@ export function createProviderService(options: ProviderServiceOptions): Provider
 
     const outcome = await verifyReadback(probe, collectWrittenProviders(JSON.parse(text)));
     if (outcome.failures.length > 0) {
-      rollbackFailedSave(snapshot, backupPath, outcome.failures);
+      rollbackFailedSave(snapshot, backupPath, outcome.failures, outcome.missing);
     }
     return {
       file: readCurrentFile(file, statePath).info,
-      warnings: unresolvedWarnings("已保存", outcome.unresolved),
+      warnings: unresolvedWarnings("已保存", outcome.unresolved, outcome.missing),
       affectedSessions: affectedSessions(),
     };
   }
@@ -776,7 +814,11 @@ export function createProviderService(options: ProviderServiceOptions): Provider
   ): Promise<SaveResult> {
     return serialized(async () => {
       const snapshot = readManagedSnapshot(revision);
-      return saveSnapshot(snapshot, [...snapshot.providers, stripSources(provider)], sources);
+      const clean = stripSources(provider);
+      if (snapshot.providerIds.has(clean.id)) {
+        throw new HttpError(409, "conflict", "供应商已存在");
+      }
+      return saveSnapshot(snapshot, [...snapshot.providers, clean], sources);
     });
   }
 
@@ -837,30 +879,34 @@ export function createProviderService(options: ProviderServiceOptions): Provider
 
       const nextIds = new Set(clean.map((provider) => provider.id));
       const removedIds = [...snapshot.providerIds].filter((id) => !nextIds.has(id));
+      // 外部修改后旧来源已失效（spec §9.3）：覆盖只保留本次请求带来的来源。
       writeSaveFingerprint(
         statePath,
         file,
         text,
         now(),
-        mergeSources(snapshot.sources, sources, removedIds),
+        mergeSources(undefined, sources, removedIds),
       );
 
       const outcome = await verifyReadback(probe, collectWrittenProviders(JSON.parse(text)));
       if (outcome.failures.length > 0) {
         restoreBackup(backupPath, file);
         restoreStateRecord(snapshot.stateRecord);
+        const detail = outcome.missing.length === 0
+          ? ""
+          : `（缺少模型 ${outcome.missing.join("、")}）`;
         throw new HttpError(
           422,
           "readback-failed",
-          `回读失败：供应商 ${outcome.failures.join("、")} 在覆盖后不可见（apiKey 为字面量），`
+          `回读失败：供应商 ${outcome.failures.join("、")} 在覆盖后不可见（apiKey 为字面量）${detail}，`
             + "已还原覆盖前的文件",
-          { providers: outcome.failures },
+          { providers: outcome.failures, missing: outcome.missing },
         );
       }
 
       return {
         file: readCurrentFile(file, statePath).info,
-        warnings: unresolvedWarnings("已覆盖", outcome.unresolved),
+        warnings: unresolvedWarnings("已覆盖", outcome.unresolved, outcome.missing),
         affectedSessions: affectedSessions(),
       };
     });
@@ -904,57 +950,63 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     }
 
     const backupPath = join(backupDir, name);
-    let restoredText: string;
-    try {
-      if (!statSync(backupPath).isFile()) throw new Error("not a file");
-      restoredText = readFileSync(backupPath, "utf8");
-    } catch {
-      throw new HttpError(404, "not-found", "备份不存在");
-    }
-
-    const previousRecord = getFileRecord(readStateFile(statePath), file);
-    // 有当前文件就先留一份，回读失败时用它回滚。
-    const beforeRestore = existsSync(file)
-      ? backupModelsFile(file, backupDir, "before-restore", now())
-      : null;
-    restoreBackup(backupPath, file);
-    // 还原内容可能没有标记，重新判定后自然回到 unmanaged。
-    writeFingerprint(statePath, file, restoredText, now());
-
-    let written: WrittenProvider[] = [];
-    try {
-      written = collectWrittenProviders(JSON.parse(restoredText));
-    } catch {
-      // 备份不是合法 JSON 时无法回读；文件照常还原，getOverview 会报告 invalid。
-    }
-    const outcome = await verifyReadback(probe, written);
-    if (outcome.failures.length > 0) {
-      const ids = outcome.failures.join("、");
-      if (beforeRestore !== null) {
-        restoreBackup(beforeRestore, file);
-        writeSaveFingerprint(
-          statePath,
-          file,
-          readFileSync(file, "utf8"),
-          now(),
-          previousRecord?.sources,
-        );
-      } else {
-        rmSync(file, { force: true });
-        removeFileRecord(statePath, file);
+    // 还原也要排在保存/接管之后，避免插进别人的写入/回读窗口。
+    return serialized(async () => {
+      let restoredText: string;
+      try {
+        if (!statSync(backupPath).isFile()) throw new Error("not a file");
+        restoredText = readFileSync(backupPath, "utf8");
+      } catch {
+        throw new HttpError(404, "not-found", "备份不存在");
       }
-      throw new HttpError(
-        422,
-        "readback-failed",
-        `回读失败：还原后的供应商 ${ids} 不可见（apiKey 为字面量），已回滚到还原前的配置`,
-        { providers: outcome.failures },
-      );
-    }
 
-    const overview = await getOverview();
-    const warnings = unresolvedWarnings("已还原", outcome.unresolved);
-    if (warnings.length > 0) overview.warnings = [...(overview.warnings ?? []), ...warnings];
-    return overview;
+      const previousRecord = getFileRecord(readStateFile(statePath), file);
+      // 有当前文件就先留一份，回读失败时用它回滚。
+      const beforeRestore = existsSync(file)
+        ? backupModelsFile(file, backupDir, "before-restore", now())
+        : null;
+      restoreBackup(backupPath, file);
+      // 还原内容可能没有标记，重新判定后自然回到 unmanaged。
+      writeFingerprint(statePath, file, restoredText, now());
+
+      let written: WrittenProvider[] = [];
+      try {
+        written = collectWrittenProviders(JSON.parse(restoredText));
+      } catch {
+        // 备份不是合法 JSON 时无法回读；文件照常还原，getOverview 会报告 invalid。
+      }
+      const outcome = await verifyReadback(probe, written);
+      if (outcome.failures.length > 0) {
+        const ids = outcome.failures.join("、");
+        if (beforeRestore !== null) {
+          restoreBackup(beforeRestore, file);
+          writeSaveFingerprint(
+            statePath,
+            file,
+            readFileSync(file, "utf8"),
+            now(),
+            previousRecord?.sources,
+          );
+        } else {
+          rmSync(file, { force: true });
+          removeFileRecord(statePath, file);
+        }
+        const detail = outcome.missing.length === 0
+          ? ""
+          : `（缺少模型 ${outcome.missing.join("、")}）`;
+        throw new HttpError(
+          422,
+          "readback-failed",
+          `回读失败：还原后的供应商 ${ids} 不可见（apiKey 为字面量）${detail}，已回滚到还原前的配置`,
+          { providers: outcome.failures, missing: outcome.missing },
+        );
+      }
+
+      const overview = await getOverview();
+      const warnings = unresolvedWarnings("已还原", outcome.unresolved, outcome.missing);
+      if (warnings.length > 0) overview.warnings = [...(overview.warnings ?? []), ...warnings];
+      return overview;
+    });
   }
 
   return {

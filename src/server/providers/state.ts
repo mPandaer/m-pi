@@ -28,7 +28,8 @@ export interface ProviderStateFile {
 }
 
 function emptyState(): ProviderStateFile {
-  return { version: 1, files: {} };
+  // 空原型：文件路径与来源键来自 JSON，不能借 `__proto__` 改动对象原型。
+  return { version: 1, files: Object.create(null) as Record<string, FileStateRecord> };
 }
 
 /** 读取状态文件；文件不存在或内容非法时返回空状态。 */
@@ -52,10 +53,12 @@ export function readStateFile(path: string): ProviderStateFile {
     return emptyState();
   }
 
-  const files: Record<string, FileStateRecord> = {};
+  const files: Record<string, FileStateRecord> = Object.create(null);
   for (const [filePath, rawRecord] of Object.entries(parsed.files)) {
     // 文件路径不可能是 "__proto__"；跳过以杜绝原型污染。
-    if (filePath === "__proto__") continue;
+    if (filePath === "__proto__" || filePath === "constructor" || filePath === "prototype") {
+      continue;
+    }
     if (!isRecord(rawRecord)) continue;
     if (typeof rawRecord.lastWrittenHash !== "string"
       || typeof rawRecord.lastWrittenAt !== "string") {
@@ -110,7 +113,7 @@ export function getFileRecord(
   state: ProviderStateFile,
   path: string,
 ): FileStateRecord | undefined {
-  return state.files[path];
+  return Object.hasOwn(state.files, path) ? state.files[path] : undefined;
 }
 
 /** 按绝对路径写入该文件的记录（就地修改）。 */
@@ -135,7 +138,7 @@ function existingMode(path: string): number {
   try {
     return statSync(path).mode & 0o777;
   } catch (error) {
-    if (isMissing(error)) return 0o666;
+    if (isMissing(error)) return 0o600;
     throw error;
   }
 }

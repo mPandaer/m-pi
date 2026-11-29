@@ -5,6 +5,8 @@ export interface AdvancedJsonProps {
   onChange(value: Record<string, unknown>): void;
   forbidden: readonly string[];
   label?: string;
+  /** 文本是否能解析为对象；父表单据此阻止提交，避免保存上一次的有效值。 */
+  onValidityChange?(valid: boolean): void;
 }
 
 function serialize(value: Record<string, unknown>): string {
@@ -20,6 +22,7 @@ export function AdvancedJson({
   onChange,
   forbidden,
   label = "高级 JSON",
+  onValidityChange,
 }: AdvancedJsonProps) {
   const id = useId();
   const [text, setText] = useState(() => serialize(value));
@@ -32,6 +35,7 @@ export function AdvancedJson({
       setError(null);
       setConflicts([]);
       onChange({});
+      onValidityChange?.(true);
       return;
     }
 
@@ -41,11 +45,13 @@ export function AdvancedJson({
     } catch {
       setError("JSON 语法错误");
       setConflicts([]);
+      onValidityChange?.(false);
       return;
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       setError("高级 JSON 必须是对象");
       setConflicts([]);
+      onValidityChange?.(false);
       return;
     }
 
@@ -53,6 +59,7 @@ export function AdvancedJson({
     setError(null);
     setConflicts(forbidden.filter((key) => Object.hasOwn(record, key)));
     onChange(record);
+    onValidityChange?.(true);
   }
 
   return (

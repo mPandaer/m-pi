@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ProviderModel, SourceField, SourceKind } from "@shared/providers.js";
 import { AdvancedJson } from "./AdvancedJson.js";
 import { SourceBadge } from "./SourceBadge.js";
@@ -81,6 +81,8 @@ export interface ModelRowProps {
   onToggle(): void;
   onChange(next: ModelDraft): void;
   onRemove(): void;
+  /** 两个高级 JSON 文本框是否都可解析；父表单据此阻止提交。 */
+  onValidityChange?(valid: boolean): void;
 }
 
 function markManual(
@@ -98,10 +100,25 @@ export function ModelRow({
   onToggle,
   onChange,
   onRemove,
+  onValidityChange,
 }: ModelRowProps) {
   const prefix = useId();
   const position = index + 1;
   const title = draft.id === "" ? "新模型" : draft.id;
+  const [mapValid, setMapValid] = useState(true);
+  const [advancedValid, setAdvancedValid] = useState(true);
+
+  useEffect(() => {
+    onValidityChange?.(mapValid && advancedValid);
+  }, [mapValid, advancedValid, onValidityChange]);
+
+  // 收起时高级 JSON 文本框被卸载，非法文本也随之丢弃，恢复为可提交。
+  useEffect(() => {
+    if (!expanded) {
+      setMapValid(true);
+      setAdvancedValid(true);
+    }
+  }, [expanded]);
 
   function effective(field: SourceField): SourceKind | undefined {
     return draft.manual[field] === true ? "manual" : sources?.[field];
@@ -305,6 +322,7 @@ export function ModelRow({
             value={draft.thinkingLevelMap}
             onChange={(value) => patch({ thinkingLevelMap: value })}
             forbidden={[]}
+            onValidityChange={setMapValid}
           />
 
           <AdvancedJson
@@ -312,6 +330,7 @@ export function ModelRow({
             value={draft.advanced}
             onChange={(value) => patch({ advanced: value })}
             forbidden={MODEL_ADVANCED_FORBIDDEN}
+            onValidityChange={setAdvancedValid}
           />
         </div>
       ) : null}

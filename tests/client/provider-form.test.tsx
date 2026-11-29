@@ -12,6 +12,7 @@ import { AdvancedJson } from "../../client/src/components/settings/AdvancedJson.
 import { BackupList } from "../../client/src/components/settings/BackupList.js";
 import { ProviderDetail } from "../../client/src/components/settings/ProviderDetail.js";
 import { ProviderForm } from "../../client/src/components/settings/ProviderForm.js";
+import { ProviderList } from "../../client/src/components/settings/ProviderList.js";
 import { ProviderSettings } from "../../client/src/components/settings/ProviderSettings.js";
 import { slugifyProviderName as clientSlug } from "../../client/src/components/settings/slug.js";
 import { TakeoverDialog } from "../../client/src/components/settings/TakeoverDialog.js";
@@ -288,7 +289,8 @@ it("drift 覆盖提交完整供应商列表与 revision", async () => {
   };
   expect(body.revision).toBe("sha256:drift");
   expect(body.providers).toEqual(drift.providers);
-  expect(body.sources).toEqual(drift.sources);
+  // 外部修改后旧来源失效（spec §9.3）：没有草稿时不带 sources。
+  expect(body.sources).toBeUndefined();
   fetchMock.mockRestore();
 });
 
@@ -340,7 +342,7 @@ it("解锁后改标识：保存新标识并选中改名后的供应商", async (
   const body = JSON.parse(String(init?.body)) as { provider: ProviderConfig };
   expect(body.provider.id).toBe("renamed");
 
-  expect(await screen.findByText("renamed")).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Renamed" })).toBeInTheDocument();
   fetchMock.mockRestore();
 });
 
@@ -424,4 +426,164 @@ it("外部供应商不显示测试按钮", () => {
     />,
   );
   expect(screen.queryByRole("button", { name: "测试" })).toBeNull();
+});
+
+it("详情顶部「测试连接」测试第一个已选模型", async () => {
+  const onTestModel = vi.fn(async () => ({
+    ok: true, reply: "你好", latencyMs: 3, model: "m1",
+  }));
+  const provider = { ...initialProvider(), models: [{ id: "m1" }, { id: "m2" }] };
+  render(
+    <ProviderDetail
+      subject={{ kind: "provider", provider }}
+      onTestModel={onTestModel}
+    />,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "测试连接" }));
+  expect(screen.getByText(/将发送『请回复你好』/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "确认测试" }));
+  await waitFor(() => expect(onTestModel).toHaveBeenCalledWith("m1"));
+});
+
+it("供应商列表显示标识、Base URL 与状态点，外部组可折叠", async () => {
+  render(
+    <ProviderList
+      providers={[initialProvider()]}
+      external={[{ id: "anthropic", modelCount: 2 }]}
+      selectedKey={null}
+      sources={{}}
+      fileState="managed"
+      onSelect={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByText("relay")).toBeInTheDocument();
+  expect(screen.getByText(/http:\/\/x\/v1/)).toBeInTheDocument();
+  expect(screen.getByRole("img", { name: "已接管" })).toHaveAttribute(
+    "data-status",
+    "managed",
+  );
+
+  // 外部供应商标默认折叠。
+  expect(screen.queryByText("anthropic")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: /由扩展\/内置提供/ }));
+  expect(screen.getAllByText("anthropic").length).toBeGreaterThan(0);
+  expect(screen.getByRole("img", { name: "由扩展/内置提供" })).toHaveAttribute(
+    "data-status",
+    "external",
+  );
+});
+
+it("高级 JSON 语法错误时阻止保存并提示", async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  render(
+    <ProviderForm
+      initial={initialProvider()}
+      reservedIds={new Set()}
+      existingIds={new Set(["relay"])}
+      onSave={onSave}
+      onCancel={vi.fn()}
+    />,
+  );
+
+  await userEvent.type(screen.getByLabelText("供应商高级 JSON"), "not json");
+  expect(screen.getByText("JSON 语法错误")).toBeInTheDocument();
+  expect(screen.getByText(/高级 JSON 有错误/)).toBeInTheDocument();
+  const save = screen.getByRole("button", { name: "保存" });
+  expect(save).toBeDisabled();
+  await userEvent.click(save);
+  expect(onSave).not.toHaveBeenCalled();
+});
+
+it("保存后显示警告与受影响会话", async () => {
+  const managed: ProvidersResponse = {
+    file: { path: "/a/models.json", state: "managed", revision: "sha256:r1" },
+    providers: [initialProvider()],
+    external: [],
+    backups: [],
+    sources: {},
+  };
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (url === "/api/providers/relay" && init?.method === "PUT") {
+      return jsonResponse({
+        file: { path: "/a/models.json", state: "managed", revision: "sha256:r2" },
+        warnings: ["已保存，但凭据未在服务环境解析：relay"],
+        affectedSessions: ["s1", "s2"],
+      });
+    }
+    return jsonResponse(managed);
+  });
+
+  render(<ProviderSettings loadOverview={async () => managed} />);
+  await userEvent.click(await screen.findByRole("button", { name: /Relay/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "编辑" }));
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(await screen.findByText("已保存。新会话生效")).toBeInTheDocument();
+  expect(screen.getByText(/凭据未在服务环境解析/)).toBeInTheDocument();
+  expect(screen.getByText(/请重开这些会话/)).toBeInTheDocument();
+  expect(screen.getByText(/s1、s2/)).toBeInTheDocument();
+  fetchMock.mockRestore();
+});
+
+it("保存遇到 409 drift 时显示恢复条并保留草稿", async () => {
+  const managed: ProvidersResponse = {
+    file: { path: "/a/models.json", state: "managed", revision: "sha256:r1" },
+    providers: [initialProvider()],
+    external: [],
+    backups: [],
+    sources: {},
+  };
+  const drift: ProvidersResponse = {
+    ...managed,
+    file: { path: "/a/models.json", state: "drift", revision: "sha256:drift" },
+  };
+  let loads = 0;
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = typeof input === "string" ? input : input.url;
+    if (url === "/api/providers/relay" && init?.method === "PUT") {
+      return new Response(JSON.stringify({
+        error: { code: "drift", message: "文件已被外部修改，请先处理" },
+      }), { status: 409, headers: { "content-type": "application/json" } });
+    }
+    if (url === "/api/providers/overwrite") {
+      return jsonResponse({
+        file: { path: "/a/models.json", state: "managed", revision: "sha256:r3" },
+        warnings: [],
+        affectedSessions: [],
+      });
+    }
+    loads += 1;
+    return jsonResponse(loads === 1 ? managed : drift);
+  });
+
+  render(<ProviderSettings />);
+  await userEvent.click(await screen.findByRole("button", { name: /Relay/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "编辑" }));
+  const baseUrl = screen.getByLabelText("Base URL");
+  await userEvent.clear(baseUrl);
+  await userEvent.type(baseUrl, "http://y/v1");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(await screen.findByRole("button", { name: "重新加载" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "覆盖" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "还原" })).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "覆盖" }));
+  await waitFor(() => expect(
+    fetchMock.mock.calls.some(([input]) => String(input) === "/api/providers/overwrite"),
+  ).toBe(true));
+  const overwriteCall = fetchMock.mock.calls.find(
+    ([input]) => String(input) === "/api/providers/overwrite",
+  )!;
+  const body = JSON.parse(String(overwriteCall[1]?.body)) as {
+    providers: ProviderConfig[];
+    sources?: unknown;
+  };
+  // 草稿仍在：覆盖提交的是未保存的 Base URL。
+  expect(body.providers[0]?.baseUrl).toBe("http://y/v1");
+  expect(body.sources).toBeUndefined();
+  fetchMock.mockRestore();
 });

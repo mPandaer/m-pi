@@ -473,7 +473,8 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
       model={highlightedModel}
       levels={levelInfo.levels}
       supported={levelInfo.supported}
-      current={currentLevel}
+      // 只有高亮模型就是当前模型时，✓ 才表示当前生效级别。
+      current={highlightedIsCurrent ? currentLevel : null}
       highlightedIndex={levelIndex}
       active={narrow ? narrowView === "levels" : activeColumn === "levels"}
       onHighlight={setLevelIndex}
