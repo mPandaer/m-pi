@@ -213,6 +213,11 @@ test("虚拟列表：展开视口上方的执行过程后锚点仍在视口内",
   await process.focus();
   await scrollTo(page, Math.round(summaryAtTop!.bottom) + 40);
   const anchor = await anchorRow(page);
+  await page.setViewportSize({ width: 1150, height: 640 });
+  await expect.poll(async () => {
+    const restored = await rowById(page, anchor.id);
+    return restored === null || !restored.intersects ? Infinity : Math.abs(restored.top - anchor.top);
+  }).toBeLessThanOrEqual(2);
   const summary = (await rows(page)).find((row) => row.id.startsWith("process-"));
   expect(summary).toBeDefined();
   expect(summary!.top).toBeLessThan(anchor.top);
@@ -234,6 +239,33 @@ test("虚拟列表：展开视口上方的执行过程后锚点仍在视口内",
   const restored = await rowById(page, anchor.id);
   expect(restored).not.toBeNull();
   expect(restored!.intersects).toBe(true);
+});
+
+test("虚拟列表：两层展开在虚拟行卸载并重挂后保留", async ({ page }) => {
+  await login(page);
+  await ensureProject(page);
+  await newTrackedSession(page);
+  const feed = page.getByTestId("chat-scroll");
+  await send(page, "长对话滚动样例");
+  await expect(feed.getByTestId("virtual-entries")).toBeAttached({ timeout: 15_000 });
+  await expect(feed.getByText("历史消息 205")).toBeVisible({ timeout: 15_000 });
+  await scrollTo(page, 0);
+
+  const process = feed.getByRole("button", { name: /执行过程/ });
+  const tool = feed.locator("details").filter({ hasText: "长会话工具输出" });
+  await process.click();
+  await tool.locator("summary").click();
+  await expect(process).toHaveAttribute("aria-expanded", "true");
+  await expect(tool).toHaveJSProperty("open", true);
+  await expect(tool.getByText("长会话工具输出")).toBeVisible();
+
+  await scrollToBottom(page);
+  await expect(process).toHaveCount(0);
+  await expect(tool).toHaveCount(0);
+  await scrollTo(page, 0);
+  await expect(process).toHaveAttribute("aria-expanded", "true");
+  await expect(tool).toHaveJSProperty("open", true);
+  await expect(tool.getByText("长会话工具输出")).toBeVisible();
 });
 
 test("虚拟列表：上下行等量测高变化后保持阅读位置", async ({ page }) => {
@@ -288,7 +320,7 @@ test("虚拟列表：折叠后锚点回落到摘要，摘要挂在视口内", as
   await newTrackedSession(page);
   const feed = page.getByTestId("chat-scroll");
 
-  await send(page, "长对话滚动样例");
+  await send(page, "长过程折叠样例");
   await expect(feed.getByTestId("virtual-entries")).toBeAttached({ timeout: 15_000 });
   await expect(feed.getByText("历史消息 205")).toBeVisible({ timeout: 15_000 });
 
@@ -298,21 +330,31 @@ test("虚拟列表：折叠后锚点回落到摘要，摘要挂在视口内", as
     button.closest("[data-chat-row-id]")?.getAttribute("data-chat-row-id") ?? "",
   );
   await process.click();
-  const child = feed.locator(`[data-chat-parent-id="${processId}"]`).first();
-  await expect(child).toHaveCount(1);
+  await process.evaluate((button) => {
+    // 保留 React 已挂载按钮的 click 回调，使测试能在摘要卸载后触发同一折叠操作。
+    const propsKey = Object.keys(button).find((key) => key.startsWith("__reactProps$"))!;
+    const { onClick } = (button as unknown as Record<string, { onClick: () => void }>)[propsKey]!;
+    (window as Window & { collapseProcess?: () => void }).collapseProcess = onClick;
+  });
   await expect(process).toHaveAttribute("aria-expanded", "true");
-  const childId = (await child.evaluate((node) => node.getAttribute("data-chat-row-id")))!;
-
-  // 让视口顶端落在子行内部，留出亚像素取整的余量。
+  const child = feed.locator(`[data-chat-parent-id="${processId}"]`).filter({ hasText: "过程步骤 24" });
+  // 逐屏滚到第 24 个子行，确认摘要已从虚拟窗口卸载。
   await feed.hover();
-  const childBox = await rowById(page, childId);
-  await page.mouse.wheel(0, childBox!.top + 8);
+  while (await child.count() === 0) {
+    const scrollTop = await feed.evaluate((element) => element.scrollTop);
+    await page.mouse.wheel(0, 350);
+    await expect.poll(() => feed.evaluate((element) => element.scrollTop)).toBeGreaterThan(scrollTop);
+    expect(scrollTop).toBeLessThan(3500);
+  }
+  const childId = (await child.getAttribute("data-chat-row-id"))!;
+  const childBox = (await rowById(page, childId))!;
+  await page.mouse.wheel(0, childBox.top + 8);
   await expect.poll(async () => (await rows(page)).find((row) => row.intersects))
     .toMatchObject({ id: childId, parentId: processId });
+  await expect(process).toHaveCount(0);
 
-  // 用键盘激活仍有焦点的摘要，避免 Locator.click 先把视口滚到摘要。
-  await expect(process).toBeFocused();
-  await page.keyboard.press("Enter");
+  // 摘要卸载时仍能触发折叠，同时保持视口和虚拟窗口原样。
+  await page.evaluate(() => (window as Window & { collapseProcess: () => void }).collapseProcess());
   // 折叠后子行消失，所属摘要必须挂在视口顶端。
   await expect(process).toHaveAttribute("aria-expanded", "false");
   await expect(feed.locator(`[data-chat-parent-id="${processId}"]`)).toHaveCount(0);

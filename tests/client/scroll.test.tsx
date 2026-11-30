@@ -512,3 +512,22 @@ it.each(["模型移除目标", "回到底部"])("虚拟锚点等待挂载时%s�
     container.remove();
   }
 });
+
+it("ChatView 重挂后执行过程与工具卡都保持展开", () => {
+  const entries = conversation(3);
+  const view = <ChatView sessionId="s1" expectedSessionId="s1" entries={entries} />;
+  const summary = () => within(rowById("process-turn0")!).getByRole("button", { name: /执行过程/ });
+  const tool = () => rowById("process-turn0:tool0")!.querySelector("details")!;
+  const { unmount } = render(view);
+  fireEvent.click(summary());
+  fireEvent.click(tool().querySelector("summary")!);
+  expect(summary()).toHaveAttribute("aria-expanded", "true");
+  expect(tool()).toHaveAttribute("open");
+
+  unmount();
+  expect(rowById("process-turn0")).toBeNull();
+  expect(rowById("process-turn0:tool0")).toBeNull();
+  render(view);
+  expect(summary()).toHaveAttribute("aria-expanded", "true");
+  expect(tool()).toHaveAttribute("open");
+});

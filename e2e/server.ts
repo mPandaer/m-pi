@@ -48,6 +48,10 @@ const DIFF = [
 ].join("\n");
 
 const PROCESS_BASH_CALL_ID = "process-bash";
+const LONG_HISTORY = Array.from({ length: 205 }, (_, i) => ({
+  type: "message_end",
+  message: { role: "assistant", content: [{ type: "text", text: `历史消息 ${i + 1}` }] },
+}));
 
 /**
  * 假 pi 场景：每个会话一个子进程，所以每种 prompt 用 matchMessage 分流。
@@ -177,10 +181,21 @@ const scenario = {
           toolName: "bash",
           result: { command: "history", stdout: "长会话工具输出", exitCode: 0 },
         },
-        ...Array.from({ length: 205 }, (_, i) => ({
+        ...LONG_HISTORY,
+        { type: "agent_settled" },
+      ],
+    },
+    {
+      match: "prompt",
+      matchMessage: "长过程折叠样例",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        ...Array.from({ length: 24 }, (_, i) => ({
           type: "message_end",
-          message: { role: "assistant", content: [{ type: "text", text: `历史消息 ${i + 1}` }] },
+          message: { role: "assistant", content: [{ type: "thinking", thinking: `过程步骤 ${i + 1}` }] },
         })),
+        ...LONG_HISTORY,
         { type: "agent_settled" },
       ],
     },
