@@ -243,7 +243,9 @@ test("虚拟列表：折叠后锚点回落到摘要，摘要挂在视口内", as
   await newTrackedSession(page);
   const feed = page.getByTestId("chat-scroll");
 
-  await send(page, "长对话滚动样例");
+  await page.getByLabel("输入消息").fill("长对话滚动样例");
+  // 输入区可能先显示，等订阅就绪、发送可用后再提交长对话夹具。
+  await page.getByTestId("composer").getByRole("button", { name: "发送" }).click();
   await expect(feed.getByTestId("virtual-entries")).toBeAttached({ timeout: 15_000 });
   await expect(feed.getByText("历史消息 205")).toBeVisible({ timeout: 15_000 });
 
