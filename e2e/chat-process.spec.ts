@@ -205,11 +205,12 @@ test("虚拟列表：展开视口上方的执行过程后锚点仍在视口内",
   await expect(feed.getByTestId("virtual-entries")).toBeAttached({ timeout: 15_000 });
   await expect(feed.getByText("历史消息 205")).toBeVisible({ timeout: 15_000 });
 
-  // 让顶部的过程刚滚出视口上沿（仍在 overscan 里，所以还能点）：
-  // 锚点是它下面的行，展开它正好改变锚点上方的行高。
+  // 先聚焦摘要，再把它滚出视口上沿。保留焦点可用键盘展开，且不会把摘要滚回视口。
   await scrollTo(page, 0);
   const summaryAtTop = (await rows(page)).find((row) => row.id.startsWith("process-"));
   expect(summaryAtTop).toBeDefined();
+  const process = feed.locator(`[data-chat-row-id="${summaryAtTop!.id}"]`).getByRole("button", { name: /执行过程/ });
+  await process.focus();
   await scrollTo(page, Math.round(summaryAtTop!.bottom) + 40);
   const anchor = await anchorRow(page);
   const summary = (await rows(page)).find((row) => row.id.startsWith("process-"));
@@ -218,7 +219,8 @@ test("虚拟列表：展开视口上方的执行过程后锚点仍在视口内",
   expect(summary!.intersects).toBe(false);
   const beforeHeight = await feed.evaluate((element) => element.scrollHeight);
 
-  await feed.locator(`[data-chat-row-id="${summary!.id}"]`).getByRole("button", { name: /执行过程/ }).click();
+  await expect(process).toBeFocused();
+  await page.keyboard.press("Enter");
   // 子行挂进来后内容真实变高（真实测高，不是估算）。
   await expect.poll(async () => feed.evaluate((element) => element.scrollHeight))
     .toBeGreaterThan(beforeHeight);
