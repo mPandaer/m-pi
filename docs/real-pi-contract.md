@@ -189,6 +189,20 @@
 - `exportHtml` 返回 `/tmp/m-pi-export-...html`，文件存在，`source: "pi"`（不是本地兜底）；探测结束后该临时文件已删除；
 - `--prompt` 模式的真实流式调用：`deltaSeen: true`、`assistantText: "pong"`、`completed: true`（2026-11-28 实测）。若模型不可用，报告会带 `streaming.error` 且 `missing` 含 `streaming.*`，不会声称通过。
 
+## 后台工作流保活与退出证明（2026-11-30）
+
+使用 Pi `1.7.0`、pi-subagents `0.90.0` 和 Node `24.21.0`。每次启动使用独立的临时 agent 目录和 `PI_SUBAGENTS_TEMP_ROOT`。显式加载已安装的扩展 bundle 和临时探针扩展。假模型服务仅监听回环地址。探针通过本地 fd 3 接收控制指令，将结构化结果经 `extension_ui_request` 的 `method: "setStatus"`、`statusKey` 和 `statusText` 输出到 RPC stdout。父进程探测未发送 `prompt`。工作流结束后唤醒父会话使用同一个假模型服务。
+
+| 场景 | 观察结果 |
+| --- | --- |
+| 真实注册和两步工作流 | helper 在扩展入口初始化注册表，pi-subagents 在 `session_start` 注册 `isActive`。同一个 Pi 进程在主会话 `isIdle() === true` 时报告后台工作活动。采样覆盖排队、第一步完成到第二步运行之间、两步已完成但仍待交付的阶段。随后观测到 `isActive === false` 且主会话唤醒轮次仍在运行。两个状态都回到空闲后探测结束。 |
+| 空闲报告后工作流启动，再发送 stdin EOF | 注册表已变为 active 时，EOF 仍触发 `session_shutdown`，回执记为 `runtime-replaced`。 |
+| 调用 `ctx.shutdown()` 后有新工作 | 提交关闭前以微任务注册一个活动来源。注册表显示该来源 active，Pi 仍触发 `session_shutdown`。该入口只等待 Pi 自身的空闲条件。两个关闭实验都以进入 shutdown 为观察点，等待窗口内未观察到自然退出，探针随后负责清理。 |
+| 单个子代理超时 | `runs.all()` 的子步骤 `timeoutMs: 3000` 返回 `terminalOutcome: {state: "partial", reason: "timeout"}`。同一次运行中 `runs.status(runId)` 的结构化输出没有退出证明，扩展事件 `subagent:process-terminal`、目标 RPC `status` 的 `details.lifecycleStatus.processTerminal` 和该运行的 `process-terminal.json` 记录了相同的 `runId`、`runnerProcessInstanceId` 和 `state: "observed"`。该证明记录 runner 的 `close` 事件。 |
+| 整个工作流截止 | 扩展 RPC `spawn` 的 `params.timeoutMs: 3000` 产生 `workflow.failureKind: "timeout"`。假模型记录一次子代理请求，第二步未启动。 |
+
+这组测试直接运行 Pi RPC。M‑PI 的浏览器断线、进程上限压力、重开交错和会话注册后的 `/reload` 仍需按实现计划验证。当前两个已验证的关闭入口均无法把活跃判断和实际关闭合在一起。工作流沙箱没有经验证的退出证明读取入口，暂按手动接续处理。
+
 ## 后续选项（历史记录，已执行）
 
 1. **扩大范围重写 RPC 客户端（已采用）**：已修改客户端编码/解包、fake pi 与相关测试，并重跑探测。
