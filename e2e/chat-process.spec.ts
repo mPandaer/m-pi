@@ -100,7 +100,7 @@ test("普通问答：行标识稳定，执行过程子行标出所属摘要", as
 
   const process = feed.getByRole("button", { name: /执行过程/ });
   await expect(process).toHaveAttribute("aria-expanded", "false");
-  await expect(process).toContainText("2 次工具调用");
+  await expect(process).toContainText("1 次工具调用");
   await expect(process).toContainText("1 次失败");
   const processId = await process.evaluate((button) =>
     button.closest("[data-chat-row-id]")?.getAttribute("data-chat-row-id") ?? "",
@@ -141,7 +141,7 @@ test("扩展独立运行的回答留在主对话，并带自己的执行过程",
   await expect(processButtons).toHaveCount(2);
   // 上一轮的摘要不受影响：工具仍只计一次。
   const firstProcess = feed.locator(`[data-chat-row-id="${firstTurnProcessId}"]`);
-  await expect(firstProcess).toContainText("2 次工具调用");
+  await expect(firstProcess).toContainText("1 次工具调用");
 
   const deployProcessId = (await rows(page)).filter((row) => row.id.startsWith("process-")
     && row.id !== firstTurnProcessId)[0]!.id;
@@ -292,7 +292,7 @@ test("虚拟列表：贴底时展开执行过程，末尾正文仍在视口内",
     .toBe(true);
 });
 
-test.fixme("连接中断后重连：同一页恢复流式，内容不重复", async ({ page }) => {
+test("连接中断后重连：同一页恢复流式，内容不重复", async ({ page }) => {
   await login(page);
   await ensureProject(page);
   await newTrackedSession(page);
@@ -300,19 +300,28 @@ test.fixme("连接中断后重连：同一页恢复流式，内容不重复", as
 
   await send(page, "后台流式");
   await expect(feed.getByText(/后台流式0 /)).toBeVisible({ timeout: 15_000 });
+  const beforeRows = await rows(page);
+  const assistantRowId = beforeRows.filter((row) => row.id.startsWith("assistant-"))[0]?.id;
+  expect(assistantRowId).toBeDefined();
 
-  // 同页断网：不重新载入页面，重连后由服务端快照重建视图。
-  await page.context().setOffline(true);
-  await expect(feed.getByRole("button", { name: "重新连接" })).toBeVisible({ timeout: 15_000 });
-  const beforeReconnect = (await feed.getByText(/后台流式0 /).count());
-  await page.context().setOffline(false);
-  await expect(feed.getByRole("button", { name: "重新连接" })).toHaveCount(0, { timeout: 15_000 });
+  // 服务端断开连接：不重新载入页面，客户端自行重连并重新订阅。
+  const closed = await page.evaluate(async () => {
+    const response = await fetch("/api/_e2e/drop-sockets");
+    return ((await response.json()) as { closed: number }).closed;
+  });
+  expect(closed).toBeGreaterThan(0);
+  // 连接状态由全局提示暴露：断线时发送被禁用。
+  await expect(page.getByText("连接断开，正在重连…")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("composer").getByRole("button", { name: "发送" })).toBeDisabled();
+  await expect(page.getByText("连接断开，正在重连…")).toHaveCount(0, { timeout: 20_000 });
 
-  // 重建后同一轮只有一份正文，后续增量继续到达。
+  // 重建后同一轮只有一份正文，行 id 不变（说明是同一轮，不是新的一轮）。
   await expect(feed.getByText(/后台流式7[0-9] /)).toBeVisible({ timeout: 20_000 });
-  expect(await feed.getByText(/后台流式0 /).count()).toBe(beforeReconnect);
-  const rowIds = (await rows(page)).map((row) => row.id);
-  expect(new Set(rowIds).size).toBe(rowIds.length);
+  await expect(feed.locator(`[data-chat-row-id="${assistantRowId}"]`)).toHaveCount(1);
+  const afterRows = await rows(page);
+  const ids = afterRows.map((row) => row.id);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids).toEqual(expect.arrayContaining(beforeRows.map((row) => row.id)));
 });
 
 test("取消前后：首字前与工具执行中停止都记录在本轮", async ({ page }) => {
@@ -351,19 +360,62 @@ test("取消前后：首字前与工具执行中停止都记录在本轮", async
   expect(order.indexOf(interrupted[0]!.id)).toBeGreaterThan(order.indexOf(`process-${turnId}`));
 });
 
-test.fixme("停止后继续发送：按 pi 记录重建历史，重建先于新回复", async ({ page }) => {
+test("停止后继续发送：按 pi 记录重建历史，重建先于新回复", async ({ page }) => {
+  // 早于页面加载注入：记录服务端下发的快照与补丁，用于断言顺序。
+  await page.addInitScript(() => {
+    (window as unknown as { __frames: Array<{ type: string; text?: string }> }).__frames = [];
+    const frames = (window as unknown as { __frames: Array<{ type: string; text?: string }> }).__frames;
+    const descriptor = Object.getOwnPropertyDescriptor(WebSocket.prototype, "onmessage");
+    Object.defineProperty(WebSocket.prototype, "onmessage", {
+      configurable: true,
+      get(this: WebSocket) {
+        return descriptor?.get?.call(this) ?? null;
+      },
+      set(this: WebSocket, handler: ((event: MessageEvent) => void) | null) {
+        const wrapped = (event: MessageEvent) => {
+          if (typeof event.data === "string") {
+            let type = "unknown";
+            try {
+              const value = JSON.parse(event.data) as { type?: unknown };
+              if (typeof value.type === "string") type = value.type;
+            } catch {
+              // 非 JSON 帧按 unknown 记录。
+            }
+            frames.push({ type, text: event.data });
+          }
+          handler?.call(this, event);
+        };
+        descriptor?.set?.call(this, wrapped);
+      },
+    });
+  });
   await login(page);
   await ensureProject(page);
   await newTrackedSession(page);
   const feed = page.getByTestId("chat-scroll");
   const composer = page.getByTestId("composer");
 
+  // 断言一轮同源对话的完整内容：最终正文在主对话，过程里是思考、进度文字与两张工具卡。
+  async function expectChatProcess(): Promise<void> {
+    const process = feed.getByRole("button", { name: /执行过程/ }).first();
+    await expect(process).toContainText("2 次工具调用");
+    await expect(process).toContainText("1 次失败");
+    await process.click();
+    const children = feed.locator('[data-chat-row-id^="process-"]').first()
+      .locator("xpath=following-sibling::div[@data-chat-parent-id]");
+    await expect(children.first()).toBeVisible({ timeout: 10_000 });
+    const childText = await children.allInnerTexts();
+    expect(childText.join("\n")).toContain(CHAT_PROCESS_EXPECTED.text);
+    expect(childText.join("\n")).toContain(CHAT_PROCESS_EXPECTED.thinking);
+    expect(childText.join("\n")).toContain("npm test");
+    expect(childText.join("\n")).toContain("src/login.ts");
+    await process.click();
+  }
+
   // 第一轮用同源夹具：实时事件与 pi 落盘条目来自同一份定义。
   await send(page, "同源对话样例");
-  await expect(feed.getByText(CHAT_PROCESS_EXPECTED.text)).toBeVisible({ timeout: 15_000 });
   await expect(feed.getByText(CHAT_PROCESS.finalText)).toBeVisible({ timeout: 15_000 });
-  const liveProcess = feed.getByRole("button", { name: /执行过程/ }).first();
-  await expect(liveProcess).toContainText("2 次工具调用");
+  await expectChatProcess();
 
   // 停止一轮，让 RPC 进程关闭。
   await send(page, "等待首字");
@@ -372,43 +424,33 @@ test.fixme("停止后继续发送：按 pi 记录重建历史，重建先于新�
   await expect(feed.getByText("已停止")).toHaveCount(1, { timeout: 30_000 });
   await expect(composer.getByRole("button", { name: "发送" })).toBeVisible({ timeout: 10_000 });
 
-  // 记录时间线：重建（「已停止」消失）必须早于新回复出现。
+  // 协议层看顺序：MutationObserver 的回调是批处理，看不到「重建先于新回复」的中间态，
+  // 这里记录服务端下发的每一帧，并在发送前打一个标记。
   await page.evaluate(() => {
-    const feedElement = document.querySelector<HTMLElement>('[data-testid="chat-scroll"]')!;
-    const timeline: Array<{ at: number; stopped: boolean; reply: boolean }> = [];
-    const observer = new MutationObserver(() => {
-      timeline.push({
-        at: performance.now(),
-        stopped: (feedElement.textContent ?? "").includes("已停止"),
-        reply: (feedElement.textContent ?? "").includes("流式回复"),
-      });
-    });
-    observer.observe(feedElement, { childList: true, subtree: true, characterData: true });
-    (window as unknown as { __timeline: typeof timeline; __observer: MutationObserver }).__timeline = timeline;
-    (window as unknown as { __observer: MutationObserver }).__observer = observer;
+    (window as unknown as { __frames: unknown[] }).__frames.push({ type: "marker" });
   });
-
   await send(page, "你好");
   await expect(feed.getByText("流式回复")).toBeVisible({ timeout: 15_000 });
   await expect(feed.getByText("已停止")).toHaveCount(0);
   // 重建的历史里保留 pi 已落盘的用户消息，且只保留一份。
   await expect(feed.getByText("等待首字", { exact: true })).toHaveCount(1);
   // 同源夹具的内容在重建后仍然成立。
-  await expect(feed.getByText(CHAT_PROCESS_EXPECTED.text)).toHaveCount(1);
   await expect(feed.getByText(CHAT_PROCESS.finalText)).toHaveCount(1);
-  const rebuiltProcess = feed.getByRole("button", { name: /执行过程/ }).first();
-  await expect(rebuiltProcess).toContainText("2 次工具调用");
-  await expect(rebuiltProcess).toContainText("1 次失败");
+  await expectChatProcess();
 
-  const timeline = await page.evaluate(() => {
-    const state = window as unknown as { __timeline: Array<{ stopped: boolean; reply: boolean }>; __observer: MutationObserver };
-    state.__observer.disconnect();
-    return state.__timeline;
-  });
-  const firstReply = timeline.findIndex((sample) => sample.reply);
-  const firstCleared = timeline.findIndex((sample) => !sample.stopped);
-  expect(firstCleared).toBeGreaterThanOrEqual(0);
-  expect(firstReply).toBeGreaterThanOrEqual(0);
-  // 先看到重建后的视图（「已停止」消失），才看到新回复。
-  expect(firstCleared).toBeLessThan(firstReply);
+  const frames = await page.evaluate(() => (window as unknown as { __frames: Array<{ type: string; text?: string }> }).__frames);
+  const marker = frames.findIndex((frame) => frame.type === "marker");
+  expect(marker).toBeGreaterThanOrEqual(0);
+  const after = frames.slice(marker + 1);
+  // 续发之后服务端先下发重建快照：快照里没有实时视图的「已停止」。
+  // 顺序：缓存失效 → 重建快照 → 新回复的 patch。
+  const invalidated = after.findIndex((frame) => frame.type === "session.invalidate");
+  const firstSnapshot = after.findIndex((frame) => frame.type === "snapshot");
+  const firstReplyFrame = after.findIndex((frame) => (frame.text ?? "").includes("流式回复"));
+  expect(invalidated).toBeGreaterThanOrEqual(0);
+  expect(firstSnapshot).toBeGreaterThan(invalidated);
+  // 新回复不能出现在重建之前（可能随快照一起到，也可能在后续 patch 里）。
+  expect(firstReplyFrame).toBeGreaterThanOrEqual(firstSnapshot);
+  // 重建快照来自 pi 的记录：实时视图的「已停止」不在里面。
+  expect(after[firstSnapshot]!.text).not.toContain("已停止");
 });

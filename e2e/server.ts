@@ -12,6 +12,7 @@ import { modelsJsonPath } from "../src/server/providers/paths.js";
 import { createProviderService } from "../src/server/providers/service.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
 import { chatProcessEvents } from "../tests/fixtures/chat-process.js";
+import type { PiLine } from "../src/server/rpc/client.js";
 
 const HOST = "127.0.0.1";
 const PORT = 4173;
@@ -28,6 +29,15 @@ const tempDir = mkdtempSync(join(tmpdir(), "m-pi-e2e-"));
 // 假 pi 的每会话历史文件（persistHistory）落在本次运行的临时目录里：
 // 既不会与别的运行或真实会话混在一起，也能随 tempDir 一起清掉。
 const fakeSessionDir = join(tempDir, "fake-sessions");
+
+/**
+ * 同源夹具给的是服务端解析后的 PiLine；场景要写回 pi 的 stdout 形态
+ * （`{ type: 事件名, ...data }`），两者必须能往返，否则实时视图收不到事件。
+ */
+function toPiEvent(line: PiLine): Record<string, unknown> {
+  if (line.kind !== "event") throw new Error(`对话夹具里只能有事件，收到 ${line.kind}`);
+  return { type: line.name, ...line.data };
+}
 
 const DIFF = [
   "--- a/src/a.ts",
@@ -195,7 +205,7 @@ const scenario = {
       match: "prompt",
       matchMessage: "同源对话样例",
       response: { disposition: "accepted" },
-      events: chatProcessEvents(),
+      events: chatProcessEvents().map(toPiEvent),
     },
     {
       match: "prompt",
@@ -404,6 +414,20 @@ const app = buildApp({
   staticRoot: STATIC_ROOT,
   manager,
   providerService,
+});
+
+/**
+ * 仅 e2e：模拟连接被服务端断开。浏览器断网（CDP offline）不会关掉已建立的
+ * WebSocket，重连路径只能从这里触发；用例据此验证「同页重连、不重复」。
+ */
+app.get("/api/_e2e/drop-sockets", async () => {
+  const server = (app as unknown as { websocketServer: { clients: Set<{ close(): void }> } }).websocketServer;
+  let closed = 0;
+  for (const client of server.clients) {
+    client.close();
+    closed += 1;
+  }
+  return { closed };
 });
 
 const upstream = createServer((request, response) => {

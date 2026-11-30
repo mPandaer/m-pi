@@ -103,7 +103,12 @@ function uniqueToolIds(value, runTag) {
       ? `${item}-${runTag}`
       : uniqueToolIds(item, runTag);
   }
-  if (out.type === "toolCall" && typeof out.id === "string") out.id = `${out.id}-${runTag}`;
+  // 工具调用有两种形状：message_end 内容块的 `type: "toolCall"`，
+  // 以及流式 `toolcall_end` 里的 `{ id, name, arguments }`。两处必须同步改写，
+  // 否则同一次调用会有两个 id，实时视图里出现两张工具卡。
+  const isToolCall = (out.type === "toolCall" || (out.name !== undefined && out.arguments !== undefined))
+    && typeof out.id === "string";
+  if (isToolCall) out.id = `${out.id}-${runTag}`;
   return out;
 }
 
