@@ -1,4 +1,5 @@
 import type { ChatEntry, TurnState } from "@shared/session.js";
+import { readToolResult } from "@shared/tool-result.js";
 
 /** 主对话里的一行：普通条目、执行过程摘要，或一轮运行的状态记录。 */
 export type ChatRow = EntryRow | ProcessRow | InterruptionRow;
@@ -35,40 +36,6 @@ export interface InterruptionRow {
   state: "stopped" | "interrupted";
 }
 
-type UnknownRecord = Record<string, unknown>;
-
-function asRecord(value: unknown): UnknownRecord | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as UnknownRecord
-    : null;
-}
-
-function asNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return undefined;
-}
-
-/** 工具结果里的失败证据：显式错误标志或非零退出码。 */
-function failedResult(value: UnknownRecord | null): boolean {
-  if (value === null) return false;
-  if (value.isError === true) return true;
-  const exitCode = asNumber(value.exitCode ?? value.exit_code);
-  return exitCode !== undefined && exitCode !== 0;
-}
-
-/** 只有收到结果的工具才能确认成功或失败。 */
-function isFailedTool(entry: ChatEntry): boolean {
-  if (entry.type !== "tool" || entry.toolPhase !== "finished") return false;
-  const details = asRecord(entry.details);
-  if (failedResult(details)) return true;
-  const result = asRecord(details?.result);
-  return failedResult(result) || failedResult(asRecord(result?.details));
-}
-
 /** 正文归入执行过程：同一条助手消息确认以工具调用结束时才移动。 */
 export function assistantTextInProcess(entry: ChatEntry): boolean {
   return entry.type === "assistant" && entry.assistantEnd === "tool";
@@ -91,7 +58,7 @@ function countTools(members: readonly ChatEntry[]): { toolCount: number; failedC
     if (seen.has(callId)) continue;
     seen.add(callId);
     toolCount += 1;
-    if (isFailedTool(entry)) failedCount += 1;
+    if (readToolResult(entry).failed) failedCount += 1;
   }
   return { toolCount, failedCount };
 }

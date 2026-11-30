@@ -4,6 +4,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry } from "../../src/shared/session.js";
 import { ChatEntryView } from "../../client/src/components/ChatEntryView.js";
 import { ChatView } from "../../client/src/components/ChatView.js";
+import { ToolCard } from "../../client/src/components/ToolCard.js";
+import { createViewState, reducePiLine } from "../../src/server/sessions/events.js";
 import { resetChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
 import { projectChatRows } from "../../client/src/lib/chat-rows.js";
 import type { ChatRow } from "../../client/src/lib/chat-rows.js";
@@ -455,4 +457,46 @@ it("代码与表格各自提供可聚焦的横滚区域", () => {
     expect(region).toHaveAttribute("tabindex", "0");
     expect(region).toHaveClass("mpi-scroll-x");
   }
+});
+
+it.each([
+  ["edit", chatProcessEditEntries, "+after"],
+  ["bash", chatProcessEntries, "退出码 1"],
+] as const)("工具 %s 的实时包装与历史卡片显示相同结果", (toolName, history, visible) => {
+  const raw = history();
+  const result = raw.map((entry) => entry.message).find((message) =>
+    (message as { role?: string; toolName?: string }).role === "toolResult"
+    && (message as { toolName?: string }).toolName === toolName) as Record<string, unknown>;
+  const live = createViewState();
+  reducePiLine(live, { kind: "event", name: "tool_execution_end", data: {
+    toolCallId: result.toolCallId, toolName, isError: result.isError,
+    result: { content: result.content, details: result.details },
+  } });
+  const rebuilt = entriesToChat(raw).find((entry) => entry.toolCallId === result.toolCallId)!;
+  const { rerender } = render(<ToolCard entry={live.entries[0]!} expanded />);
+  expect(screen.getByText(visible)).toBeVisible();
+  rerender(<ToolCard entry={rebuilt} expanded />);
+  expect(screen.getByText(visible)).toBeVisible();
+});
+
+it("工具进度与最终结果分开，停止后保留进度但显示结果未知", () => {
+  const view = createViewState();
+  const event = (name: string, data: Record<string, unknown> = {}) => reducePiLine(view, { kind: "event", name, data });
+  event("agent_start");
+  event("message_update", { assistantMessageEvent: { type: "toolcall_end", toolCall: { id: "progress", name: "bash" } } });
+  const card = () => <ToolCard entry={view.entries.find((entry) => entry.toolCallId === "progress")!} expanded />;
+  const { rerender } = render(card());
+  expect(screen.getByText("已声明")).toBeVisible();
+  event("tool_execution_update", { toolCallId: "progress", partialResult: {
+    content: [{ type: "text", text: "已读取一半" }], details: { exitCode: 1 },
+  } });
+  rerender(card());
+  expect(screen.getByText("执行中")).toBeVisible();
+  expect(screen.getByRole("region", { name: "工具进度" })).toHaveTextContent("已读取一半");
+  expect(screen.queryByText(/退出码|exit 1/)).not.toBeInTheDocument();
+  event("agent_settled", { aborted: true });
+  rerender(card());
+  expect(screen.getByText("结果未知")).toBeVisible();
+  expect(screen.getByRole("region", { name: "工具进度" })).toHaveTextContent("已读取一半");
+  expect(projectChatRows(view.entries, new Set()).find((row) => row.kind === "process")).toMatchObject({ failedCount: 0 });
 });

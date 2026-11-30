@@ -1,6 +1,7 @@
 import type { MouseEvent, SyntheticEvent } from "react";
 import { DisclosureIcon } from "./DisclosureIcon.js";
 import type { ChatEntry } from "@shared/session.js";
+import { readToolResult } from "@shared/tool-result.js";
 import { CopyButton } from "./CopyButton.js";
 import { DiffCard } from "./DiffCard.js";
 import { PathLink } from "./PathFloat.js";
@@ -54,21 +55,6 @@ function isAbsolutePath(value: string | undefined): value is string {
   return value !== undefined && value.startsWith("/") && !value.includes("\n");
 }
 
-interface ToolDetail {
-  data: UnknownRecord;
-  args: UnknownRecord;
-}
-
-function toolDetail(entry: ChatEntry): ToolDetail {
-  const base = asRecord(entry.details) ?? {};
-  // 兼容 details 直接携带结果、或包在 result 里两种形态。
-  const nested = asRecord(base.result);
-  return {
-    data: nested === null ? base : { ...base, ...nested },
-    args: asRecord(base.arguments) ?? asRecord(base.args) ?? asRecord(base.input) ?? {},
-  };
-}
-
 function contentText(value: unknown): string | undefined {
   if (!Array.isArray(value)) return undefined;
   let out = "";
@@ -117,7 +103,12 @@ export function ToolCard({ entry, onOpenPath, expanded, onExpandedChange }: Tool
         onExpandedChange(!expanded);
       };
   const toolName = entry.toolName ?? (entry.text !== "" ? entry.text : "工具");
-  const { data, args } = toolDetail(entry);
+  const { data, args, progress, exitCode, failed } = readToolResult(entry);
+  const phase = entry.toolPhase;
+  const phaseLabel = phase === "declared" ? "已声明" : phase === "running" ? "执行中"
+    : phase === "unknown" ? "结果未知" : failed ? "失败" : undefined;
+  const progressText = phase === "finished" || Object.keys(progress).length === 0 ? undefined
+    : resultText(progress, { ...entry, text: "" }, toolName) ?? formatValue(progress);
 
   const path = pickString(data, ["path", "file", "filePath", "file_path"])
     ?? pickString(args, ["path", "file", "filePath", "file_path"]);
@@ -128,7 +119,6 @@ export function ToolCard({ entry, onOpenPath, expanded, onExpandedChange }: Tool
   else if (toolName === "edit" || toolName === "write") summary = path ?? "";
   else summary = command ?? path ?? asString(data.summary) ?? asString(args.pattern) ?? "";
 
-  const exitCode = pickNumber(data, ["exitCode", "exit_code", "code", "status"]);
   const durationMs = pickNumber(data, ["durationMs", "duration_ms", "duration", "elapsedMs", "elapsed_ms"]);
 
   return (
@@ -150,6 +140,9 @@ export function ToolCard({ entry, onOpenPath, expanded, onExpandedChange }: Tool
         ) : (
           <span className="flex-1" />
         )}
+        {phaseLabel !== undefined ? (
+          <span className="shrink-0 text-xs text-[var(--mpi-muted)]">{phaseLabel}</span>
+        ) : null}
         {exitCode !== undefined ? (
           <span className={`shrink-0 text-xs ${exitCode === 0 ? "text-emerald-400" : "text-red-400"}`}>
             exit {exitCode}
@@ -168,12 +161,18 @@ export function ToolCard({ entry, onOpenPath, expanded, onExpandedChange }: Tool
           </div>
         ) : null}
 
+        {progressText !== undefined ? (
+          <pre role="region" aria-label="工具进度" tabIndex={0} className="mpi-scroll-x rounded bg-[var(--mpi-canvas)] p-2 font-mono text-xs text-neutral-300">
+            {progressText}
+          </pre>
+        ) : null}
+
         {toolName === "edit" ? (
           <EditBody entry={entry} data={data} path={path} />
         ) : toolName === "write" ? (
           <WriteBody entry={entry} data={data} path={path} />
         ) : toolName === "bash" ? (
-          <BashBody entry={entry} data={data} command={command} />
+          <BashBody entry={entry} data={data} command={command} exitCode={exitCode} />
         ) : (
           <GenericBody entry={entry} data={data} args={args} toolName={toolName} />
         )}
@@ -222,10 +221,11 @@ function WriteBody({ entry, data, path }: { entry: ChatEntry; data: UnknownRecor
   );
 }
 
-function BashBody({ entry, data, command }: { entry: ChatEntry; data: UnknownRecord; command: string | undefined }) {
+function BashBody({ entry, data, command, exitCode }: {
+  entry: ChatEntry; data: UnknownRecord; command: string | undefined; exitCode: number | undefined;
+}) {
   const stdout = pickString(data, ["stdout", "output"]) ?? resultText(data, entry, "bash");
   const stderr = pickString(data, ["stderr", "stderrText", "error"]);
-  const exitCode = pickNumber(data, ["exitCode", "exit_code", "code", "status"]);
   const durationMs = pickNumber(data, ["durationMs", "duration_ms", "duration", "elapsedMs", "elapsed_ms"]);
 
   return (
