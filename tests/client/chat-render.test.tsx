@@ -405,6 +405,29 @@ it("下一轮用户消息之前收束已停止", () => {
   expect(stopped.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+it("没有归属证据的独立回复排在上一轮的已停止之后", () => {
+  // 历史重建会把缺少终止原因的旧助手正文作为独立条目输出（没有 turnId）。
+  renderChat([
+    { id: "u", type: "user", text: "帮我修复", turnId: "t" },
+    { id: "t", type: "turn", text: "", turnState: "stopped" },
+    { id: "a1", type: "assistant", text: "调用工具", turnId: "t", assistantEnd: "tool" },
+    {
+      id: "tool-1", type: "tool", text: "", toolCallId: "call-1", toolName: "bash",
+      toolPhase: "finished", turnId: "t", details: { command: "npm test", exitCode: 0 },
+    },
+    { id: "a2", type: "assistant", text: "半截回复", turnId: "t", assistantEnd: "aborted" },
+    { id: "a3", type: "assistant", text: "独立回复" },
+  ]);
+
+  expect(screen.getByRole("button", { name: /执行过程/ })).toHaveTextContent("1 次工具调用");
+  const partial = screen.getByText("半截回复");
+  const stopped = screen.getByText("已停止");
+  const standalone = screen.getByText("独立回复");
+  // 状态行紧跟本轮最后一个成员，不能被下一条不属于该轮的正文越过。
+  expect(partial.compareDocumentPosition(stopped) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(stopped.compareDocumentPosition(standalone) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 it("复制回复显示对勾与读屏提示，失败时给出可见反馈", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });

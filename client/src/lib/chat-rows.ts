@@ -227,43 +227,55 @@ export function projectChatRows(
     else list.push(entry);
   }
 
+  // 每轮最后一个成员的位置：状态行要在它之后、下一条不属于该轮的内容之前输出。
+  // 只看归属，不看条目类型：系统行、压缩分隔符和没有 turnId 的独立回复都不能
+  // 被状态行越过，也不能把状态行提前挤到本轮正文之前。
+  const lastMemberIndex = new Map<string, number>();
+  for (let index = 0; index < entries.length; index += 1) {
+    const turnId = entries[index].turnId;
+    if (turnId === undefined) continue;
+    lastMemberIndex.set(turnId, index);
+  }
+
   const rows: ChatRow[] = [];
   let pendingInterruption: InterruptionRow | null = null;
-  let pendingTurnId: string | null = null;
+  let flushAfter = -1;
   const flushInterruption = (): void => {
     if (pendingInterruption === null) return;
     rows.push(pendingInterruption);
     pendingInterruption = null;
-    pendingTurnId = null;
-  };
-  // 状态行排在本轮所有条目之后：系统行与压缩分隔符不是轮次边界，只有用户消息
-  // 或属于别的轮次的条目才结束本轮。
-  const startsNewBoundary = (entry: ChatEntry): boolean => {
-    if (pendingTurnId === null) return false;
-    if (entry.type === "user") return true;
-    return entry.turnId !== undefined && entry.turnId !== pendingTurnId;
+    flushAfter = -1;
   };
 
-  for (const entry of entries) {
+  const pushEntryRow = (entry: ChatEntry): void => {
+    const inTurn = entry.turnId !== undefined && turns.has(entry.turnId);
+    // 工具是过程子行，已随摘要输出。
+    if (inTurn && entry.type === "tool") return;
+    if (inTurn && entry.type === "assistant") {
+      // 过程子行随摘要输出；没有移入过程的正文仍在主对话。
+      if (assistantTextInProcess(entry) || entry.text === "") return;
+      rows.push({ kind: "entry", id: entry.id, entry, thinkingInProcess: true });
+      return;
+    }
+    rows.push({ kind: "entry", id: entry.id, entry });
+  };
+
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
     if (entry.type === "turn") {
       flushInterruption();
       const projection = projectTurn(entry, members.get(entry.id) ?? [], expanded);
       rows.push(...projection.rows);
       pendingInterruption = projection.interruption;
-      if (pendingInterruption !== null) pendingTurnId = entry.id;
+      // 没有成员的轮次把状态行排在轮次行之后。
+      if (pendingInterruption !== null) {
+        flushAfter = Math.max(index, lastMemberIndex.get(entry.id) ?? -1);
+      }
       continue;
     }
-    if (startsNewBoundary(entry)) flushInterruption();
-    const inTurn = entry.turnId !== undefined && turns.has(entry.turnId);
-    // 工具是过程子行，已随摘要输出。
-    if (inTurn && entry.type === "tool") continue;
-    if (inTurn && entry.type === "assistant") {
-      // 过程子行随摘要输出；没有移入过程的正文仍在主对话。
-      if (assistantTextInProcess(entry) || entry.text === "") continue;
-      rows.push({ kind: "entry", id: entry.id, entry, thinkingInProcess: true });
-      continue;
-    }
-    rows.push({ kind: "entry", id: entry.id, entry });
+    // 本轮最后一个成员已经输出：先收束状态行，再输出下一条不属于它的内容。
+    if (pendingInterruption !== null && index > flushAfter) flushInterruption();
+    pushEntryRow(entry);
   }
   flushInterruption();
   return rows;
