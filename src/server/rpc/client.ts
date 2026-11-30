@@ -54,6 +54,13 @@ export function classifyRpcLine(value: unknown): PiLine {
   return { kind: "parse-error", raw: rawLine(value) };
 }
 
+/**
+ * 优雅关闭期间仍要继续接收回执的命令：`abort` 决定停止结果，`get_state` 是首条 prompt
+ * 已被接受后回查会话文件、把会话落库的依据。其余在途命令（如尚未应答的 `prompt`）
+ * 立即按本地取消收尾。
+ */
+const REPLY_ON_GRACEFUL_CLOSE = new Set(["abort", "get_state"]);
+
 /** 本端关闭客户端：挂在命令上的拒绝都带这个类型，可与 pi 的 `success:false` 区分。 */
 export class RpcClientClosedError extends Error {
   constructor() {
@@ -74,7 +81,7 @@ export interface RpcClientOptions {
 }
 
 interface PendingCommand {
-  /** 命令类型；优雅关闭时只有 `abort` 的回执允许晚到。 */
+  /** 命令类型；优雅关闭时只有需要回执的命令才允许晚到。 */
   type: string;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -153,13 +160,13 @@ export class RpcClient {
 
   /**
    * 停止接受新命令，并取消与优雅关闭无关的在途命令（例如还在等回执的 prompt）：
-   * 只有 `abort` 的回执可能在 stdin EOF 之后才到达，需要继续接收。
+   * 只有 `abort` 与 `get_state` 的回执可能在 stdin EOF 之后才到达。
    */
   beginClose(): void {
     if (this.closed) return;
     this.closed = true;
     for (const [id, entry] of [...this.pending]) {
-      if (entry.type === "abort") continue;
+      if (REPLY_ON_GRACEFUL_CLOSE.has(entry.type)) continue;
       this.failPending(id, new RpcClientClosedError());
     }
   }

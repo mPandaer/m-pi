@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1347,6 +1347,92 @@ it("停止确认后 pi 在后续数据块拒绝 abort 时仍然上报错误", as
     // 回复只用于上报，轮次仍按 pi 的中止确认收束。
     expect(snapshot.entries.find((entry) => entry.type === "turn")?.turnState).toBe("stopped");
     expect(snapshot.state.status).toMatch(/^completed-/);
+  } finally {
+    await manager.shutdown();
+  }
+}, 15_000);
+
+it("首个 prompt 已被接受时，关闭中的会话文件回查仍会落库", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-first-prompt-accepted-"));
+  const projectPath = join(dir, "project");
+  mkdirSync(projectPath);
+  const sessionFile = join(dir, "accepted.jsonl");
+  const markerPath = join(dir, "state-pending.flag");
+  const scriptPath = join(dir, "accepted.mjs");
+  writeFileSync(scriptPath, `
+    import { writeFileSync } from "node:fs";
+    if (process.argv.includes("--version")) {
+      process.stdout.write("1.7.0\\n");
+      process.exit(0);
+    }
+    const markerPath = process.argv[2];
+    const write = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+    let stateCalls = 0;
+    let pendingStateId;
+    process.stdin.on("data", (chunk) => {
+      for (const line of String(chunk).split("\\n")) {
+        if (line === "") continue;
+        let command;
+        try { command = JSON.parse(line); } catch { continue; }
+        if (command.type === "prompt") {
+          // prompt 在 Stop 之前就已被接受。
+          write({ type: "agent_start" });
+          write({ id: command.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+        } else if (command.type === "abort") {
+          write({ type: "agent_settled", aborted: true });
+          write({ id: command.id, type: "response", command: "abort", success: true, data: {} });
+        } else if (command.type === "get_state") {
+          stateCalls += 1;
+          if (stateCalls === 1) {
+            // create 时还拿不到会话文件。
+            write({ id: command.id, type: "response", command: "get_state", success: true, data: {
+              sessionFile: null, leafId: null,
+            } });
+          } else {
+            // 首条 prompt 已接受后的回查：回执留到 EOF 之后才写。
+            pendingStateId = command.id;
+            writeFileSync(markerPath, "1");
+          }
+        } else if (command.type === "get_entries") {
+          write({ id: command.id, type: "response", command: "get_entries", success: true, data: { entries: [], leafId: null } });
+        } else {
+          write({ id: command.id, type: "response", command: command.type, success: true, data: {} });
+        }
+      }
+    });
+    process.stdin.on("end", () => {
+      if (pendingStateId === undefined) return;
+      write({ id: pendingStateId, type: "response", command: "get_state", success: true, data: {
+        sessionFile: ${JSON.stringify(sessionFile)}, leafId: null,
+      } });
+    });
+  `);
+  const db = openDatabase(join(dir, "m.db"));
+  insertProject(db, { path: projectPath, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const manager = createSessionManager({
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    launcher: { path: process.execPath, args: [scriptPath, markerPath] },
+  });
+  try {
+    const session = await manager.create({ projectPath });
+    expect(session.sessionFile).toBeNull();
+    const prompt = manager.prompt(session.id, "长任务");
+    // 等 pi 接受 prompt 之后发起的那次 get_state 真正发出去（回执还没回）。
+    for (let i = 0; i < 100; i += 1) {
+      if (existsSync(markerPath)) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(existsSync(markerPath)).toBe(true);
+    expect(manager.getSnapshot(session.id)!.state.status).toBe("running");
+    await manager.abort(session.id);
+    // 已接受的 prompt 要落库：会话文件回查的结果不能被关闭取消。
+    await expect(prompt).resolves.toBeUndefined();
+    const listed = manager.listSummaries();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({ id: session.id, sessionFile });
+    const snapshot = manager.getSnapshot(session.id)!;
+    expect(snapshot.state.error).toBeNull();
+    expect(snapshot.entries.find((entry) => entry.type === "turn")?.turnState).toBe("stopped");
   } finally {
     await manager.shutdown();
   }
