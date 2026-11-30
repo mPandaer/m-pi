@@ -125,8 +125,9 @@ export function useAutoScroll<T extends HTMLElement>(
   const heightRef = useRef(0);
   // 已经请求挂载过的锚点 id，避免同一位置反复请求滚动。
   const revealedRef = useRef<string | null>(null);
-  // 为挂载锚点而发起的程序化滚动会触发一次 scroll 事件：不要把它当成用户滚动。
-  const skipCaptureRef = useRef(false);
+  // 为挂载锚点而发起的程序化滚动会触发 scroll 事件：在目标行挂载之前，
+  // 这些事件都不算用户滚动，避免把刚请求的锚点又换成别的行。
+  const revealPendingRef = useRef<string | null>(null);
   // 虚拟列表重渲染不会带着父组件一起重渲染，回调里读最新的 options。
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -141,10 +142,7 @@ export function useAutoScroll<T extends HTMLElement>(
   const update = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
-    if (skipCaptureRef.current) {
-      skipCaptureRef.current = false;
-      return;
-    }
+    if (revealPendingRef.current !== null) return;
     const next = distanceFromBottom(element) < BOTTOM_THRESHOLD;
     atBottomRef.current = next;
     setAtBottom(next);
@@ -167,12 +165,15 @@ export function useAutoScroll<T extends HTMLElement>(
     const element = ref.current;
     const anchor = anchorRef.current;
     if (element === null || anchor === null) return;
-    // 已经为这个锚点请求过挂载、行还没出现：等渲染结果，避免反复滚动。
-    if (revealedRef.current === anchor.id && findRow(element, anchor.id) === null) return;
+    if (revealPendingRef.current !== null) {
+      // 目标行挂载完成才恢复锚点校正与滚动捕获。
+      if (findRow(element, revealPendingRef.current) === null) return;
+      revealPendingRef.current = null;
+    }
     const next = alignAnchor(element, anchor, optionsRef.current.revealRow);
     const mounted = next === null ? null : findRow(element, next.id);
     revealedRef.current = next !== null && mounted === null ? next.id : null;
-    if (revealedRef.current !== null) skipCaptureRef.current = true;
+    revealPendingRef.current = revealedRef.current;
     anchorRef.current = next;
   }, [ref]);
 

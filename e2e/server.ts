@@ -11,6 +11,7 @@ import { hashPassword } from "../src/server/password.js";
 import { modelsJsonPath } from "../src/server/providers/paths.js";
 import { createProviderService } from "../src/server/providers/service.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
+import { chatProcessEvents } from "../tests/fixtures/chat-process.js";
 
 const HOST = "127.0.0.1";
 const PORT = 4173;
@@ -22,6 +23,11 @@ const PROJECT_PATH = "/tmp/m-pi-e2e-project";
 const PROJECT_NAME = "m-pi-e2e-project";
 const STATIC_ROOT = fileURLToPath(new URL("../dist/client", import.meta.url));
 const FAKE_PI = fileURLToPath(new URL("../tests/fixtures/fake-pi.mjs", import.meta.url));
+
+const tempDir = mkdtempSync(join(tmpdir(), "m-pi-e2e-"));
+// 假 pi 的每会话历史文件（persistHistory）落在本次运行的临时目录里：
+// 既不会与别的运行或真实会话混在一起，也能随 tempDir 一起清掉。
+const fakeSessionDir = join(tempDir, "fake-sessions");
 
 const DIFF = [
   "--- a/src/a.ts",
@@ -43,8 +49,9 @@ const PROCESS_BASH_CALL_ID = "process-bash";
  */
 const scenario = {
   version: "1.6.0",
-  // 让假 pi 像真实 pi 一样把用户/助手消息落进会话文件：停止后重开能重建历史。
+  // 让假 pi 像真实 pi 一样把这一轮的会话条目落进会话文件：停止后重开能重建历史。
   persistHistory: true,
+  historyDir: fakeSessionDir,
   state: {
     sessionFile: join(tmpdir(), "m-pi-e2e-session.jsonl"),
     leafId: null,
@@ -129,12 +136,21 @@ const scenario = {
       ],
     },
     {
+      // 扩展命令返回 handled 并在同一进程里独立启动运行：这一轮没有用户气泡，
+      // 但要有自己的执行过程（含工具），不能并进上一轮。
       match: "prompt",
       matchMessage: "/deploy",
-      response: { disposition: "accepted" },
+      response: { disposition: "handled" },
       events: [
         { type: "agent_start" },
-        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "部署命令已收到" }] } },
+        { type: "tool_execution_start", toolCallId: "deploy-check", toolName: "bash", args: { command: "git status" } },
+        {
+          type: "tool_execution_end",
+          toolCallId: "deploy-check",
+          toolName: "bash",
+          result: { command: "git status", stdout: "工作区干净", exitCode: 0 },
+        },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "部署检查完成" }] } },
         { type: "agent_settled" },
       ],
     },
@@ -174,11 +190,21 @@ const scenario = {
       ],
     },
     {
+      // 与单元测试同一份同源夹具：实时事件与 pi 落盘条目来自同一个场景定义，
+      // 停止后重建出来的视图才能和实时视图逐项对比。
+      match: "prompt",
+      matchMessage: "同源对话样例",
+      response: { disposition: "accepted" },
+      events: chatProcessEvents(),
+    },
+    {
       match: "prompt",
       matchMessage: "执行过程样例",
       response: { disposition: "accepted" },
-      // 同一个会话里可以重复运行，用来堆出可滚动的普通列表。
+      // 同一个会话里可以重复运行，用来堆出可滚动的普通列表；
+      // 每轮的工具调用 id 加后缀，避免归约把多轮工具并成一次。
       repeat: true,
+      uniqueToolIds: true,
       events: [
         { type: "agent_start" },
         { type: "message_start", message: { role: "assistant", content: [] } },
@@ -306,11 +332,8 @@ if (!existsSync(STATIC_ROOT)) {
 }
 
 rmSync(PROJECT_PATH, { recursive: true, force: true });
-// 假 pi 的每会话历史文件目录（persistHistory）；启动与退出时清空。
-rmSync(join(tmpdir(), "m-pi-fake-sessions"), { recursive: true, force: true });
 mkdirSync(PROJECT_PATH, { recursive: true });
 
-const tempDir = mkdtempSync(join(tmpdir(), "m-pi-e2e-"));
 const dbDir = join(tempDir, "db");
 const logDir = join(tempDir, "logs");
 mkdirSync(dbDir, { recursive: true });
@@ -428,9 +451,6 @@ function shutdown(): Promise<void> {
         db.close();
         rmSync(tempDir, { recursive: true, force: true });
         rmSync(PROJECT_PATH, { recursive: true, force: true });
-        rmSync(join(tmpdir(), "m-pi-fake-sessions"), { recursive: true, force: true });
-// 假 pi 的每会话历史文件目录（persistHistory）；启动与退出时清空。
-rmSync(join(tmpdir(), "m-pi-fake-sessions"), { recursive: true, force: true });
       }
     }
   })();
