@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { openDatabase } from "../src/server/db.js";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { getSession, insertSession } from "../src/server/repositories/sessions.js";
@@ -625,6 +625,82 @@ it("空闲超时的会话即使未超过上限也会关闭，运行中的不关"
     expect(closed).not.toContain(running.id);
   } finally {
     await ctx.manager.shutdown();
+  }
+});
+
+function captureLifecycleLogs() {
+  const logger = vi.spyOn(console, "info").mockImplementation(() => {});
+  return {
+    read: () => logger.mock.calls.flatMap(([message]) =>
+      typeof message === "string" && message.startsWith('{"event":"pi.') ? [JSON.parse(message)] : [],
+    ),
+    restore: () => logger.mockRestore(),
+  };
+}
+
+it("空闲回收超过阈值后记录请求和同一 Pi 进程的退出", async () => {
+  let now = NOW;
+  const timeout = 30 * 60_000;
+  const ctx = context({ managerOptions: { now: () => now, sweepIntervalMs: 0, maxOpenProcesses: 1 } });
+  const log = captureLifecycleLogs();
+  try {
+    const expired = await ctx.manager.create({ projectPath: ctx.projectPath });
+    now += timeout;
+    await ctx.manager.sweepIdleSessions();
+    expect(log.read()).toEqual([]);
+    now++;
+    const active = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.sweepIdleSessions();
+    const pid = log.read()[0]?.pid;
+    expect(pid).toEqual(expect.any(Number));
+    expect(log.read()).toEqual([
+      {
+        event: "pi.close_requested", sessionId: expired.id, pid, reason: "idle_timeout",
+        idleMs: timeout + 1, idleCloseMs: timeout, openProcessCount: 2, maxOpenProcesses: 1,
+        idleExpired: true, processLimitExceeded: true,
+      },
+      { event: "pi.exited", sessionId: expired.id, pid, reason: "idle_timeout", code: 0, signal: null },
+    ]);
+    expect(ctx.manager.getSnapshot(active.id)).not.toBeNull();
+  } finally {
+    await ctx.manager.shutdown();
+    log.restore();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
+it("进程超限、主动关闭和无关闭请求的退出各自记录原因", async () => {
+  const ctx = context({
+    managerOptions: { sweepIntervalMs: 0, maxOpenProcesses: 1 },
+    scenario: {
+      state: { sessionFile: "/tmp/fake.jsonl", leafId: null },
+      steps: [{ match: "prompt", matchMessage: "exit now", events: [{ type: "agent_start" }] }],
+      exitAfterEvents: true, exitCodeAfterEvents: 7,
+    },
+  });
+  const log = captureLifecycleLogs();
+  try {
+    const lru = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const manual = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.sweepIdleSessions();
+    await ctx.manager.closeSession(manual.id);
+    const spontaneous = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(spontaneous.id, "exit now").catch(() => {});
+    await vi.waitFor(() => {
+      expect(log.read().map(({ event, sessionId, reason, code }) => [event, sessionId, reason, code])).toEqual([
+        ["pi.close_requested", lru.id, "process_limit", undefined],
+        ["pi.exited", lru.id, "process_limit", 0],
+        ["pi.close_requested", manual.id, "session_close", undefined],
+        ["pi.exited", manual.id, "session_close", 0],
+        ["pi.exited", spontaneous.id, null, 7],
+      ]);
+    });
+  } finally {
+    await ctx.manager.shutdown();
+    log.restore();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
   }
 });
 

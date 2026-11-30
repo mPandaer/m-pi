@@ -181,6 +181,12 @@ V1 不内置 TLS，默认 `secureCookie: false`。只有在**前方有反向代�
 
   logrotate 由系统定时器自动执行，m-pi 不内置轮转。
 - journald 的保留策略由 `/etc/systemd/journald.conf` 控制，按需设置 `SystemMaxUse`。
+- 排查 Pi 会话进程中断时，可筛选生命周期事件并按 `sessionId`、`pid` 配对。`pi.close_requested` 记录服务发起关闭的原因。空闲扫描还记录时长、阈值和扫描时的进程数量。`pi.exited` 在收到实际退出事件后记录退出码、信号和已登记的原因。`reason: null` 表示 M‑PI 没有为该进程登记关闭请求。排查工作流中断时，将这里的 Pi PID 与工作流状态记录的 PID 对照。
+
+  ```bash
+  journalctl -u m-pi.service --since '30 minutes ago' -o cat |
+    rg 'pi\.(close_requested|exited)'
+  ```
 
 ## 9. 升级 pi
 
