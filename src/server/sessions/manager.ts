@@ -120,6 +120,7 @@ interface RpcSession {
   commands: CommandInfo[];
   lastCommandsKey: string;
   lastUsedAt: number;
+  activityVersion: number;
   pendingOps: PatchOp[];
   proc?: PiProcess;
   opening?: Promise<unknown>;
@@ -265,8 +266,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const listeners = new Set<(event: ManagerEvent) => void>();
   let versionCheck: Promise<string> | undefined;
 
-  // helper 扩展可能被删除或安装不完整。启动前校验存在且是文件；缺失时省略 `-e`
-  // 继续启动 pi（聊天与其他功能正常），只让 /reload 保持置灰，而不是让会话无法打开。
+  // helper 缺失时省略 `-e`，仍允许打开会话。/reload 不可用，自动回收也无法确认空闲。
   const resolveHelperPath = options.helperPath ?? helperExtensionPath;
   let warnedMissingHelper = false;
   const helperArgs = (): string[] => {
@@ -278,7 +278,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
     if (!warnedMissingHelper) {
       warnedMissingHelper = true;
-      console.warn(`[m-pi] 未找到 helper 扩展：${path}；/reload 将不可用，其他功能不受影响`);
+      console.warn(`[m-pi] 未找到 helper 扩展：${path}；/reload 将不可用，自动回收将保留这些进程`);
     }
     return [];
   };
@@ -385,7 +385,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       id: row.id, projectPath: row.projectPath, sessionFile: row.sessionFile,
       title: row.title, createdAt: row.createdAt, revision: 0, view: createViewState(), closing: false,
       state, commands, lastCommandsKey: JSON.stringify(commands),
-      lastUsedAt: now(),
+      lastUsedAt: now(), activityVersion: 0,
       dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
     };
     session.view.error = row.lastError;
@@ -394,6 +394,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
   const touch = (session: RpcSession): void => {
     session.lastUsedAt = now();
+    session.activityVersion++;
   };
 
   // 项目信任决定 pi 是否加载项目内 .pi 资源；每次启动进程（新建、恢复、改名）
@@ -481,6 +482,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
     if (decoded.kind === "event") {
       if (decoded.name === "agent_start") {
+        touch(session);
         // 新一轮开始才清除上一轮错误。真实 pi 在失败 prompt 的 finally 里也会发
         // agent_settled，若在那里清错会把本轮 provider 错误立即抹掉。
         view.error = null;
@@ -489,6 +491,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         }
         immediate = true;
       } else if (decoded.name === "agent_settled") {
+        touch(session);
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
         }
@@ -570,10 +573,12 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       sessionArgs,
       logPath: join(config.logDir, `${session.id}.log`),
       agentDir: config.piAgentDir,
+      livenessClock: titleOnly || config.protectBackgroundWork ? undefined : now,
       onLine: (line) => {
         if (!titleOnly && session.proc === proc) handleLine(session, line);
       },
       onRequest: (id, type) => {
+        if (!titleOnly) touch(session);
         if (type === "prompt") session.promptRequestId = id;
       },
       onExit: (code, signal) => {
@@ -842,18 +847,29 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
   const sweepOnce = async (): Promise<void> => {
     if (config.protectBackgroundWork) return;
-    const isRunning = (session: RpcSession): boolean =>
-      session.view.sawAgentStart && !session.view.sawAgentSettled;
-    const idle = [...sessions.values()]
-      .filter((session) => session.proc && !session.closing && !session.opening && !isRunning(session))
-      .map((session) => ({ session, proc: session.proc, lastUsedAt: session.lastUsedAt }))
-      .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
-    for (const { session, proc, lastUsedAt } of idle) {
-      if (sessions.get(session.id) !== session || !proc || session.proc !== proc || proc.exited || session.closing
-        || session.lastUsedAt !== lastUsedAt || session.closingProcess || session.opening || isRunning(session)
-        || removingSessions.has(session.id) || removingProjects.has(session.projectPath) || shuttingDown) continue;
-      const openProcessCount = [...sessions.values()].filter((item) => item.proc && !item.proc.exited).length;
-      const idleMs = now() - session.lastUsedAt;
+    const canCheck = (session: RpcSession, proc: PiProcess): boolean =>
+      sessions.get(session.id) === session && session.proc === proc && !proc.exited
+      && !session.closing && !session.closingProcess && !session.opening
+      && !(session.view.sawAgentStart && !session.view.sawAgentSettled)
+      && !session.view.pendingExtensions.length && !promptTail.has(session.id) && !proc.client.hasPendingCommands
+      && !removingSessions.has(session.id) && !removingProjects.has(session.projectPath) && !shuttingDown;
+    const countOpen = () => [...sessions.values()].filter((session) => session.proc && !session.proc.exited).length;
+    const idleStart = (session: RpcSession, proc: PiProcess) =>
+      Math.max(session.lastUsedAt, proc.liveness?.idleSince ?? session.lastUsedAt);
+    const candidates = [...sessions.values()].flatMap((session) => {
+      const proc = session.proc;
+      if (!proc?.liveness || !canCheck(session, proc)) return [];
+      return [{ session, proc, liveness: proc.liveness, activityVersion: session.activityVersion, idleStart: idleStart(session, proc) }];
+    }).sort((a, b) => a.idleStart - b.idleStart);
+
+    for (const { session, proc, liveness, activityVersion } of candidates) {
+      if (session.activityVersion !== activityVersion || !canCheck(session, proc)) continue;
+      if (countOpen() <= maxOpenProcesses && now() - idleStart(session, proc) <= idleCloseMs) continue;
+      const status = await liveness.probe();
+      if (status !== "idle" || liveness.status !== "idle" || liveness.idleSince === undefined
+        || session.activityVersion !== activityVersion || !canCheck(session, proc)) continue;
+      const openProcessCount = countOpen();
+      const idleMs = now() - idleStart(session, proc);
       const idleExpired = idleMs > idleCloseMs;
       const processLimitExceeded = openProcessCount > maxOpenProcesses;
       if (!processLimitExceeded && !idleExpired) continue;
@@ -900,7 +916,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         title: input.title ?? DEFAULT_SESSION_TITLE, createdAt: timestamp(),
         revision: 0, view: createViewState(), closing: false,
         state, commands, lastCommandsKey: JSON.stringify(commands),
-        lastUsedAt: now(),
+        lastUsedAt: now(), activityVersion: 0,
         dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
       };
       assertAvailable(id, input.projectPath);
@@ -1135,6 +1151,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
     async respondToExtension(sessionId, requestId, response) {
       const session = requireSession(sessionId);
+      touch(session);
       const proc = session.proc;
       if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
       const pending = session.view.pendingExtensions.find((item) => item.requestId === requestId);

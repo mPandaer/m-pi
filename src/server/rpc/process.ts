@@ -1,10 +1,12 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createWriteStream } from "node:fs";
+import type { Duplex } from "node:stream";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { RpcClient } from "./client.js";
 import { createJsonlDecoder } from "./jsonl.js";
+import { PiLiveness } from "./liveness.js";
 
 const EXIT_GRACE_MS = 5000;
 const LOG_FLUSH_TIMEOUT_MS = 1000;
@@ -27,6 +29,7 @@ export interface SpawnPiOptions {
   env?: NodeJS.ProcessEnv;
   // pi agent 目录；用于注入 PI_CODING_AGENT_DIR，避免会话与设置页读写不同文件。
   agentDir?: string;
+  livenessClock?: () => number;
   onLine: (line: string) => void;
   onRequest?: (id: number, type: string) => void;
   onExit: (code: number | null, signal: NodeJS.Signals | null) => void;
@@ -35,6 +38,7 @@ export interface SpawnPiOptions {
 export interface PiProcess {
   child: ChildProcessWithoutNullStreams;
   client: RpcClient;
+  liveness?: PiLiveness;
   exited: boolean;
   error?: Error;
 }
@@ -64,13 +68,15 @@ export function piEnv(env: NodeJS.ProcessEnv, agentDir: string | undefined): Nod
 }
 
 export function spawnPi(options: SpawnPiOptions): PiProcess {
+  const env = piEnv(options.env ?? process.env, options.agentDir);
+  const livenessClock = options.livenessClock;
   const child = spawn(
     options.launcher.path,
     [...options.launcher.args, ...options.sessionArgs],
     {
       cwd: options.cwd,
-      env: piEnv(options.env ?? process.env, options.agentDir),
-      stdio: ["pipe", "pipe", "pipe"],
+      env: livenessClock === undefined ? env : { ...env, M_PI_LIVENESS_FD: "3" },
+      stdio: livenessClock === undefined ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"],
       detached: true,
     },
   );
@@ -95,11 +101,16 @@ export function spawnPi(options: SpawnPiOptions): PiProcess {
     exited: false,
   };
 
+  if (livenessClock !== undefined) {
+    proc.liveness = new PiLiveness(child.stdio[3] as Duplex, livenessClock);
+  }
+
   let exitReported = false;
   const reportExit = (code: number | null, signal: NodeJS.Signals | null): void => {
     if (exitReported) return;
     exitReported = true;
     proc.exited = true;
+    proc.liveness?.close();
     options.onExit(code, signal);
   };
   child.once("exit", reportExit);
@@ -174,6 +185,7 @@ export async function closePi(proc: PiProcess, abortCommand?: () => Promise<void
 
   try {
     await proc.client.close();
+    proc.liveness?.close();
     if (!proc.exited) {
       if (proc.child.stdin.writable) proc.child.stdin.end();
       await waitForExit(proc, EXIT_GRACE_MS);

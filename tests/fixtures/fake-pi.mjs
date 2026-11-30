@@ -2,6 +2,7 @@
 // 输入：{ id, type, ...fields }
 // 输出：{ id, type: "response", command, success: true, data } 或 success: false + error
 import { appendFileSync, readFileSync } from "node:fs";
+import { Socket } from "node:net";
 import { dirname, isAbsolute, resolve } from "node:path";
 
 const args = process.argv.slice(2);
@@ -54,6 +55,35 @@ const steps = (Array.isArray(scenario.steps) ? scenario.steps : []).map((step) =
 const exitAfterEvents = scenario.exitAfterEvents === true;
 const exitCodeAfterEvents = typeof scenario.exitCodeAfterEvents === "number"
   ? scenario.exitCodeAfterEvents : 1;
+
+if (process.env.M_PI_LIVENESS_FD === "3" && scenario.liveness !== false) {
+  const socket = new Socket({ fd: 3 });
+  socket.on("error", () => socket.destroy());
+  const sample = () => {
+    try {
+      return JSON.parse(readFileSync(scenario.livenessFile, "utf8"))[state.sessionId ?? args[args.indexOf("--session-id") + 1]] ?? {};
+    } catch {
+      return {};
+    }
+  };
+  socket.write(JSON.stringify({ version: 1, status: sample().status ?? "idle" }) + "\n");
+  let input = "";
+  socket.setEncoding("utf8").on("data", (chunk) => {
+    input += chunk;
+    const lines = input.split("\n");
+    input = lines.pop();
+    for (const line of lines) {
+      const { id } = JSON.parse(line);
+      const { status = "idle", reply = status, delay = 0 } = sample();
+      if (scenario.livenessCallsFile) appendFileSync(scenario.livenessCallsFile, "probe\n");
+      if (reply === "missing") continue;
+      const respond = () => socket.write(JSON.stringify({ version: 1, id, status: reply }) + "\n");
+      if (delay > 0) setTimeout(respond, delay);
+      else respond();
+    }
+  });
+  socket.unref();
+}
 
 function writeLine(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);

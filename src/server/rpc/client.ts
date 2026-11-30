@@ -132,6 +132,10 @@ export class RpcClient {
     await once(this.stdin, "drain");
   }
 
+  get hasPendingCommands(): boolean {
+    return this.pending.size > 0;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;

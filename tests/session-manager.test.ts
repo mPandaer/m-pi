@@ -628,6 +628,114 @@ it("空闲超时的会话即使未超过上限也会关闭，运行中的不关"
   }
 });
 
+function backgroundContext(managerOptions: Record<string, unknown> = {}) {
+  const fixtureDir = mkdtempSync(join(tmpdir(), "m-pi-liveness-"));
+  const livenessFile = join(fixtureDir, "state.json");
+  const livenessCallsFile = join(fixtureDir, "calls.log");
+  const ctx = context({
+    scenario: { livenessFile, livenessCallsFile, state: { sessionFile: join(fixtureDir, "s.jsonl") } },
+    managerOptions: { sweepIntervalMs: 0, ...managerOptions },
+  });
+  return {
+    ...ctx,
+    setWork: (state: Record<string, unknown>) => writeFileSync(livenessFile, JSON.stringify(state)),
+    probed: () => readFileSync(livenessCallsFile, "utf8"),
+    async cleanup() {
+      await ctx.manager.shutdown();
+      ctx.db.close();
+      rmSync(ctx.dir, { recursive: true, force: true });
+      rmSync(fixtureDir, { recursive: true, force: true });
+    },
+  };
+}
+
+it("后台工作结束后重新累计空闲时间", async () => {
+  let now = NOW;
+  const ctx = backgroundContext({ now: () => now, idleCloseMs: 100 });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(id, "启动后台工作");
+    ctx.setWork({ [id]: { status: "busy" } });
+    now += 101;
+    await ctx.manager.sweepIdleSessions();
+    expect(ctx.manager.getSnapshot(id)).not.toBeNull();
+    ctx.setWork({});
+    now += 1_000;
+    await ctx.manager.sweepIdleSessions();
+    expect(ctx.manager.getSnapshot(id)).not.toBeNull();
+    now += 101;
+    await ctx.manager.sweepIdleSessions();
+    expect(ctx.manager.getSnapshot(id)).toBeNull();
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+it("进程超限时跳过忙碌会话，继续回收后面的空闲会话", async () => {
+  const ctx = backgroundContext({ maxOpenProcesses: 1 });
+  try {
+    const busy = await ctx.manager.create({ projectPath: ctx.projectPath });
+    ctx.setWork({ [busy.id]: { status: "busy" } });
+    const idle = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.sweepIdleSessions();
+    expect(ctx.manager.getSnapshot(busy.id)).not.toBeNull();
+    expect(ctx.manager.getSnapshot(idle.id)).toBeNull();
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+it.each(["missing", "invalid", "unknown"])("关闭前复核 %s 时保留进程", async (reply) => {
+  const ctx = backgroundContext({ maxOpenProcesses: 0 });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    ctx.setWork({ [id]: { reply } });
+    await ctx.manager.sweepIdleSessions();
+    expect(ctx.manager.getSnapshot(id)).not.toBeNull();
+    expect(ctx.probed()).toBe("probe\n");
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+it("helper 无法上报回收状态时保留进程，显式关闭仍可用", async () => {
+  const ctx = context({ scenario: { liveness: false }, managerOptions: { maxOpenProcesses: 0, sweepIntervalMs: 0 } });
+  const log = captureLifecycleLogs();
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.sweepIdleSessions();
+    expect(log.read()).toEqual([]);
+    await ctx.manager.closeSession(id);
+    expect(log.read()).toEqual([
+      expect.objectContaining({ event: "pi.close_requested", reason: "session_close" }),
+      expect.objectContaining({ event: "pi.exited", reason: "session_close" }),
+    ]);
+  } finally {
+    log.restore();
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
+it("关闭前复核期间收到新消息时取消回收", async () => {
+  const ctx = backgroundContext({ maxOpenProcesses: 0 });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    ctx.setWork({ [id]: { delay: 200 } });
+    const sweep = ctx.manager.sweepIdleSessions();
+    try {
+      await vi.waitFor(() => expect(ctx.probed()).toBe("probe\n"));
+      await ctx.manager.prompt(id, "复核期间的新消息");
+    } finally {
+      await sweep;
+    }
+    expect(ctx.manager.getSnapshot(id)?.entries.some((entry) => entry.text === "复核期间的新消息")).toBe(true);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
 function delayedExitContext(managerOptions: Record<string, unknown> = {}, configOptions: Record<string, unknown> = {}) {
   const scriptDir = mkdtempSync(join(tmpdir(), "m-pi-exit-fixture-"));
   const log = join(scriptDir, "lifecycle");
@@ -730,6 +838,8 @@ it("关闭等待超时后保留进程所有权直到收到真实退出事件", a
     vi.useFakeTimers();
     const sweep = ctx.manager.sweepIdleSessions();
     const outcome = sweep.catch((error: unknown) => error);
+    // 先等真实 fd 3 的空闲回复和 EOF，再推进虚拟退出时钟。
+    await vi.waitFor(() => expect(ctx.log()).toBe("start\neof\n"), { interval: 10, timeout: 400 });
     await vi.advanceTimersByTimeAsync(16_000);
     expect(await outcome).toMatchObject({ name: "PiExitTimeoutError" });
     const opening = ctx.manager.open(id);
@@ -868,9 +978,15 @@ it("启动中的首个 RPC 被停止后不启动默认模型回退", async () =>
     const idAt = process.argv.indexOf('--session-id');
     if (idAt !== -1) appendFileSync(${JSON.stringify(launches)}, JSON.stringify(process.argv[idAt + 1]) + '\\n');
     if (process.argv.includes('--provider')) {
-      process.stdin.on('data', bytes => {
-        const command = JSON.parse(bytes.toString());
-        if (command.type === 'abort') process.stdout.write(JSON.stringify({ id:command.id, type:'response', command:'abort', success:true }) + '\\n');
+      let pending = '';
+      process.stdin.setEncoding('utf8').on('data', bytes => {
+        pending += bytes;
+        const lines = pending.split('\\n');
+        pending = lines.pop();
+        for (const line of lines) {
+          const command = JSON.parse(line);
+          if (command.type === 'abort') process.stdout.write(JSON.stringify({ id:command.id, type:'response', command:'abort', success:true }) + '\\n');
+        }
       });
     } else await import(${JSON.stringify(pathToFileURL(fakePi).href)});
   `);

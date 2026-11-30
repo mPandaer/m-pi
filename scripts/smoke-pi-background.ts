@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -14,7 +14,7 @@ import { createSessionManager } from "../src/server/sessions/manager.js";
 import { PROTOCOL_VERSION } from "../src/shared/ws.js";
 import { openWs } from "../tests/helpers/ws.js";
 
-type Scenario = "protected" | "control" | "child-timeout" | "workflow-timeout";
+type Scenario = "automatic" | "protected" | "child-timeout" | "workflow-timeout";
 const childMarker = "isolated-smoke-child";
 const deliveryMarker = "isolated-smoke-delivery";
 const workflow = `const first = await runs.run('first', { agent:'mpi-probe', task:'${childMarker} 1' });
@@ -44,15 +44,24 @@ async function runScenario(pi: string, bundle: string, scenario: Scenario): Prom
   const agentDir = join(dir, "agent"), project = join(dir, "project"), runDir = join(dir, "runs");
   const helper = join(dir, "probe.mjs"), launchFile = join(dir, "launch.json"), proofFile = join(dir, "proof.json");
   const calls: number[] = [];
-  let releaseChildren = false;
+  let releasedThroughStep = 0;
+  let releaseDelivery = false;
+  let deliveryStarted = false;
   let workflowRunId: string | undefined;
   const upstream = createServer(async (request, reply) => {
     let body = "";
     for await (const chunk of request) body += String(chunk);
     const taskMatch = body.match(new RegExp(`${childMarker} ([12])`));
     if (taskMatch) {
-      calls.push(Number(taskMatch[1]));
-      while (!releaseChildren && !reply.destroyed) await sleep(30);
+      const step = Number(taskMatch[1]);
+      calls.push(step);
+      while (releasedThroughStep < step && !reply.destroyed) await sleep(30);
+    }
+    const delivered = workflowRunId !== undefined && body.includes("Background task completed")
+      && body.includes(`Workflow run: ${workflowRunId}`);
+    if (delivered) {
+      deliveryStarted = true;
+      while (!releaseDelivery && !reply.destroyed) await sleep(30);
     }
     if (reply.destroyed) return;
     const chunk = (delta: object, finish_reason: string | null) => `data: ${JSON.stringify({
@@ -60,8 +69,6 @@ async function runScenario(pi: string, bundle: string, scenario: Scenario): Prom
     })}\n\n`;
     reply.writeHead(200, { "Content-Type": "text/event-stream" });
     reply.write(chunk({ role: "assistant" }, null));
-    const delivered = workflowRunId !== undefined && body.includes("Background task completed")
-      && body.includes(`Workflow run: ${workflowRunId}`);
     reply.write(chunk({ content: delivered ? deliveryMarker : "smoke-ok" }, null));
     reply.end(chunk({}, "stop") + "data: [DONE]\n\n");
   });
@@ -81,17 +88,12 @@ async function runScenario(pi: string, bundle: string, scenario: Scenario): Prom
   } };
   writeFileSync(helper, `import { writeFileSync } from 'node:fs';
 export default function(pi) {
-  const providers = new Set();
-  globalThis[Symbol.for('@agegr/pi-web/session-liveness/v1')] = { version:1, register(provider) {
-    providers.add(provider); return () => providers.delete(provider);
-  }};
   let started = false;
-  pi.on('agent_end', (_event,ctx) => {
+  pi.on('agent_end', () => {
     if (started) return;
     started = true;
-    const active = () => [...providers].some(p => p.sessionId === ctx.sessionManager.getSessionId() && p.isActive());
     pi.events.on('subagents:rpc:v1:reply:smoke-launch', reply => {
-      writeFileSync(${JSON.stringify(launchFile)}, JSON.stringify({ pid:process.pid, active:active(), reply }));
+      writeFileSync(${JSON.stringify(launchFile)}, JSON.stringify({ pid:process.pid, reply }));
     });
     pi.events.emit('subagents:rpc:v1:request', ${JSON.stringify(request)});
   });
@@ -108,11 +110,12 @@ export default function(pi) {
   const db = openDatabase(join(dir, "meta.db"));
   let now = Date.now();
   const config: Config = { ...defaultConfig({ HOME: dir }), dbPath: join(dir, "meta.db"), logDir: join(dir, "logs"),
-    piAgentDir: agentDir, protectBackgroundWork: scenario !== "control", password: { algo: "scrypt", salt: "probe", hash: "probe" } };
+    piAgentDir: agentDir, protectBackgroundWork: scenario !== "automatic", password: { algo: "scrypt", salt: "probe", hash: "probe" } };
   insertProject(db, { path: project, name: "smoke", trustProject: false, addedAt: new Date(now).toISOString() });
   const manager = createSessionManager({ config, db, now: () => now, idleCloseMs: 100, maxOpenProcesses: 1, sweepIntervalMs: 0,
     launcher: { path: "/usr/bin/env", args: ["-i", `PATH=${process.env.PATH}`, `HOME=${dir}`, `PI_CODING_AGENT_DIR=${agentDir}`,
-      `PI_SUBAGENTS_TEMP_ROOT=${runDir}`, "PI_OFFLINE=1", pi, "--offline", "--no-extensions", "--no-mcp", "--no-context-files",
+      `PI_SUBAGENTS_TEMP_ROOT=${runDir}`, "PI_OFFLINE=1", ...(scenario === "automatic" ? ["M_PI_LIVENESS_FD=3"] : []),
+      pi, "--offline", "--no-extensions", "--no-mcp", "--no-context-files",
       "--no-skills", "-e", helper, "-e", bundle] } });
   const app = buildApp({ config, db, manager, now: () => now, staticRoot: project });
   const sockets: ReturnType<typeof openWs>[] = [];
@@ -134,10 +137,10 @@ export default function(pi) {
       return { socket, snapshot };
     };
     const { socket } = await connect();
+    if (scenario === "automatic") await manager.reload(id);
     socket.send(JSON.stringify({ type: "prompt", sessionId: id, text: "Start smoke workflow" }));
     const launch = await waitFor("workflow launch", () => readJson(launchFile));
     assert.equal(launch.reply.success, true);
-    assert.equal(launch.active, true);
     const runId: string = launch.reply.data.details.runId;
     workflowRunId = runId;
     const runs = join(runDir, "async-subagent-runs");
@@ -149,23 +152,23 @@ export default function(pi) {
     const disconnect = new Promise<void>((resolve) => socket.once("close", () => resolve()));
     socket.close();
     await disconnect;
-    if (scenario === "protected" || scenario === "control") {
+    if (scenario === "protected" || scenario === "automatic") {
       now += 101;
-      await manager.create({ projectPath: project });
+      const idle = await manager.create({ projectPath: project });
       await manager.sweepIdleSessions();
-    }
-    if (scenario === "control") {
-      assert(closed.includes(id));
-      assert.equal(readJson(statusPath).workflow.stopCause, "runtime-replaced");
-      assert.throws(() => process.kill(launch.pid, 0), { code: "ESRCH" });
-      releaseChildren = true;
-      // 对照组已经失去负责观察 close 的父 Pi。这里只等待隔离夹具写完结果。
-      await waitFor("对照组子代理结束", () => readdirSync(runs).some((entry) => entry !== runId
-        && readJson(join(runs, entry, "status.json"))?.endedAt !== undefined) ? true : undefined);
-    } else if (scenario === "protected") {
-      assert.deepEqual(closed, []);
+      assert.deepEqual(closed, scenario === "automatic" ? [idle.id] : []);
       assert(process.kill(launch.pid, 0));
-      releaseChildren = true;
+      releasedThroughStep = 1;
+      await waitFor("第二步开始", () => calls.includes(2) ? true : undefined);
+      now += 101;
+      await manager.sweepIdleSessions();
+      assert(!closed.includes(id));
+      releasedThroughStep = 2;
+      await waitFor("父会话开始处理结果", () => deliveryStarted ? true : undefined);
+      now += 101;
+      await manager.sweepIdleSessions();
+      assert(!closed.includes(id));
+      releaseDelivery = true;
       const receipt = await waitFor("两步回执", () => readJson(join(runs, runId, "workflow-receipt.json")));
       assert.equal(receipt.workflowRunId, runId);
       assert.equal(receipt.state, "complete");
@@ -180,7 +183,15 @@ export default function(pi) {
       assert.equal(readJson(statusPath).pid, launch.pid);
       await manager.sweepIdleSessions();
       assert(process.kill(launch.pid, 0));
-      await manager.closeSession(id);
+      if (scenario === "automatic") {
+        // 等 helper 发布空闲状态，再从该时刻推进测试时钟。
+        await sleep(1100);
+        now += 101;
+        await manager.sweepIdleSessions();
+        assert.deepEqual(closed, [idle.id, id]);
+      } else {
+        await manager.closeSession(id);
+      }
       assert.throws(() => process.kill(launch.pid, 0), { code: "ESRCH" });
     } else if (scenario === "child-timeout") {
       const receipt = await waitFor("超时子步骤回执", () => readJson(join(runs, runId, "workflow-receipt.json")));
@@ -201,7 +212,8 @@ export default function(pi) {
     }
     console.log(`PASS ${scenario}`);
   } finally {
-    releaseChildren = true;
+    releasedThroughStep = 2;
+    releaseDelivery = true;
     for (const socket of sockets) socket.terminate();
     try {
       await manager.shutdown();
@@ -219,4 +231,4 @@ const pi = process.env.M_PI_PI_PATH ?? join(homedir(), ".pi", "agent", "bin", "p
 const bundle = process.env.M_PI_SUBAGENTS_BUNDLE;
 assert(bundle && isAbsolute(bundle) && existsSync(bundle), "请将 M_PI_SUBAGENTS_BUNDLE 指向 pi-subagents 的 bundle/index.js 绝对路径");
 console.log(`Pi ${execFileSync(pi, ["--version"], { encoding: "utf8" }).trim()}`);
-for (const scenario of ["protected", "control", "child-timeout", "workflow-timeout"] as const) await runScenario(pi, bundle, scenario);
+for (const scenario of ["automatic", "protected", "child-timeout", "workflow-timeout"] as const) await runScenario(pi, bundle, scenario);

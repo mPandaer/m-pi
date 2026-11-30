@@ -577,7 +577,7 @@ function applyPatch(view: SessionView, frame: PatchFrame): ApplyResult {
 建议同批实现（不改协议）：
 
 - 每个会话记录 `lastUsedAt`；`subscribe`、`prompt`、控制命令时更新。
-- 每 60s 扫描：若打开进程数 > `MAX_OPEN_PROC`（默认 8）或空闲 > `IDLE_CLOSE_MS`（默认 30min），关闭最久未使用的**非运行中**进程（`closeProcess(session, false)`）。
+- 每 60s 扫描。进程数超过上限（默认 8）或会话空闲超过阈值（默认 30 分钟）时，按空闲时长检查候选进程。关闭前通过 helper 复核 Pi 和后台工作状态。仍有任务或无法确认状态的进程保留，详见[后台工作流设计](2026-11-30-m-pi-background-workflow-recovery-design.md)。
 - 关闭后保留元数据；重开时 `open` 重新读历史、`revision += 1`，客户端通过 `invalidate` + revision 不一致自动 resync。
 - 绝不关闭 running / closing 的会话；不改变单写者约束。
 - 该切片可以独立上线；若本期不做，在能力版图里保留并标出内存上限。
