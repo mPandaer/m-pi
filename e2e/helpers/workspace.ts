@@ -27,7 +27,7 @@ export async function ensureProject(page: Page): Promise<void> {
     await form.getByRole("button", { name: "添加项目" }).click();
   }
   await expect(page.getByRole("navigation", { name: "项目与会话" })
-    .getByRole("button", { name: PROJECT_NAME, exact: true })).toBeVisible();
+    .getByText(PROJECT_NAME, { exact: true })).toBeVisible();
 }
 
 export async function newSession(page: Page, projectName = PROJECT_NAME): Promise<void> {

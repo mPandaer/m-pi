@@ -303,8 +303,8 @@ npm run smoke:pi
 自动化证据（全部使用假 pi，可重复执行）：
 
 - `npm run build` 通过。
-- `NODE_ENV=test npm test -- --maxWorkers=2` 通过 81 个文件、680 项。
-- `npm run test:e2e` 覆盖原有 17 项与 `e2e/chat-process.spec.ts` 的 12 项（见下文）。默认 Chromium 运行无跳过。
+- `NODE_ENV=test npm test -- --maxWorkers=2` 通过 81 个文件、683 项。
+- `npm run test:e2e` 共 29 项：原有 17 项与 `e2e/chat-process.spec.ts` 的 12 项（见下文）。默认 Chromium 运行无跳过。
 - `tests/client/scroll.test.tsx` 的 14 项覆盖普通列表的阅读锚点、贴底、视口变化与折叠回落，另验证待挂载目标被删除或主动回到底部后能恢复滚动，以及 `ChatView` 重挂后的两层展开状态。虚拟列表的真实几何与行重挂由浏览器验证。
 - `e2e/chat-process.spec.ts` 覆盖以下行为。
   1. 普通问答的行顺序与稳定标识，展开后的子行带 `data-chat-parent-id`。
