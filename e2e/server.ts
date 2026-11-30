@@ -11,7 +11,7 @@ import { hashPassword } from "../src/server/password.js";
 import { modelsJsonPath } from "../src/server/providers/paths.js";
 import { createProviderService } from "../src/server/providers/service.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
-import { chatProcessEvents } from "../tests/fixtures/chat-process.js";
+import { chatProcessEvents, STOP_LATE_EVENT_DELAY_MS } from "../tests/fixtures/chat-process.js";
 import type { PiLine } from "../src/server/rpc/client.js";
 
 const HOST = "127.0.0.1";
@@ -292,7 +292,7 @@ const scenario = {
         { type: "agent_start" },
         { type: "message_start", message: { role: "assistant", content: [] } },
       ],
-      delayMs: 8000,
+      delayMs: STOP_LATE_EVENT_DELAY_MS,
       delayedEvents: [
         { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "迟到的回复" }] } },
         { type: "agent_settled", aborted: false },
@@ -307,13 +307,27 @@ const scenario = {
         { type: "agent_start" },
         { type: "tool_execution_start", toolCallId: "hang-tool", toolName: "bash", args: { command: "sleep 60" } },
       ],
-      delayMs: 8000,
+      delayMs: STOP_LATE_EVENT_DELAY_MS,
       delayedEvents: [
         { type: "tool_execution_end", toolCallId: "hang-tool", toolName: "bash", result: { command: "sleep 60", exitCode: 0 } },
         { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "挂起结束" }] } },
         { type: "agent_settled", aborted: false },
       ],
     },
+    ...[300, 1500].map((delayMs) => ({
+      match: "prompt",
+      matchMessage: delayMs === 300 ? "续发即时样例" : "续发延迟样例",
+      response: { disposition: "accepted" },
+      delayMs,
+      events: [{ type: "agent_start" }],
+      delayedEvents: [
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "流式" } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "回复" } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "流式回复" }] } },
+        { type: "agent_settled" },
+      ],
+    })),
     {
       match: "prompt",
       response: { disposition: "accepted" },

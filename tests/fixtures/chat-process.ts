@@ -7,6 +7,8 @@
 import type { PiEntry } from "../../src/shared/session.js";
 import type { PiLine } from "../../src/server/rpc/client.js";
 
+export const STOP_LATE_EVENT_DELAY_MS = 8_000;
+
 export const CHAT_PROCESS = {
   user: "帮我修复登录问题。",
   firstThinking: "先确认问题。",
