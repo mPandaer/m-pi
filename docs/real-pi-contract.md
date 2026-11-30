@@ -201,7 +201,15 @@
 | 单个子代理超时 | `runs.all()` 的子步骤 `timeoutMs: 3000` 返回 `terminalOutcome: {state: "partial", reason: "timeout"}`。同一次运行中 `runs.status(runId)` 的结构化输出没有退出证明，扩展事件 `subagent:process-terminal`、目标 RPC `status` 的 `details.lifecycleStatus.processTerminal` 和该运行的 `process-terminal.json` 记录了相同的 `runId`、`runnerProcessInstanceId` 和 `state: "observed"`。该证明记录 runner 的 `close` 事件。 |
 | 整个工作流截止 | 扩展 RPC `spawn` 的 `params.timeoutMs: 3000` 产生 `workflow.failureKind: "timeout"`。假模型记录一次子代理请求，第二步未启动。 |
 
-这组测试直接运行 Pi RPC。M‑PI 的浏览器断线、进程上限压力、重开交错和会话注册后的 `/reload` 仍需按实现计划验证。当前两个已验证的关闭入口均无法把活跃判断和实际关闭合在一起。工作流沙箱没有经验证的退出证明读取入口，暂按手动接续处理。
+这组测试直接运行 Pi RPC。当前两个已验证的关闭入口均无法把活跃判断和实际关闭合在一起。工作流沙箱没有经验证的退出证明读取入口，暂按手动接续处理。注册表在扩展 `/reload` 后的重新注册留给有条件关闭接口的验收。
+
+### M‑PI 保活开关验收
+
+用 `M_PI_SUBAGENTS_BUNDLE=/绝对路径/pi-subagents/bundle/index.js npx tsx scripts/smoke-pi-background.ts` 运行隔离冒烟。`M_PI_PI_PATH` 可指定 Pi 可执行文件的绝对路径。测试使用临时 HOME、agent 目录、项目、SQLite 和回环假模型。实测 Pi `1.7.0`、pi-subagents `0.90.0`。
+
+- 开启保护后，从已认证的 WebSocket 发起主轮次。主轮次结束后断开连接并触发空闲阈值及进程上限。两个子步骤在同一父 Pi 下完成，结果写入父 JSONL，重连后通过 V2 Snapshot 读到；显式关闭使父 Pi 退出。
+- 默认配置的对照组触发 `idle_timeout`，日志同时记录进程数超限。父 Pi 退出，工作流回执标记 `runtime-replaced`。
+- 子代理超时与工作流截止复测均通过。单步超时保留结构化结果和扩展侧退出证明，工作流侧仍缺证明。工作流截止时只启动了第一步。
 
 ## 后续选项（历史记录，已执行）
 
