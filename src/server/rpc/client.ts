@@ -74,6 +74,8 @@ export interface RpcClientOptions {
 }
 
 interface PendingCommand {
+  /** 命令类型；优雅关闭时只有 `abort` 的回执允许晚到。 */
+  type: string;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timer?: NodeJS.Timeout;
@@ -114,7 +116,7 @@ export class RpcClient {
     const payload = encodeJsonl({ id, type, ...(params ?? {}) });
 
     return new Promise<T>((resolve, reject) => {
-      const entry: PendingCommand = { resolve: resolve as (value: unknown) => void, reject };
+      const entry: PendingCommand = { type, resolve: resolve as (value: unknown) => void, reject };
       if (type !== "prompt") {
         entry.timer = setTimeout(() => {
           this.pending.delete(id);
@@ -150,11 +152,16 @@ export class RpcClient {
   }
 
   /**
-   * 停止接受新命令，但继续解析已发出命令的回执。关闭流程分段关闭用：
-   * pi 的 `abort` 失败回执可能响应 stdin EOF 才写，提前摘掉 stdout 会只剩本地取消。
+   * 停止接受新命令，并取消与优雅关闭无关的在途命令（例如还在等回执的 prompt）：
+   * 只有 `abort` 的回执可能在 stdin EOF 之后才到达，需要继续接收。
    */
   beginClose(): void {
+    if (this.closed) return;
     this.closed = true;
+    for (const [id, entry] of [...this.pending]) {
+      if (entry.type === "abort") continue;
+      this.failPending(id, new RpcClientClosedError());
+    }
   }
 
   /** 结束接收：摘掉 stdout，并把仍未回执的命令按本地取消收尾。 */

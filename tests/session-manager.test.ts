@@ -1352,6 +1352,73 @@ it("停止确认后 pi 在后续数据块拒绝 abort 时仍然上报错误", as
   }
 }, 15_000);
 
+it("关闭中首个 prompt 的成功回执不再变成内部错误", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-first-prompt-close-"));
+  const projectPath = join(dir, "project");
+  mkdirSync(projectPath);
+  const scriptPath = join(dir, "first-prompt.mjs");
+  writeFileSync(scriptPath, `
+    if (process.argv.includes("--version")) {
+      process.stdout.write("1.7.0\\n");
+      process.exit(0);
+    }
+    const write = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+    let promptId;
+    process.stdin.on("data", (chunk) => {
+      for (const line of String(chunk).split("\\n")) {
+        if (line === "") continue;
+        let command;
+        try { command = JSON.parse(line); } catch { continue; }
+        if (command.type === "prompt") {
+          promptId = command.id;
+          write({ type: "agent_start" });
+        } else if (command.type === "abort") {
+          write({ type: "agent_settled", aborted: true });
+          write({ id: command.id, type: "response", command: "abort", success: true, data: {} });
+        } else if (command.type === "get_state") {
+          // 首条 prompt 之前还没有会话文件。
+          write({ id: command.id, type: "response", command: "get_state", success: true, data: {
+            sessionFile: null, leafId: null,
+          } });
+        } else if (command.type === "get_entries") {
+          write({ id: command.id, type: "response", command: "get_entries", success: true, data: { entries: [], leafId: null } });
+        } else {
+          write({ id: command.id, type: "response", command: command.type, success: true, data: {} });
+        }
+      }
+    });
+    process.stdin.on("end", () => {
+      // prompt 的成功回执在 EOF 之后才写。
+      if (promptId === undefined) return;
+      write({ id: promptId, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+    });
+  `);
+  const db = openDatabase(join(dir, "m.db"));
+  insertProject(db, { path: projectPath, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const manager = createSessionManager({
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    launcher: { path: process.execPath, args: [scriptPath] },
+  });
+  try {
+    const session = await manager.create({ projectPath });
+    expect(session.sessionFile).toBeNull();
+    const prompt = manager.prompt(session.id, "长任务");
+    for (let i = 0; i < 100; i += 1) {
+      if (manager.getSnapshot(session.id)?.state.status === "running") break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(manager.getSnapshot(session.id)!.state.status).toBe("running");
+    await manager.abort(session.id);
+    // 关闭取消这次 prompt：它的成功回执不能把「客户端已关闭」变成对话错误。
+    await expect(prompt).resolves.toBeUndefined();
+    const snapshot = manager.getSnapshot(session.id)!;
+    expect(snapshot.state.error).toBeNull();
+    expect(snapshot.entries.find((entry) => entry.type === "turn")?.turnState).toBe("stopped");
+  } finally {
+    await manager.shutdown();
+  }
+}, 15_000);
+
 it("abort 在 stdin EOF 之后才被 pi 拒绝时仍然上报错误", async () => {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-eof-reply-"));
   const projectPath = join(dir, "project");
