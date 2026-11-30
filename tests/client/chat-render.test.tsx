@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry } from "../../src/shared/session.js";
 import { ChatEntryView } from "../../client/src/components/ChatEntryView.js";
 import { ChatView } from "../../client/src/components/ChatView.js";
+import { resetChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
 import { projectChatRows } from "../../client/src/lib/chat-rows.js";
+import type { ChatRow } from "../../client/src/lib/chat-rows.js";
 import { entriesToChat } from "../../src/server/sessions/history.js";
 import {
   BASH_CALL_ID,
@@ -13,6 +15,10 @@ import {
   EDIT_DIFF,
 } from "../fixtures/chat-process.js";
 import { TOOL_RESULT_FIXTURES } from "../fixtures/tool-results.js";
+
+beforeEach(() => {
+  resetChatDisclosure();
+});
 
 function renderChat(entries: ChatEntry[]) {
   return render(<ChatView sessionId="s1" expectedSessionId="s1" entries={entries} />);
@@ -262,6 +268,141 @@ it("流式更新只重算受影响的轮次，已完成轮的投影复用", () =
   const process = (rows: ReturnType<typeof projectChatRows>) => rows.find((row) => row.kind === "process");
   expect(process(first)).toBeDefined();
   expect(process(second)).toBe(process(first));
+});
+
+function longHistory(turns: number): ChatEntry[] {
+  const entries: ChatEntry[] = [];
+  for (let index = 0; index < turns; index += 1) {
+    entries.push(
+      { id: `u${index}`, type: "user", text: `问题 ${index}` },
+      { id: `t${index}`, type: "turn", text: "", turnState: "completed" },
+      { id: `a${index}`, type: "assistant", text: `答复 ${index}`, turnId: `t${index}`, assistantEnd: "final" },
+      {
+        id: `tool-${index}`,
+        type: "tool",
+        text: "",
+        toolCallId: `call-${index}`,
+        toolName: "bash",
+        toolPhase: "finished",
+        turnId: `t${index}`,
+        details: { command: "npm test", exitCode: 0 },
+      },
+    );
+  }
+  return entries;
+}
+
+it("超过 128 轮时流式更新仍复用已完成轮的投影", () => {
+  const entries = longHistory(130);
+  const first = projectChatRows(entries, new Set());
+  // 只往最后一轮追加流式助手消息：其余 129 轮的投影必须原样复用。
+  const streaming: ChatEntry[] = [
+    ...entries,
+    { id: "a-last", type: "assistant", text: "追加", turnId: "t129", pending: true },
+  ];
+  const second = projectChatRows(streaming, new Set());
+
+  const processes = (rows: ChatRow[]): ChatRow[] => rows.filter((row) => row.kind === "process");
+  const before = processes(first);
+  const after = processes(second);
+  expect(before).toHaveLength(130);
+  expect(after).toHaveLength(130);
+  expect(after.slice(0, 129).every((row, index) => row === before[index])).toBe(true);
+  expect(after[129]).not.toBe(before[129]);
+});
+
+it("权威快照换新条目对象后重新派生该轮投影", () => {
+  const entries = entriesToChat(chatProcessEntries());
+  const first = projectChatRows(entries, new Set());
+  // 快照重建会整体换新条目对象：同一轮 id 也必须重新派生，不能沿用旧摘要。
+  const rebuilt = entries.map((entry) => ({ ...entry }));
+  const second = projectChatRows(rebuilt, new Set());
+
+  const process = (rows: ChatRow[]): ChatRow | undefined => rows.find((row) => row.kind === "process");
+  expect(process(first)).toBeDefined();
+  expect(process(second)).not.toBe(process(first));
+});
+
+it("切换会话再返回仍保留过程与工具的展开选择", () => {
+  const entries = entriesToChat(chatProcessEntries());
+  const first = render(<ChatView sessionId="a" expectedSessionId="a" entries={entries} />);
+  fireEvent.click(screen.getByRole("button", { name: /执行过程/ }));
+  const tool = screen.getByText("bash").closest("details")!;
+  fireEvent.click(within(tool).getByText("bash"));
+  // jsdom 的 <details> 点击不会派发 toggle；真实浏览器由 e2e 覆盖。
+  fireEvent(tool, new Event("toggle"));
+  expect(screen.getByText("tests failed")).toBeVisible();
+  first.unmount();
+
+  // AppShell 在等待新会话快照时会先把 ChatView 移出树。
+  const other = render(<ChatView sessionId="b" expectedSessionId="b" entries={[]} />);
+  expect(screen.getByText("开始新的对话")).toBeInTheDocument();
+  other.unmount();
+
+  render(<ChatView sessionId="a" expectedSessionId="a" entries={entries} />);
+  expect(screen.getByRole("button", { name: /执行过程/ })).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("tests failed")).toBeVisible();
+});
+
+it("没有思考证据时不显示正在思考", () => {
+  // 新的空 pending 助手消息不代表已经在思考；同轮还有工具时要继续显示处理中。
+  renderChat([
+    { id: "u", type: "user", text: "你好" },
+    { id: "t", type: "turn", text: "", turnState: "running" },
+    {
+      id: "tool-1", type: "tool", text: "", toolCallId: "call-1", toolName: "bash",
+      toolPhase: "finished", turnId: "t", details: { command: "npm test", exitCode: 0 },
+    },
+    { id: "a", type: "assistant", text: "", pending: true, turnId: "t" },
+  ]);
+
+  const summary = screen.getByRole("button", { name: /执行过程/ });
+  expect(summary).toHaveTextContent("处理中");
+  expect(summary).not.toHaveTextContent("正在思考");
+});
+
+it("助手有已确认的思考内容时显示正在思考", () => {
+  renderChat([
+    { id: "u", type: "user", text: "你好" },
+    { id: "t", type: "turn", text: "", turnState: "running" },
+    { id: "a", type: "assistant", text: "", thinking: "先想", pending: true, turnId: "t" },
+  ]);
+
+  expect(screen.getByRole("button", { name: /执行过程/ })).toHaveTextContent("正在思考");
+});
+
+function expectInterruptionAfterReply(state: "stopped" | "interrupted"): void {
+  renderChat([
+    { id: "u", type: "user", text: "帮我修复" },
+    { id: "t", type: "turn", text: "", turnState: state },
+    { id: "sys", type: "system", text: "系统提示" },
+    { id: "compaction", type: "compaction", text: "" },
+    { id: "a", type: "assistant", text: "半截回复", turnId: "t" },
+  ]);
+
+  const reply = screen.getByText("半截回复");
+  const marker = screen.getByText(state === "stopped" ? "已停止" : "已中断");
+  expect(reply.compareDocumentPosition(marker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+}
+
+it("系统行与压缩分隔符不把已停止挤到半截回复之前", () => {
+  expectInterruptionAfterReply("stopped");
+});
+
+it("系统行与压缩分隔符不把已中断挤到半截回复之前", () => {
+  expectInterruptionAfterReply("interrupted");
+});
+
+it("下一轮用户消息之前收束已停止", () => {
+  renderChat([
+    { id: "u1", type: "user", text: "第一问" },
+    { id: "t1", type: "turn", text: "", turnState: "stopped" },
+    { id: "u2", type: "user", text: "第二问" },
+  ]);
+
+  const stopped = screen.getByText("已停止");
+  const next = screen.getByText("第二问");
+  expect(stopped.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 it("复制回复显示对勾与读屏提示，失败时给出可见反馈", async () => {

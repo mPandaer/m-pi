@@ -1,7 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatEntry, CommandInfo, SessionStatus } from "@shared/session.js";
 import { useScrollActivity } from "../hooks/useScrollActivity.js";
 import { useAutoScroll } from "../hooks/useAutoScroll.js";
+import {
+  chatDisclosureFor,
+  setChatDisclosure,
+  subscribeChatDisclosure,
+} from "../lib/chat-disclosure.js";
 import { projectChatRows } from "../lib/chat-rows.js";
 import type { StopStatus } from "../store/session.js";
 import { ChatRowView } from "./ChatEntryView.js";
@@ -9,8 +14,6 @@ import { Composer } from "./Composer.js";
 import { PathFloat } from "./PathFloat.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 import { VirtualEntries, VIRTUAL_THRESHOLD } from "./VirtualEntries.js";
-
-const NO_EXPANDED: ReadonlySet<string> = new Set();
 
 export interface ChatViewProps {
   /** 当前 entries/draft 所属的会话 id。 */
@@ -55,26 +58,18 @@ export function ChatView({
   connected = true,
 }: ChatViewProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
-  // 展开选择按会话与稳定条目 id 保存：流式更新、虚拟行重挂都不丢。
-  const [expandedBySession, setExpandedBySession] = useState<Map<string, ReadonlySet<string>>>(
-    () => new Map(),
+  // 展开选择按会话与稳定条目 id 存在内存里：流式更新、虚拟行重挂、切换会话
+  // 再返回（AppShell 会把 ChatView 移出树）都不丢。
+  const expanded = useSyncExternalStore(
+    subscribeChatDisclosure,
+    () => chatDisclosureFor(sessionId),
   );
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const onScroll = useScrollActivity(scrollRef, sessionId);
 
   const all = entries;
-  const expanded = expandedBySession.get(sessionId) ?? NO_EXPANDED;
   const toggleRow = useCallback((id: string, open: boolean): void => {
-    setExpandedBySession((previous) => {
-      const current = previous.get(sessionId) ?? NO_EXPANDED;
-      if (current.has(id) === open) return previous;
-      const next = new Set(current);
-      if (open) next.add(id);
-      else next.delete(id);
-      const updated = new Map(previous);
-      updated.set(sessionId, next);
-      return updated;
-    });
+    setChatDisclosure(sessionId, id, open);
   }, [sessionId]);
   // 实时补丁就地追加 entries，不能按数组引用缓存投影；每个轮次的投影在
   // projectChatRows 内按轮次与成员条目复用。

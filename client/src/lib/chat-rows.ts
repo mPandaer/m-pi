@@ -110,7 +110,14 @@ function progressOf(state: TurnState, members: readonly ChatEntry[]): string | n
     if (entry.type === "assistant" && entry.pending === true) pendingAssistant = entry;
   }
   if (runningTool !== undefined) return `正在运行 ${runningTool.toolName ?? "工具"}`;
-  if (pendingAssistant !== undefined && pendingAssistant.text === "") return "正在思考";
+  // 只有收到思考内容才算「正在思考」：message_start 建出的空 pending 助手不代表思考。
+  if (
+    pendingAssistant !== undefined
+    && pendingAssistant.text === ""
+    && (pendingAssistant.thinking ?? "") !== ""
+  ) {
+    return "正在思考";
+  }
   return "处理中";
 }
 
@@ -119,15 +126,16 @@ function processRowId(turnId: string): string {
 }
 
 interface TurnProjection {
-  turn: ChatEntry;
   members: readonly ChatEntry[];
   expanded: boolean;
   rows: ChatRow[];
 }
 
-/** 已投影过的轮次；流式补丁只让受影响的轮次换新行对象。 */
-const projections = new Map<string, TurnProjection>();
-const PROJECTION_LIMIT = 128;
+/**
+ * 投影缓存挂在轮次条目对象上：补丁替换条目后旧投影自然失效，没有条数上限，
+ * 也不会因为历史变长而互相驱逐。流式补丁只让受影响的轮次换新行对象。
+ */
+const projections = new WeakMap<ChatEntry, TurnProjection>();
 
 function sameEntries(left: readonly ChatEntry[], right: readonly ChatEntry[]): boolean {
   if (left.length !== right.length) return false;
@@ -144,10 +152,9 @@ function projectTurn(
 ): { rows: ChatRow[]; interruption: InterruptionRow | null } {
   const id = processRowId(turn.id);
   const isExpanded = expanded.has(id);
-  const cached = projections.get(turn.id);
+  const cached = projections.get(turn);
   if (
     cached !== undefined
-    && cached.turn === turn
     && cached.expanded === isExpanded
     && sameEntries(cached.members, members)
   ) {
@@ -183,12 +190,7 @@ function projectTurn(
     }
   }
 
-  projections.delete(turn.id);
-  projections.set(turn.id, { turn, members, expanded: isExpanded, rows });
-  if (projections.size > PROJECTION_LIMIT) {
-    const oldest = projections.keys().next();
-    if (!oldest.done) projections.delete(oldest.value);
-  }
+  projections.set(turn, { members, expanded: isExpanded, rows });
   return { rows, interruption: interruptionOf(turn) };
 }
 
@@ -227,10 +229,19 @@ export function projectChatRows(
 
   const rows: ChatRow[] = [];
   let pendingInterruption: InterruptionRow | null = null;
+  let pendingTurnId: string | null = null;
   const flushInterruption = (): void => {
     if (pendingInterruption === null) return;
     rows.push(pendingInterruption);
     pendingInterruption = null;
+    pendingTurnId = null;
+  };
+  // 状态行排在本轮所有条目之后：系统行与压缩分隔符不是轮次边界，只有用户消息
+  // 或属于别的轮次的条目才结束本轮。
+  const startsNewBoundary = (entry: ChatEntry): boolean => {
+    if (pendingTurnId === null) return false;
+    if (entry.type === "user") return true;
+    return entry.turnId !== undefined && entry.turnId !== pendingTurnId;
   };
 
   for (const entry of entries) {
@@ -239,8 +250,10 @@ export function projectChatRows(
       const projection = projectTurn(entry, members.get(entry.id) ?? [], expanded);
       rows.push(...projection.rows);
       pendingInterruption = projection.interruption;
+      if (pendingInterruption !== null) pendingTurnId = entry.id;
       continue;
     }
+    if (startsNewBoundary(entry)) flushInterruption();
     const inTurn = entry.turnId !== undefined && turns.has(entry.turnId);
     // 工具是过程子行，已随摘要输出。
     if (inTurn && entry.type === "tool") continue;
@@ -250,7 +263,6 @@ export function projectChatRows(
       rows.push({ kind: "entry", id: entry.id, entry, thinkingInProcess: true });
       continue;
     }
-    flushInterruption();
     rows.push({ kind: "entry", id: entry.id, entry });
   }
   flushInterruption();
