@@ -14,7 +14,9 @@ import { createSessionManager } from "../src/server/sessions/manager.js";
 import { PROTOCOL_VERSION } from "../src/shared/ws.js";
 import { openWs } from "../tests/helpers/ws.js";
 
-type Scenario = "automatic" | "protected" | "child-timeout" | "workflow-timeout";
+type Scenario = "automatic" | "redispatch" | "protected" | "child-timeout" | "workflow-timeout";
+const handoffMarker = "isolated-handoff-route-blue";
+const secondResult = "isolated-handoff-verified";
 const childMarker = "isolated-smoke-child";
 const deliveryMarker = "isolated-smoke-delivery";
 const workflow = `const first = await runs.run('first', { agent:'mpi-probe', task:'${childMarker} 1' });
@@ -44,6 +46,9 @@ async function runScenario(pi: string, bundle: string, scenario: Scenario): Prom
   const agentDir = join(dir, "agent"), project = join(dir, "project"), runDir = join(dir, "runs");
   const helper = join(dir, "probe.mjs"), launchFile = join(dir, "launch.json"), proofFile = join(dir, "proof.json");
   const calls: number[] = [];
+  const redispatch = scenario === "redispatch";
+  const automatic = scenario === "automatic" || redispatch;
+  const dispatches: number[] = [];
   let releasedThroughStep = 0;
   let releaseDelivery = false;
   let deliveryStarted = false;
@@ -51,14 +56,23 @@ async function runScenario(pi: string, bundle: string, scenario: Scenario): Prom
   const upstream = createServer(async (request, reply) => {
     let body = "";
     for await (const chunk of request) body += String(chunk);
-    const taskMatch = body.match(new RegExp(`${childMarker} ([12])`));
-    if (taskMatch) {
-      const step = Number(taskMatch[1]);
+    const input = JSON.parse(body) as { model: string; messages: { role: string; content: unknown }[] };
+    const taskMatch = (!redispatch || input.model === "child") && body.match(new RegExp(`${childMarker} ([12])`));
+    const step = taskMatch ? Number(taskMatch[1]) : 0;
+    if (step) {
       calls.push(step);
       while (releasedThroughStep < step && !reply.destroyed) await sleep(30);
     }
-    const delivered = workflowRunId !== undefined && body.includes("Background task completed")
-      && body.includes(`Workflow run: ${workflowRunId}`);
+    // 只从本轮最后一条通知判断交接，旧通知还会留在模型上下文中。
+    const lastContent = JSON.stringify(input.messages.at(-1)?.content ?? "");
+    const completionNotice = lastContent.includes("Background task completed");
+    const childResult = redispatch && step ? (step === 1 ? handoffMarker : secondResult) : undefined;
+    const nextStep = redispatch && input.model === "fake"
+      ? (completionNotice && lastContent.includes(handoffMarker) ? 2
+        : lastContent.includes("Start smoke workflow") && dispatches.length === 0 ? 1 : undefined)
+      : undefined;
+    const delivered = redispatch ? completionNotice && lastContent.includes(secondResult)
+      : workflowRunId !== undefined && body.includes("Background task completed") && body.includes(`Workflow run: ${workflowRunId}`);
     if (delivered) {
       deliveryStarted = true;
       while (!releaseDelivery && !reply.destroyed) await sleep(30);
@@ -69,25 +83,46 @@ async function runScenario(pi: string, bundle: string, scenario: Scenario): Prom
     })}\n\n`;
     reply.writeHead(200, { "Content-Type": "text/event-stream" });
     reply.write(chunk({ role: "assistant" }, null));
-    reply.write(chunk({ content: delivered ? deliveryMarker : "smoke-ok" }, null));
-    reply.end(chunk({}, "stop") + "data: [DONE]\n\n");
+    if (nextStep !== undefined) {
+      dispatches.push(nextStep);
+      const task = `${childMarker} ${nextStep}${nextStep === 2 ? ` verify result ${handoffMarker}` : ""}`;
+      reply.write(chunk({ tool_calls: [{ index: 0, id: `call_smoke_${nextStep}`, type: "function",
+        function: { name: "subagent", arguments: JSON.stringify({ agent: "mpi-probe", task, async: true }) },
+      }] }, null));
+      reply.end(chunk({}, "tool_calls") + "data: [DONE]\n\n");
+    } else {
+      reply.write(chunk({ content: childResult ?? (delivered ? deliveryMarker : "smoke-ok") }, null));
+      reply.end(chunk({}, "stop") + "data: [DONE]\n\n");
+    }
   });
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   const address = upstream.address();
   assert(address && typeof address !== "string");
   mkdirSync(join(agentDir, "agents"), { recursive: true });
   mkdirSync(project);
-  writeFileSync(join(agentDir, "agents", "mpi-probe.md"), "---\nname: mpi-probe\ndescription: Smoke fixture\nmodel: smoke/fake\n---\nReturn plain text.\n");
+  writeFileSync(join(agentDir, "agents", "mpi-probe.md"), `---\nname: mpi-probe\ndescription: Smoke fixture\nmodel: smoke/${redispatch ? "child" : "fake"}\n---\nReturn plain text.\n`);
+  if (redispatch) {
+    const extensionConfig = join(agentDir, "extensions", "subagent");
+    mkdirSync(extensionConfig, { recursive: true });
+    writeFileSync(join(extensionConfig, "config.json"), JSON.stringify({ toolActivation: "eager" }));
+  }
   writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { smoke: {
-    baseUrl: `http://127.0.0.1:${address.port}/v1`, api: "openai-completions", apiKey: "local-only", models: [{ id: "fake", name: "Smoke" }],
+    baseUrl: `http://127.0.0.1:${address.port}/v1`, api: "openai-completions", apiKey: "local-only",
+    models: [{ id: "fake", name: "Smoke" }, { id: "child", name: "Smoke child" }],
   } } }));
   writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "smoke", defaultModel: "fake" }));
   const request = { version: 1, requestId: "smoke-launch", method: "spawn", params: {
     script: scenario === "child-timeout" ? timeoutWorkflow : workflow,
     ...(scenario === "workflow-timeout" ? { timeoutMs: 3000 } : {}),
   } };
-  writeFileSync(helper, `import { writeFileSync } from 'node:fs';
+  writeFileSync(helper, `import { appendFileSync, writeFileSync } from 'node:fs';
 export default function(pi) {
+  if (${redispatch}) {
+    pi.events.on('subagent:async-started', (event) => {
+      appendFileSync(${JSON.stringify(launchFile)}, JSON.stringify({ pid: process.pid, runId: event.id }) + '\\n');
+    });
+    return;
+  }
   let started = false;
   pi.on('agent_end', () => {
     if (started) return;
@@ -110,11 +145,11 @@ export default function(pi) {
   const db = openDatabase(join(dir, "meta.db"));
   let now = Date.now();
   const config: Config = { ...defaultConfig({ HOME: dir }), dbPath: join(dir, "meta.db"), logDir: join(dir, "logs"),
-    piAgentDir: agentDir, protectBackgroundWork: scenario !== "automatic", password: { algo: "scrypt", salt: "probe", hash: "probe" } };
+    piAgentDir: agentDir, protectBackgroundWork: !automatic, password: { algo: "scrypt", salt: "probe", hash: "probe" } };
   insertProject(db, { path: project, name: "smoke", trustProject: false, addedAt: new Date(now).toISOString() });
   const manager = createSessionManager({ config, db, now: () => now, idleCloseMs: 100, maxOpenProcesses: 1, sweepIntervalMs: 0,
     launcher: { path: "/usr/bin/env", args: ["-i", `PATH=${process.env.PATH}`, `HOME=${dir}`, `PI_CODING_AGENT_DIR=${agentDir}`,
-      `PI_SUBAGENTS_TEMP_ROOT=${runDir}`, "PI_OFFLINE=1", ...(scenario === "automatic" ? ["M_PI_LIVENESS_FD=3"] : []),
+      `PI_SUBAGENTS_TEMP_ROOT=${runDir}`, "PI_OFFLINE=1", ...(automatic ? ["M_PI_LIVENESS_FD=3"] : []),
       pi, "--offline", "--no-extensions", "--no-mcp", "--no-context-files",
       "--no-skills", "-e", helper, "-e", bundle] } });
   const app = buildApp({ config, db, manager, now: () => now, staticRoot: project });
@@ -137,8 +172,55 @@ export default function(pi) {
       return { socket, snapshot };
     };
     const { socket } = await connect();
-    if (scenario === "automatic") await manager.reload(id);
+    if (automatic) await manager.reload(id);
     socket.send(JSON.stringify({ type: "prompt", sessionId: id, text: "Start smoke workflow" }));
+    if (redispatch) {
+      const launches = (): { pid: number; runId: string }[] => existsSync(launchFile)
+        ? readFileSync(launchFile, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+      const persisted = await waitFor("第一轮结束且第一位子 agent 在运行", () => {
+        const row = manager.listSummaries().find((item) => item.id === id);
+        if (row?.sessionFile && !row.running && row.lastCompletedAt && calls.includes(1)) return row;
+      });
+      const [first] = launches();
+      assert(first);
+      const disconnected = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+      socket.close();
+      await disconnected;
+      now += 101;
+      const idle = await manager.create({ projectPath: project });
+      await manager.sweepIdleSessions();
+      assert.deepEqual(closed, [idle.id]);
+      assert.deepEqual(dispatches, [1]);
+      assert.deepEqual(calls, [1]);
+      releasedThroughStep = 1;
+      const second = await waitFor("父 agent 根据交接结果派发第二位子 agent 并结束该轮", () => {
+        const row = manager.listSummaries().find((item) => item.id === id);
+        if (row && !row.running && row.lastCompletedAt !== persisted.lastCompletedAt && calls.includes(2)) {
+          return launches()[1];
+        }
+      });
+      assert.equal(second.pid, first.pid);
+      assert.notEqual(second.runId, first.runId);
+      assert.deepEqual(dispatches, [1, 2]);
+      now += 101;
+      await manager.sweepIdleSessions();
+      assert.deepEqual(closed, [idle.id]);
+      releasedThroughStep = 2;
+      await waitFor("父 agent 处理第二个结果", () => deliveryStarted ? true : undefined);
+      now += 101;
+      await manager.sweepIdleSessions();
+      assert.deepEqual(closed, [idle.id]);
+      releaseDelivery = true;
+      await waitFor("第二个结果写回原会话", () => readFileSync(persisted.sessionFile!, "utf8").includes(deliveryMarker) ? true : undefined);
+      assert.deepEqual(calls, [1, 2]);
+      await sleep(1100);
+      now += 101;
+      await manager.sweepIdleSessions();
+      assert.deepEqual(closed, [idle.id, id]);
+      assert.throws(() => process.kill(first.pid, 0), { code: "ESRCH" });
+      console.log("PASS redispatch");
+      return;
+    }
     const launch = await waitFor("workflow launch", () => readJson(launchFile));
     assert.equal(launch.reply.success, true);
     const runId: string = launch.reply.data.details.runId;
@@ -231,4 +313,4 @@ const pi = process.env.M_PI_PI_PATH ?? join(homedir(), ".pi", "agent", "bin", "p
 const bundle = process.env.M_PI_SUBAGENTS_BUNDLE;
 assert(bundle && isAbsolute(bundle) && existsSync(bundle), "请将 M_PI_SUBAGENTS_BUNDLE 指向 pi-subagents 的 bundle/index.js 绝对路径");
 console.log(`Pi ${execFileSync(pi, ["--version"], { encoding: "utf8" }).trim()}`);
-for (const scenario of ["automatic", "protected", "child-timeout", "workflow-timeout"] as const) await runScenario(pi, bundle, scenario);
+for (const scenario of ["automatic", "redispatch", "protected", "child-timeout", "workflow-timeout"] as const) await runScenario(pi, bundle, scenario);
