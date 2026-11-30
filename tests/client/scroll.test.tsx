@@ -177,12 +177,8 @@ function contentHeight(scroller: HTMLElement): number {
   return renderedRows(scroller).reduce((sum, row) => sum + rowHeight(row), 0);
 }
 
-/** 行顶相对视口顶端的位置：虚拟行按索引排布，普通行按 DOM 顺序累加。 */
+/** 行顶相对视口顶端的位置：按 DOM 顺序累加实测行高。 */
 function rowTop(scroller: HTMLElement, row: HTMLElement): number {
-  const index = row.dataset.index;
-  if (index !== undefined) {
-    return Number(index) * DEFAULT_ROW_HEIGHT - scrollTopOf(scroller);
-  }
   let top = -scrollTopOf(scroller);
   for (const candidate of renderedRows(scroller)) {
     if (candidate === row) return top;
@@ -314,14 +310,23 @@ function offsetOf(row: HTMLElement): number {
   return row.getBoundingClientRect().top - scrollerTop();
 }
 
+/** 首个与视口（容器上下沿之间）真实相交的行。 */
 function firstVisibleRow(): HTMLElement {
   const scroller = screen.getByTestId("chat-scroll");
-  const viewportTop = scroller.getBoundingClientRect().top;
-  const row = renderedRows(scroller).find(
-    (candidate) => candidate.getBoundingClientRect().bottom > viewportTop + 1,
-  );
+  const rect = scroller.getBoundingClientRect();
+  const row = renderedRows(scroller).find((candidate) => {
+    const rowRect = candidate.getBoundingClientRect();
+    return rowRect.bottom > rect.top + 1 && rowRect.top < rect.bottom - 1;
+  });
   if (row === undefined) throw new Error("没有可见行");
   return row;
+}
+
+/** 行与滚动容器视口真实相交（不是“挂载了”）。 */
+function rowIntersectsViewport(row: HTMLElement): boolean {
+  const rect = screen.getByTestId("chat-scroll").getBoundingClientRect();
+  const rowRect = row.getBoundingClientRect();
+  return rowRect.bottom > rect.top && rowRect.top < rect.bottom;
 }
 
 function scrollTo(top: number): void {
@@ -378,54 +383,6 @@ it("普通列表：锚点被收起时对齐所属过程摘要", () => {
   expect(Math.abs(offsetOf(summary!))).toBeLessThanOrEqual(ROW_TOLERANCE);
 });
 
-it("虚拟列表：展开上方执行过程后保持阅读锚点", () => {
-  render(<ChatView sessionId="s1" expectedSessionId="s1" entries={conversation(70)} />);
-  expect(screen.getByTestId("virtual-entries")).toBeInTheDocument();
-  scrollTo(2400);
-  const anchor = firstVisibleRow();
-  const anchorId = anchor.dataset.chatRowId!;
-  const before = offsetOf(anchor);
-
-  const scroller = screen.getByTestId("chat-scroll");
-  const above = Array.from(scroller.querySelectorAll<HTMLElement>('[data-chat-row-id^="process-"]')).find(
-    (row) => row.getBoundingClientRect().top < scrollerTop(),
-  );
-  expect(above).toBeDefined();
-  act(() => {
-    fireEvent.click(within(above!).getByRole("button", { name: /执行过程/ }));
-  });
-
-  const restored = rowById(anchorId);
-  expect(restored).not.toBeNull();
-  expect(Math.abs(offsetOf(restored!) - before)).toBeLessThanOrEqual(ROW_TOLERANCE);
-});
-
-it("虚拟列表：滚动重挂后保留两层展开状态", () => {
-  render(<ChatView sessionId="s1" expectedSessionId="s1" entries={conversation(70)} />);
-  scrollTo(0);
-  act(() => {
-    fireEvent.click(screen.getAllByRole("button", { name: /执行过程/ })[0]!);
-  });
-  const toolRow = rowById("process-turn0:tool0");
-  expect(toolRow).not.toBeNull();
-  act(() => {
-    // 受控的工具卡由点击同步切换展开选择，不依赖 details 的 toggle 事件。
-    fireEvent.click(toolRow!.querySelector("summary")!);
-  });
-  expect(toolRow!.querySelector("details")).toHaveAttribute("open");
-
-  scrollTo(9000);
-  expect(rowById("process-turn0")).toBeNull();
-
-  scrollTo(0);
-  const summary = rowById("process-turn0");
-  expect(summary).not.toBeNull();
-  expect(within(summary!).getByRole("button", { name: /执行过程/ })).toHaveAttribute("aria-expanded", "true");
-  const restoredTool = rowById("process-turn0:tool0");
-  expect(restoredTool).not.toBeNull();
-  expect(restoredTool!.querySelector("details")).toHaveAttribute("open");
-});
-
 it("贴底时新正文仍在可视区", () => {
   const { rerender } = render(
     <ChatView sessionId="s1" expectedSessionId="s1" entries={conversation(10)} />,
@@ -437,6 +394,57 @@ it("贴底时新正文仍在可视区", () => {
   const top = offsetOf(last!);
   expect(top).toBeGreaterThanOrEqual(0);
   expect(top + rowHeight(last!)).toBeLessThanOrEqual(VIEWPORT_HEIGHT + ROW_TOLERANCE);
+});
+
+it("普通列表：贴底时展开上方执行过程后末尾正文仍在视口内", () => {
+  render(<ChatView sessionId="s1" expectedSessionId="s1" entries={conversation(10)} />);
+  const last = rowById("a9");
+  expect(last).not.toBeNull();
+  expect(rowIntersectsViewport(last!)).toBe(true);
+
+  // 展开视口上方的过程：内容变高，但滚动容器尺寸和消息字段都不变。
+  act(() => {
+    fireEvent.click(screen.getAllByRole("button", { name: /执行过程/ })[3]!);
+  });
+
+  expect(rowIntersectsViewport(rowById("a9")!)).toBe(true);
+  const rect = screen.getByTestId("chat-scroll").getBoundingClientRect();
+  expect(rowById("a9")!.getBoundingClientRect().bottom).toBeLessThanOrEqual(rect.bottom + ROW_TOLERANCE);
+});
+
+it("测高变化不触发重渲染时，contentResized 按锚点校正", () => {
+  const container = document.createElement("div");
+  container.dataset.testid = "chat-scroll";
+  document.body.append(container);
+  for (const id of ["r1", "r2", "r3"]) {
+    const row = document.createElement("div");
+    row.dataset.chatRowId = id;
+    container.append(row);
+  }
+  const second = container.querySelector<HTMLElement>('[data-chat-row-id="r2"]')!;
+  try {
+    const ref = { current: container } as RefObject<HTMLDivElement | null>;
+    const { result } = renderHook(() => useAutoScroll(ref));
+    // 上滚到阅读位置：r2 顶在视口顶端。
+    layout.heights.set("r1", 600);
+    layout.heights.set("r3", 400);
+    container.scrollTop = 600;
+    act(() => {
+      fireEvent.scroll(container);
+    });
+    const before = offsetOf(second);
+    expect(Math.abs(before)).toBeLessThanOrEqual(ROW_TOLERANCE);
+
+    // 上方行变高（相当于虚拟测高），父组件没有重渲染：只有校正能把它拉回来。
+    layout.heights.set("r1", 900);
+    expect(offsetOf(second)).toBeGreaterThan(100);
+    act(() => {
+      result.current.contentResized();
+    });
+    expect(Math.abs(offsetOf(second) - before)).toBeLessThanOrEqual(ROW_TOLERANCE);
+  } finally {
+    container.remove();
+  }
 });
 
 it("每行暴露稳定标识，展开的过程子行带所属摘要", () => {

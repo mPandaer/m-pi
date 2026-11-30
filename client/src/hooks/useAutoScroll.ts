@@ -7,11 +7,21 @@ export const BOTTOM_THRESHOLD = 24;
 /** 小于该值的偏移差不再回写滚动位置，避免亚像素抖动。 */
 const ANCHOR_EPSILON = 0.5;
 
+export interface AutoScrollOptions {
+  /**
+   * 按稳定 id 请求把行挂载到视口内（虚拟列表用它按索引滚动）。
+   * 返回 false 表示行模型里已经没有这一行。
+   */
+  revealRow?(id: string): boolean;
+}
+
 export interface AutoScrollResult {
   /** 当前视口是否贴底。 */
   atBottom: boolean;
   /** 强制滚到底部，并恢复自动贴底。 */
   scrollToBottom(): void;
+  /** 内容高度变化后调用：贴底时重新钉住底部，阅读态按锚点校正。 */
+  contentResized(): void;
 }
 
 /**
@@ -44,6 +54,11 @@ function offsetWithin(container: HTMLElement, row: HTMLElement): number {
   return row.getBoundingClientRect().top - container.getBoundingClientRect().top;
 }
 
+function scrollBy(container: HTMLElement, delta: number): void {
+  if (Math.abs(delta) <= ANCHOR_EPSILON) return;
+  container.scrollTop += delta;
+}
+
 /** 首个可见行：包含被视口顶端裁掉一部分的那一行。 */
 function captureAnchor(container: HTMLElement): ScrollAnchor | null {
   for (const row of rowElements(container)) {
@@ -63,20 +78,30 @@ function captureAnchor(container: HTMLElement): ScrollAnchor | null {
  *
  * 行还在时按几何差补偿：上方行高变化、列表测高、视口高度变化都走这一条。
  * 行被收起时回落到所属摘要并对齐到视口顶端，避免视口停在被删掉的内容上。
+ * 两者都没挂载（虚拟列表滚出了窗口）时按稳定 id 请求挂载，下一轮再对齐。
  */
-function alignAnchor(container: HTMLElement, anchor: ScrollAnchor): ScrollAnchor | null {
+function alignAnchor(
+  container: HTMLElement,
+  anchor: ScrollAnchor,
+  revealRow: ((id: string) => boolean) | undefined,
+): ScrollAnchor | null {
   const row = findRow(container, anchor.id);
   if (row !== null) {
-    const delta = offsetWithin(container, row) - anchor.offset;
-    if (Math.abs(delta) > ANCHOR_EPSILON) container.scrollTop += delta;
+    scrollBy(container, offsetWithin(container, row) - anchor.offset);
     return anchor;
   }
+  // 行还在行模型里、只是没挂载：请求挂载后按原偏移对齐。
+  if (revealRow?.(anchor.id) === true) return anchor;
   if (anchor.parentId === null) return null;
   const parent = findRow(container, anchor.parentId);
-  if (parent === null) return null;
-  const delta = offsetWithin(container, parent);
-  if (Math.abs(delta) > ANCHOR_EPSILON) container.scrollTop += delta;
-  return { id: anchor.parentId, offset: 0, parentId: null };
+  if (parent !== null) {
+    scrollBy(container, offsetWithin(container, parent));
+    return { id: anchor.parentId, offset: 0, parentId: null };
+  }
+  if (revealRow?.(anchor.parentId) === true) {
+    return { id: anchor.parentId, offset: 0, parentId: null };
+  }
+  return null;
 }
 
 /**
@@ -89,37 +114,77 @@ function alignAnchor(container: HTMLElement, anchor: ScrollAnchor): ScrollAnchor
 export function useAutoScroll<T extends HTMLElement>(
   ref: RefObject<T | null>,
   deps: readonly unknown[] = [],
+  options: AutoScrollOptions = {},
 ): AutoScrollResult {
   const [atBottom, setAtBottom] = useState(true);
   const atBottomRef = useRef(true);
   const attachedRef = useRef<T | null>(null);
   const anchorRef = useRef<ScrollAnchor | null>(null);
   const resizeRef = useRef<{ node: T; observer: ResizeObserver } | null>(null);
+  // 最近一次看到的滚动高度：贴底时只有内容变高才重新钉底，避免顶掉用户的滚动。
+  const heightRef = useRef(0);
+  // 已经请求挂载过的锚点 id，避免同一位置反复请求滚动。
+  const revealedRef = useRef<string | null>(null);
+  // 为挂载锚点而发起的程序化滚动会触发一次 scroll 事件：不要把它当成用户滚动。
+  const skipCaptureRef = useRef(false);
+  // 虚拟列表重渲染不会带着父组件一起重渲染，回调里读最新的 options。
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
+  const pinBottom = useCallback(() => {
+    const element = ref.current;
+    if (element === null) return;
+    element.scrollTop = element.scrollHeight;
+    heightRef.current = element.scrollHeight;
+  }, [ref]);
 
   const update = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
+    if (skipCaptureRef.current) {
+      skipCaptureRef.current = false;
+      return;
+    }
     const next = distanceFromBottom(element) < BOTTOM_THRESHOLD;
     atBottomRef.current = next;
     setAtBottom(next);
     anchorRef.current = next ? null : captureAnchor(element);
+    revealedRef.current = null;
+    if (next) heightRef.current = element.scrollHeight;
   }, [ref]);
 
   const scrollToBottom = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
-    element.scrollTop = element.scrollHeight;
+    pinBottom();
     anchorRef.current = null;
+    revealedRef.current = null;
     atBottomRef.current = true;
     setAtBottom(true);
-  }, [ref]);
+  }, [pinBottom]);
 
   const align = useCallback(() => {
     const element = ref.current;
     const anchor = anchorRef.current;
     if (element === null || anchor === null) return;
-    anchorRef.current = alignAnchor(element, anchor);
+    // 已经为这个锚点请求过挂载、行还没出现：等渲染结果，避免反复滚动。
+    if (revealedRef.current === anchor.id && findRow(element, anchor.id) === null) return;
+    const next = alignAnchor(element, anchor, optionsRef.current.revealRow);
+    const mounted = next === null ? null : findRow(element, next.id);
+    revealedRef.current = next !== null && mounted === null ? next.id : null;
+    if (revealedRef.current !== null) skipCaptureRef.current = true;
+    anchorRef.current = next;
   }, [ref]);
+
+  const contentResized = useCallback(() => {
+    const element = ref.current;
+    if (element === null) return;
+    if (atBottomRef.current) {
+      pinBottom();
+      return;
+    }
+    align();
+  }, [align, pinBottom, ref]);
 
   useEffect(() => {
     const element = ref.current;
@@ -173,11 +238,16 @@ export function useAutoScroll<T extends HTMLElement>(
     if (element === null) return;
     if (atBottomRef.current) {
       anchorRef.current = null;
+      // 展开、收起和虚拟测高都可能只改内容高度而不改容器尺寸：
+      // 贴底时只要内容高度变了就重新钉底，否则末尾正文会被推出视口。
+      if (Math.abs(element.scrollHeight - heightRef.current) > ANCHOR_EPSILON) pinBottom();
+      heightRef.current = element.scrollHeight;
       return;
     }
-    const anchor = anchorRef.current ?? captureAnchor(element);
-    if (anchor === null) return;
-    anchorRef.current = alignAnchor(element, anchor);
+    heightRef.current = element.scrollHeight;
+    // 首个可见行按需现捕：内容变了但用户没滚动时锚点可能还没建立。
+    anchorRef.current ??= captureAnchor(element);
+    align();
   });
 
   // deps 由调用方保证稳定，仅在新内容到达时触发。
@@ -185,5 +255,5 @@ export function useAutoScroll<T extends HTMLElement>(
     if (atBottomRef.current) scrollToBottom();
   }, deps);
 
-  return { atBottom, scrollToBottom };
+  return { atBottom, scrollToBottom, contentResized };
 }

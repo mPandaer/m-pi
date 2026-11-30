@@ -14,6 +14,7 @@ import { Composer } from "./Composer.js";
 import { PathFloat } from "./PathFloat.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 import { VirtualEntries, VIRTUAL_THRESHOLD } from "./VirtualEntries.js";
+import type { VirtualEntriesController } from "./VirtualEntries.js";
 
 export interface ChatViewProps {
   /** 当前 entries/draft 所属的会话 id。 */
@@ -65,6 +66,7 @@ export function ChatView({
     () => chatDisclosureFor(sessionId),
   );
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const virtualRef = useRef<VirtualEntriesController | null>(null);
   const onScroll = useScrollActivity(scrollRef, sessionId);
 
   const all = entries;
@@ -74,14 +76,19 @@ export function ChatView({
   // 实时补丁就地追加 entries，不能按数组引用缓存投影；每个轮次的投影在
   // projectChatRows 内按轮次与成员条目复用。
   const rows = projectChatRows(all, expanded);
+  // 行模型里有、但滚出虚拟窗口没挂载的行：按 id 请求挂载，下一轮再对齐锚点。
+  const revealRow = useCallback((id: string): boolean => {
+    const index = rows.findIndex((row) => row.id === id);
+    if (index < 0) return false;
+    virtualRef.current?.scrollToIndex(index);
+    return virtualRef.current !== null;
+  }, [rows]);
   const last = all[all.length - 1];
-  const { atBottom, scrollToBottom } = useAutoScroll(scrollRef, [
-    sessionId,
-    all.length,
-    last?.id,
-    last?.text,
-    last?.thinking,
-  ]);
+  const { atBottom, scrollToBottom, contentResized } = useAutoScroll(
+    scrollRef,
+    [sessionId, all.length, last?.id, last?.text, last?.thinking],
+    { revealRow },
+  );
 
   // 切换会话时无论之前是否上滚，都回到新会话的底部。
   const previousSession = useRef(sessionId);
@@ -90,11 +97,6 @@ export function ChatView({
     previousSession.current = sessionId;
     scrollToBottom();
   }, [sessionId, scrollToBottom]);
-
-  // 虚拟列表实测行高后总高度会变化；贴底时重新钉住底部。
-  const handleContentResize = useCallback(() => {
-    if (atBottom) scrollToBottom();
-  }, [atBottom, scrollToBottom]);
 
   const handleOpenPath = useCallback((path: string): void => {
     setOpenPath(path);
@@ -126,8 +128,9 @@ export function ChatView({
                 expanded={expanded}
                 onToggle={toggleRow}
                 scrollRef={scrollRef}
+                controllerRef={virtualRef}
                 onOpenPath={handleOpenPath}
-                onContentResize={handleContentResize}
+                onContentResize={contentResized}
               />
             ) : (
               <div data-testid="chat-entries" className="space-y-3">

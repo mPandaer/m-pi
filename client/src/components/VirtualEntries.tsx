@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import type { RefObject } from "react";
 import type { ChatRow } from "../lib/chat-rows.js";
 import { ChatRowView } from "./ChatEntryView.js";
@@ -9,6 +9,11 @@ export const VIRTUAL_THRESHOLD = 200;
 
 const ESTIMATED_ROW_HEIGHT = 96;
 
+/** 让外层按稳定行 id 把未挂载的行滚进视口。 */
+export interface VirtualEntriesController {
+  scrollToIndex(index: number): void;
+}
+
 export interface VirtualEntriesProps {
   /** 与普通列表相同的投影行。 */
   rows: ChatRow[];
@@ -16,8 +21,10 @@ export interface VirtualEntriesProps {
   onToggle(id: string, open: boolean): void;
   /** ChatView 的滚动容器，虚拟列表与自动贴底共用。 */
   scrollRef: RefObject<HTMLElement | null>;
+  /** 外层按行 id 请求挂载时使用。 */
+  controllerRef?: RefObject<VirtualEntriesController | null>;
   onOpenPath?: (path: string) => void;
-  /** 实测行高改变总高度时通知调用方，贴底时重新钉住底部。 */
+  /** 实测行高改变总高度、或渲染区间变化时通知调用方做贴底/锚点校正。 */
   onContentResize?: () => void;
 }
 
@@ -26,6 +33,7 @@ export function VirtualEntries({
   expanded,
   onToggle,
   scrollRef,
+  controllerRef,
   onOpenPath,
   onContentResize,
 }: VirtualEntriesProps) {
@@ -38,6 +46,21 @@ export function VirtualEntries({
   });
 
   const totalSize = virtualizer.getTotalSize();
+  const items = virtualizer.getVirtualItems();
+  // 渲染区间（而不是整个 items 数组）变化才需要重新校正：滚动或测高都会改变它。
+  const range = `${items[0]?.key ?? ""}~${items[items.length - 1]?.key ?? ""}#${items.length}`;
+
+  const controller = useMemo<VirtualEntriesController>(() => ({
+    scrollToIndex: (index: number) => virtualizer.scrollToIndex(index, { align: "start" }),
+  }), [virtualizer]);
+
+  useEffect(() => {
+    if (controllerRef === undefined) return;
+    controllerRef.current = controller;
+    return () => {
+      if (controllerRef.current === controller) controllerRef.current = null;
+    };
+  }, [controller, controllerRef]);
 
   // 首帧挂载时滚动容器的 ref 还没挂上（React 先跑子组件的 layout effect），
   // 虚拟列表会按 0 高度算出空区间；主动测量一次触发重渲染，长会话直接打开也能出首批行。
@@ -47,7 +70,7 @@ export function VirtualEntries({
 
   useEffect(() => {
     onContentResize?.();
-  }, [totalSize, onContentResize]);
+  }, [totalSize, range, onContentResize]);
 
   return (
     <div
@@ -55,7 +78,7 @@ export function VirtualEntries({
       className="relative w-full"
       style={{ height: `${totalSize}px` }}
     >
-      {virtualizer.getVirtualItems().map((item) => {
+      {items.map((item) => {
         const row = rows[item.index];
         if (row === undefined) return null;
         return (
