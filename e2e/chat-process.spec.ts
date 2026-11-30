@@ -194,7 +194,7 @@ test("普通列表：展开视口上方的执行过程后保持阅读位置", as
   expect(restored!.intersects).toBe(true);
 });
 
-test.fixme("虚拟列表：展开上方执行过程后锚点仍在视口内", async ({ page }) => {
+test("虚拟列表：展开视口上方的执行过程后锚点仍在视口内", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await login(page);
   await ensureProject(page);
@@ -205,24 +205,38 @@ test.fixme("虚拟列表：展开上方执行过程后锚点仍在视口内", as
   await expect(feed.getByTestId("virtual-entries")).toBeAttached({ timeout: 15_000 });
   await expect(feed.getByText("历史消息 205")).toBeVisible({ timeout: 15_000 });
 
-  // 上滚到长列表中间：顶部过程不在窗口里，视口里只有正文行。
-  await scrollTo(page, 4000);
-  const anchor = await anchorRow(page);
-  expect(anchor.id.startsWith("assistant-")).toBe(true);
-
-  // 回到顶部展开过程（真实测高），再回到阅读位置：锚点行必须还在原偏移。
+  // 让顶部的过程刚滚出视口上沿（仍在 overscan 里，所以还能点）：
+  // 锚点是它下面的行，展开它正好改变锚点上方的行高。
   await scrollTo(page, 0);
-  const process = feed.getByRole("button", { name: /执行过程/ });
-  await process.click();
-  await expect(process).toHaveAttribute("aria-expanded", "true");
-  await scrollTo(page, 4000);
+  const summaryAtTop = (await rows(page)).find((row) => row.id.startsWith("process-"));
+  expect(summaryAtTop).toBeDefined();
+  await scrollTo(page, Math.round(summaryAtTop!.bottom) + 40);
+  const anchor = await anchorRow(page);
+  const summary = (await rows(page)).find((row) => row.id.startsWith("process-"));
+  expect(summary).toBeDefined();
+  expect(summary!.top).toBeLessThan(anchor.top);
+  expect(summary!.intersects).toBe(false);
+  const beforeHeight = await feed.evaluate((element) => element.scrollHeight);
+
+  await feed.locator(`[data-chat-row-id="${summary!.id}"]`).getByRole("button", { name: /执行过程/ }).click();
+  // 子行挂进来后内容真实变高（真实测高，不是估算）。
+  await expect.poll(async () => feed.evaluate((element) => element.scrollHeight))
+    .toBeGreaterThan(beforeHeight);
+
+  await expect
+    .poll(async () => {
+      const restored = await rowById(page, anchor.id);
+      return restored === null ? Number.POSITIVE_INFINITY : Math.abs(restored.top - anchor.top);
+    })
+    .toBeLessThanOrEqual(2);
   const restored = await rowById(page, anchor.id);
   expect(restored).not.toBeNull();
   expect(restored!.intersects).toBe(true);
-  expect(Math.abs(restored!.top - anchor.top)).toBeLessThanOrEqual(2);
 });
 
-test.fixme("虚拟列表：折叠后回落到所属摘要，并把摘要挂载到视口内", async ({ page }) => {
+// 未修：折叠瞬间虚拟列表内容塌缩，浏览器把 scrollTop 夹到 0，锚点在这一帧之后
+// 就对不上摘要（实测摘要停在 74px，见 task-6-report.md 修复轮 3 的定位记录）。
+test.fixme("虚拟列表：折叠后锚点回落到摘要，摘要挂在视口内", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await login(page);
   await ensureProject(page);
@@ -233,6 +247,7 @@ test.fixme("虚拟列表：折叠后回落到所属摘要，并把摘要挂载�
   await expect(feed.getByTestId("virtual-entries")).toBeAttached({ timeout: 15_000 });
   await expect(feed.getByText("历史消息 205")).toBeVisible({ timeout: 15_000 });
 
+  await scrollTo(page, 0);
   const process = feed.getByRole("button", { name: /执行过程/ });
   const processId = await process.evaluate((button) =>
     button.closest("[data-chat-row-id]")?.getAttribute("data-chat-row-id") ?? "",
@@ -240,19 +255,18 @@ test.fixme("虚拟列表：折叠后回落到所属摘要，并把摘要挂载�
   await process.click();
   const child = feed.locator(`[data-chat-parent-id="${processId}"]`).first();
   await expect(child).toHaveCount(1);
-
-  // 视口从子行开始：折叠后子行消失，摘要要接住锚点。
   const childId = (await child.evaluate((node) => node.getAttribute("data-chat-row-id")))!;
-  await child.scrollIntoViewIfNeeded();
-  await feed.evaluate((element) => {
-    const target = element.querySelector<HTMLElement>('[data-chat-row-id^="process-"]:has([aria-expanded])');
-    if (target === null) return;
-    element.scrollTop += target.getBoundingClientRect().top - element.getBoundingClientRect().top;
-  });
-  await page.waitForTimeout(60);
-  const anchor = await anchorRow(page);
-  expect(anchor.id === childId || anchor.id === processId).toBe(true);
 
+  // 把过程子行滚到视口顶端：这一行成为阅读锚点。
+  await feed.evaluate((element, id) => {
+    const row = element.querySelector<HTMLElement>(`[data-chat-row-id="${id}"]`)!;
+    element.scrollTop += row.getBoundingClientRect().top - element.getBoundingClientRect().top;
+  }, childId);
+  await page.waitForTimeout(80);
+  const anchor = await anchorRow(page);
+  expect(anchor.id).toBe(childId);
+
+  // 折叠：子行消失，锚点回落到所属摘要，摘要必须挂在视口顶端。
   await process.click();
   await expect(feed.locator(`[data-chat-parent-id="${processId}"]`)).toHaveCount(0);
   await expect
@@ -261,7 +275,9 @@ test.fixme("虚拟列表：折叠后回落到所属摘要，并把摘要挂载�
       return summary === null ? Number.POSITIVE_INFINITY : Math.abs(summary.top);
     })
     .toBeLessThanOrEqual(2);
-  expect((await rowById(page, processId))!.intersects).toBe(true);
+  const summary = await rowById(page, processId);
+  expect(summary).not.toBeNull();
+  expect(summary!.intersects).toBe(true);
 });
 
 test("虚拟列表：贴底时展开执行过程，末尾正文仍在视口内", async ({ page }) => {

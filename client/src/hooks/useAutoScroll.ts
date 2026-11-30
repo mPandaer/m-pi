@@ -33,6 +33,8 @@ interface ScrollAnchor {
   /** 行顶相对滚动容器顶部的距离，可为负（被顶部裁掉一部分）。 */
   offset: number;
   parentId: string | null;
+  /** 记录锚点时的 scrollTop：位置被别处改过，这个锚点就作废。 */
+  scrollTop: number;
 }
 
 function distanceFromBottom(element: HTMLElement): number {
@@ -59,15 +61,24 @@ function scrollBy(container: HTMLElement, delta: number): void {
   container.scrollTop += delta;
 }
 
-/** 首个可见行：包含被视口顶端裁掉一部分的那一行。 */
+/**
+ * 首个与视口真实相交的行：包含被视口顶端裁掉一部分的那一行。
+ *
+ * 只认真正与视口相交的行：滚动位置刚被改过时，DOM 里还是上一帧的窗口
+ * （整屏行都在视口下方或上方），这时取到的“第一行”其实离视口很远，
+ * 会被当成锚点再按 id 挂载，把刚滚到的位置又拉回去。
+ */
 function captureAnchor(container: HTMLElement): ScrollAnchor | null {
+  const viewport = container.getBoundingClientRect();
   for (const row of rowElements(container)) {
     const rect = row.getBoundingClientRect();
-    if (rect.bottom <= container.getBoundingClientRect().top) continue;
+    if (rect.bottom <= viewport.top) continue;
+    if (rect.top >= viewport.bottom) break;
     return {
       id: row.dataset.chatRowId ?? "",
       offset: offsetWithin(container, row),
       parentId: row.dataset.chatParentId ?? null,
+      scrollTop: container.scrollTop,
     };
   }
   return null;
@@ -96,10 +107,10 @@ function alignAnchor(
   const parent = findRow(container, anchor.parentId);
   if (parent !== null) {
     scrollBy(container, offsetWithin(container, parent));
-    return { id: anchor.parentId, offset: 0, parentId: null };
+    return { id: anchor.parentId, offset: 0, parentId: null, scrollTop: container.scrollTop };
   }
   if (revealRow?.(anchor.parentId) === true) {
-    return { id: anchor.parentId, offset: 0, parentId: null };
+    return { id: anchor.parentId, offset: 0, parentId: null, scrollTop: container.scrollTop };
   }
   return null;
 }
@@ -125,6 +136,10 @@ export function useAutoScroll<T extends HTMLElement>(
   const heightRef = useRef(0);
   // 已经请求挂载过的锚点 id，避免同一位置反复请求滚动。
   const revealedRef = useRef<string | null>(null);
+  // 逐帧复核的句柄与剩余次数：虚拟列表的测高补偿在 React 渲染之外、延迟一帧发生，
+  // 对齐后要再核对几帧，直到位置稳定。
+  const verifyRef = useRef<number | null>(null);
+  const verifyBudgetRef = useRef(0);
   // 为挂载锚点而发起的程序化滚动会触发 scroll 事件：在目标行挂载之前，
   // 这些事件都不算用户滚动，避免把刚请求的锚点又换成别的行。
   const revealPendingRef = useRef<string | null>(null);
@@ -146,6 +161,9 @@ export function useAutoScroll<T extends HTMLElement>(
     const next = distanceFromBottom(element) < BOTTOM_THRESHOLD;
     atBottomRef.current = next;
     setAtBottom(next);
+    // 内容瞬间塌缩（重渲染中间态）会触发一次位置跳变，浏览器还会把 scrollTop
+    // 夹到 0：这不是用户滚动，锚点要留着，等行回来再对齐。
+    if (element.scrollHeight + ANCHOR_EPSILON < heightRef.current) return;
     anchorRef.current = next ? null : captureAnchor(element);
     revealedRef.current = null;
     if (next) heightRef.current = element.scrollHeight;
@@ -175,6 +193,49 @@ export function useAutoScroll<T extends HTMLElement>(
     revealedRef.current = next !== null && mounted === null ? next.id : null;
     revealPendingRef.current = revealedRef.current;
     anchorRef.current = next;
+  }, [ref]);
+
+  /** 下一帧复核锚点：虚拟列表可能在渲染之后自己补偿一次滚动位置。 */
+  const scheduleVerify = useCallback(() => {
+    if (typeof requestAnimationFrame === "undefined") return;
+    if (verifyRef.current !== null || verifyBudgetRef.current <= 0) return;
+    verifyRef.current = requestAnimationFrame(() => {
+      verifyRef.current = null;
+      verifyBudgetRef.current -= 1;
+      const element = ref.current;
+      const anchor = anchorRef.current;
+      if (element === null || anchor === null) return;
+      const row = findRow(element, anchor.id);
+      const target = row === null
+        ? (anchor.parentId === null ? null : findRow(element, anchor.parentId))
+        : row;
+      if (target === null) return;
+      let corrected = false;
+      if (row === null && anchor.parentId !== null) {
+        // 锚点子行被收起：对齐所属摘要的顶端。
+        const delta = offsetWithin(element, target);
+        if (Math.abs(delta) > ANCHOR_EPSILON) {
+          element.scrollTop += delta;
+          corrected = true;
+        }
+        anchorRef.current = {
+          id: anchor.parentId,
+          offset: 0,
+          parentId: null,
+          scrollTop: element.scrollTop,
+        };
+      } else {
+        const delta = offsetWithin(element, target) - anchor.offset;
+        if (Math.abs(delta) > ANCHOR_EPSILON) {
+          element.scrollTop += delta;
+          corrected = true;
+        }
+        anchorRef.current = { ...anchor, scrollTop: element.scrollTop };
+      }
+      // 又被动过一次就继续盯几帧：补偿可能不止一次，稳定后自然停止。
+      if (corrected) verifyBudgetRef.current = 6;
+      scheduleVerify();
+    });
   }, [ref]);
 
   const contentResized = useCallback(() => {
