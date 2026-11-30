@@ -11,7 +11,7 @@ import { hashPassword } from "../src/server/password.js";
 import { modelsJsonPath } from "../src/server/providers/paths.js";
 import { createProviderService } from "../src/server/providers/service.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
-import { chatProcessEvents, STOP_LATE_EVENT_DELAY_MS } from "../tests/fixtures/chat-process.js";
+import { chatProcessEntries, chatProcessEvents, deployChatProcess, STOP_LATE_EVENT_DELAY_MS } from "../tests/fixtures/chat-process.js";
 import type { PiLine } from "../src/server/rpc/client.js";
 
 const HOST = "127.0.0.1";
@@ -24,6 +24,10 @@ const PROJECT_PATH = "/tmp/m-pi-e2e-project";
 const PROJECT_NAME = "m-pi-e2e-project";
 const STATIC_ROOT = fileURLToPath(new URL("../dist/client", import.meta.url));
 const FAKE_PI = fileURLToPath(new URL("../tests/fixtures/fake-pi.mjs", import.meta.url));
+
+if (!existsSync(STATIC_ROOT)) {
+  throw new Error(`缺少前端构建产物：${STATIC_ROOT}；请先运行 npm run build:client`);
+}
 
 const tempDir = mkdtempSync(join(tmpdir(), "m-pi-e2e-"));
 // 假 pi 的每会话历史文件（persistHistory）落在本次运行的临时目录里：
@@ -47,6 +51,8 @@ const DIFF = [
   "+const a = 2;",
 ].join("\n");
 
+const deploy = deployChatProcess();
+const SAME_SOURCE_PROMPT = "同源对话样例";
 const PROCESS_BASH_CALL_ID = "process-bash";
 const LONG_HISTORY = Array.from({ length: 205 }, (_, i) => ({
   type: "message_end",
@@ -150,23 +156,12 @@ const scenario = {
       ],
     },
     {
-      // 扩展命令返回 handled 并在同一进程里独立启动运行：这一轮没有用户气泡，
-      // 但要有自己的执行过程（含工具），不能并进上一轮。
+      // handled 扩展独立启动运行，实时与落盘复用同一份调用、结果和正文。
       match: "prompt",
       matchMessage: "/deploy",
       response: { disposition: "handled" },
-      events: [
-        { type: "agent_start" },
-        { type: "tool_execution_start", toolCallId: "deploy-check", toolName: "bash", args: { command: "git status" } },
-        {
-          type: "tool_execution_end",
-          toolCallId: "deploy-check",
-          toolName: "bash",
-          result: { command: "git status", stdout: "工作区干净", exitCode: 0 },
-        },
-        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "部署命令已收到" }] } },
-        { type: "agent_settled" },
-      ],
+      events: deploy.events.map(toPiEvent),
+      historyEntries: deploy.entries,
     },
     {
       match: "prompt",
@@ -218,9 +213,10 @@ const scenario = {
       // 与单元测试同一份同源夹具：实时事件与 pi 落盘条目来自同一个场景定义，
       // 停止后重建出来的视图才能和实时视图逐项对比。
       match: "prompt",
-      matchMessage: "同源对话样例",
+      matchMessage: SAME_SOURCE_PROMPT,
       response: { disposition: "accepted" },
       events: chatProcessEvents().map(toPiEvent),
+      historyEntries: chatProcessEntries(SAME_SOURCE_PROMPT),
     },
     {
       match: "prompt",
@@ -365,10 +361,6 @@ const scenario = {
     },
   ],
 };
-
-if (!existsSync(STATIC_ROOT)) {
-  throw new Error(`缺少前端构建产物：${STATIC_ROOT}；请先运行 npm run build:client`);
-}
 
 rmSync(PROJECT_PATH, { recursive: true, force: true });
 mkdirSync(PROJECT_PATH, { recursive: true });

@@ -132,13 +132,13 @@ export function chatProcessEvents(): PiLine[] {
 }
 
 /** pi 持久化的同一段对话；bash 有 toolResult，read 只有调用块。 */
-export function chatProcessEntries(): PiEntry[] {
+export function chatProcessEntries(user: string = CHAT_PROCESS.user): PiEntry[] {
   return [
     {
       id: "user-1",
       parentId: null,
       type: "message",
-      message: { role: "user", content: CHAT_PROCESS.user },
+      message: { role: "user", content: user },
     },
     {
       id: "assistant-1",
@@ -170,6 +170,36 @@ export function chatProcessEntries(): PiEntry[] {
       },
     },
   ];
+}
+
+/** handled 扩展不落用户消息，调用块、结果与正文共同描述独立的部署过程。 */
+export function deployChatProcess() {
+  const call = { type: "toolCall", id: "deploy-check", name: "bash", arguments: { command: "git status" } };
+  const assistantCall = {
+    role: "assistant",
+    content: [{ type: "text", text: "先检查工作区。" }, call],
+    stopReason: "toolUse",
+  };
+  const result = {
+    content: [{ type: "text", text: "工作区干净" }],
+    details: { command: call.arguments.command, exitCode: 0 },
+  };
+  const toolResult = { role: "toolResult", toolCallId: call.id, toolName: call.name, ...result, isError: false };
+  const reply = { role: "assistant", content: [{ type: "text", text: "部署命令已收到" }], stopReason: "stop" };
+  const entries: PiEntry[] = [
+    { id: "deploy-call", parentId: null, type: "message", message: assistantCall },
+    { id: "deploy-result", parentId: "deploy-call", type: "message", message: toolResult },
+    { id: "deploy-reply", parentId: "deploy-result", type: "message", message: reply },
+  ];
+  const events = [
+    event("agent_start", {}),
+    event("message_end", { message: assistantCall }),
+    event("tool_execution_start", { toolCallId: call.id, toolName: call.name, args: call.arguments }),
+    event("tool_execution_end", { toolCallId: call.id, toolName: call.name, result, isError: toolResult.isError }),
+    event("message_end", { message: reply }),
+    event("agent_settled", { aborted: false }),
+  ];
+  return { entries, events };
 }
 
 export const EDIT_CALL_ID = "call-edit";

@@ -90,6 +90,14 @@ function appendHistory(entry) {
   appendFileSync(historyFile, `${JSON.stringify(entry)}\n`);
 }
 
+// 同源场景提供完整的一轮 pi 条目，接到已有历史后重编号，保持会话内 id 唯一。
+function appendFixtureHistory(historyEntries, runTag, distinctToolIds) {
+  for (const source of historyEntries) {
+    const { id: _id, parentId: _parent, ...entry } = distinctToolIds ? uniqueToolIds(source, runTag) : source;
+    appendHistory({ ...entry, id: `history-${entries.length + 1}`, parentId: entries.at(-1)?.id ?? null });
+  }
+}
+
 /**
  * 每轮工具调用改写成带轮次后缀的 id：同一会话重复跑同一场景时，
  * 归约器按 `toolCallId` 合并，复用 id 会把两轮的工具并成一次。
@@ -208,7 +216,10 @@ function handleCommand(command) {
   const promptEvents = typeof command.message === "string" && step?.uniqueToolIds === true
     ? step.events.map((event) => uniqueToolIds(event, runTag))
     : step?.events ?? [];
-  if (command.type === "prompt" && typeof command.message === "string" && command.message !== ""
+  const fixtureHistory = step?.historyEntries;
+  if (fixtureHistory !== undefined) {
+    appendFixtureHistory(fixtureHistory, runTag, step?.uniqueToolIds === true);
+  } else if (command.type === "prompt" && typeof command.message === "string" && command.message !== ""
     && disposition === "accepted" && runsAgent) {
     appendHistory({
       id: `history-${entries.length + 1}`,
@@ -227,7 +238,7 @@ function handleCommand(command) {
   for (const raw of step?.rawLines ?? []) lines.push(raw);
   for (const event of promptEvents) {
     lines.push(JSON.stringify(event));
-    recordEvent(event);
+    if (fixtureHistory === undefined) recordEvent(event);
   }
   if (!deferredResponse && !responseFirst && response !== null) lines.push(response);
   if (deferredResponse) {
@@ -261,7 +272,7 @@ function handleCommand(command) {
         clearInterval(timer);
         const end = { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: streamed }] } };
         writeLine(end);
-        recordEvent(end);
+        if (fixtureHistory === undefined) recordEvent(end);
         writeLine({ type: "agent_settled" });
         return;
       }
@@ -284,7 +295,7 @@ function handleCommand(command) {
     setTimeout(() => {
       for (const event of delayed) {
         writeLine(event);
-        recordEvent(event);
+        if (fixtureHistory === undefined) recordEvent(event);
       }
       if (exitAfterEvents) process.stdout.write("", () => process.exit(exitCodeAfterEvents));
     }, delayMs).unref?.();

@@ -185,10 +185,62 @@ test("扩展独立运行的回答留在主对话，并带自己的执行过程",
   const deployProcess = feed.locator(`[data-chat-row-id="${deployProcessId}"]`).getByRole("button", { name: /执行过程/ });
   await expect(deployProcess).toContainText("1 次工具调用");
   await expect(deployProcess).not.toContainText("次失败");
+  async function expectDeployTool(processId: string): Promise<void> {
+    const children = feed.locator(`[data-chat-parent-id="${processId}"]`);
+    await expect(children).toHaveCount(2);
+    await expect(children.getByText("先检查工作区。")).toBeVisible();
+    const deployTools = children.filter({ has: page.locator("details") });
+    await expect(deployTools).toHaveCount(1);
+    await expect(deployTools).toContainText("git status");
+    const details = deployTools.locator("details");
+    if (!(await details.evaluate((element) => element.open))) await details.locator("summary").click();
+    await expect(details).toHaveJSProperty("open", true);
+    await expect(deployTools.getByText("工作区干净")).toBeVisible();
+  }
   await deployProcess.click();
-  const deployTools = feed.locator(`[data-chat-parent-id="${deployProcessId}"]`);
-  await expect(deployTools).toHaveCount(1);
-  await expect(deployTools).toContainText("git status");
+  await expectDeployTool(deployProcessId);
+  const liveTool = frames.flatMap((frame) => frame.type === "patch" && frame.sessionId === sessionId
+    ? frame.ops.flatMap((op) => "entry" in op && op.entry.toolCallId === "deploy-check" ? [op.entry] : [])
+    : []).at(-1);
+  expect(liveTool?.details).toMatchObject({ isError: false, result: { details: { exitCode: 0 } } });
+
+  await send(page, "等待首字");
+  const composer = page.getByTestId("composer");
+  await composer.getByRole("button", { name: "停止" }).click();
+  await expect(feed.getByText("已停止")).toBeVisible();
+  const rebuildMarker = frames.length;
+  await send(page, "续发延迟样例");
+  await expect(feed.getByText("流式回复")).toBeVisible();
+
+  const rebuilt = frames.slice(rebuildMarker).find((frame) => frame.type === "snapshot" && frame.sessionId === sessionId);
+  if (rebuilt?.type !== "snapshot") throw new Error("缺少本会话的重建快照");
+  const echoes = rebuilt.entries.filter((entry) => entry.type === "user" && entry.text.trim() === "/deploy");
+  expect(echoes.length).toBeLessThanOrEqual(1);
+  expect(echoes.every((entry) => entry.turnId === undefined)).toBe(true);
+  const reply = rebuilt.entries.find((entry) => entry.type === "assistant" && entry.text === "部署命令已收到");
+  expect(reply?.turnId).toBeDefined();
+  const rebuiltProcessId = `process-${reply!.turnId}`;
+  const previous = rebuilt.entries.find((entry) => entry.type === "assistant" && entry.text === "修复完成。");
+  expect(previous?.turnId).toBeDefined();
+  expect(previous?.turnId).not.toBe(reply?.turnId);
+  expect(rebuilt.entries.filter((entry) => entry.type === "tool" && entry.toolCallId === "deploy-check"))
+    .toEqual([expect.objectContaining({
+      turnId: reply!.turnId,
+      toolPhase: "finished",
+      details: expect.objectContaining({ isError: false, exitCode: 0, arguments: { command: "git status" } }),
+    })]);
+  await expect(processButtons).toHaveCount(2);
+  await expect(deployEcho).toHaveCount(echoes.length);
+  for (const echo of echoes) {
+    expect((await rowById(page, echo.id))?.parentId).toBeNull();
+    await expect(feed.locator(`[data-chat-parent-id="${echo.id}"]`)).toHaveCount(0);
+  }
+  const rebuiltProcess = feed.locator(`[data-chat-row-id="${rebuiltProcessId}"]`).getByRole("button", { name: /执行过程/ });
+  await expect(rebuiltProcess).toContainText("1 次工具调用");
+  await expect(rebuiltProcess).not.toContainText("次失败");
+  await rebuiltProcess.click();
+  await expectDeployTool(rebuiltProcessId);
+  await expect(feed.locator(`[data-chat-parent-id="${rebuiltProcessId}"] summary`)).toHaveText(/exit 0/);
 });
 
 test("普通列表：展开视口上方的执行过程后保持阅读位置", async ({ page }) => {
