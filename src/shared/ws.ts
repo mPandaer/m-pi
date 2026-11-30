@@ -22,7 +22,7 @@ export type ClientMessage =
   | { type: "subscribe"; sessionId: string; knownRevision?: number }
   | { type: "unsubscribe" }
   | { type: "watch"; sessions: Array<{ sessionId: string; revision?: number }> }
-  | { type: "resync"; sessionId: string; knownRevision?: number }
+  | { type: "resync"; sessionId: string; knownRevision?: number; token?: number }
   | { type: "entry.sync"; sessionId: string; id: string }
   | { type: "prompt"; sessionId: string; text: string; clientMessageId?: string }
   | { type: "abort"; sessionId: string }
@@ -53,7 +53,13 @@ export type ServerMessage =
   | ({ type: "snapshot"; protocolVersion: ProtocolVersion } & SessionSnapshot)
   | PatchFrame
   | { type: "subscribed"; sessionId: string; revision: number }
-  | { type: "session.invalidate"; sessionId: string; reason: InvalidateReason }
+  | {
+    type: "session.invalidate";
+    sessionId: string;
+    reason: InvalidateReason;
+    /** 视图重建的失效编号：客户端把它带回 `resync`，回复与失效一一对应。 */
+    token?: number;
+  }
   | { type: "sessionUpdate"; sessionId: string; status: SessionStatus; needsAction: boolean; title: string; lastActivityAt: string; lastCompletedAt: string | null; lastReadAt: string | null; error: string | null }
   | { type: "commandResult"; sessionId: string; requestId: string; ok: boolean; data?: unknown; error?: string }
   | { type: "modelState"; sessionId: string; requestId?: string; state: ModelState }

@@ -20,6 +20,7 @@ export interface WsHub {
 }
 
 const MAX_HOT = 5;
+const MAX_TRACKED_INVALIDATIONS = 64;
 
 interface ConnectionState {
   socket: WebSocket;
@@ -30,8 +31,11 @@ interface ConnectionState {
   needsSnapshot: Set<string>;
   /** 待发送的视图同步：每次发送都用当时的权威视图，避免排队时拿旧快照。 */
   pendingSnapshots: Set<string>;
-  /** 本连接真正发过整份快照的最新 revision：resync 据此判断是否已经给过这份视图。 */
+  /** 本连接真正发过整份快照的最新 revision：重建失效的回复据此判断是否已经给过视图。 */
   lastSnapshotRevision: Map<string, number>;
+  /** 已发出的重建失效：编号 → 会话与当时的 revision，用来把客户的 resync 与失效配对。 */
+  invalidations: Map<number, { sessionId: string; revision: number; served: boolean }>;
+  nextInvalidation: number;
   lastSummaryAt: Map<string, number>;
   latestSummary: Map<string, SessionState>;
   summaryTimer?: ReturnType<typeof setTimeout>;
@@ -92,21 +96,37 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
   }
 
   /**
-   * 把一次视图同步排进队列。
-   * - `always`：客户端明确订阅，必须给出视图；
-   * - `if-changed`：重连这类动作，补丁已经把视图送到时不再重发；
-   * - `if-not-sent`：重建失效的回应，本连接已经发过同一 revision 的整份快照就跳过。
+   * 把一次视图同步排进队列：默认必须给出视图（积压时排队，发送时取当时的权威视图）。
+   * `skipIfPatched` 用于重连这类动作——补丁已经把视图送到时不再重发。
    */
   function queueSnapshot(
     state: ConnectionState,
     sessionId: string,
-    mode: "always" | "if-changed" | "if-not-sent" = "always",
+    options: { skipIfPatched?: boolean } = {},
   ): void {
-    const revision = manager.getRevision(sessionId);
-    if (mode === "if-changed" && state.outbound.lastSentRevision(sessionId) === revision) return;
-    if (mode === "if-not-sent" && state.lastSnapshotRevision.get(sessionId) === revision) return;
+    if (options.skipIfPatched === true
+      && state.outbound.lastSentRevision(sessionId) === manager.getRevision(sessionId)) {
+      return;
+    }
     state.pendingSnapshots.add(sessionId);
     flushPendingSnapshots(state);
+  }
+
+  /** 重建失效带上编号：客户端的 resync 带回它，重复或已被覆盖的恢复才能被识别。 */
+  function sendRebuildInvalidate(state: ConnectionState, sessionId: string): void {
+    state.nextInvalidation += 1;
+    const token = state.nextInvalidation;
+    state.invalidations.set(token, {
+      sessionId,
+      revision: manager.getRevision(sessionId) ?? 0,
+      served: false,
+    });
+    // 长连接只保留最近的一批失效记录。
+    if (state.invalidations.size > MAX_TRACKED_INVALIDATIONS) {
+      const oldest = state.invalidations.keys().next().value;
+      if (oldest !== undefined) state.invalidations.delete(oldest);
+    }
+    send(state, { type: "session.invalidate", sessionId, reason: "view-rebuilt", token });
   }
 
   function dispose(state: ConnectionState): void {
@@ -116,6 +136,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state.needsSnapshot.clear();
     state.pendingSnapshots.clear();
     state.lastSnapshotRevision.clear();
+    state.invalidations.clear();
     state.latestSummary.clear();
     if (state.summaryTimer !== undefined) clearTimeout(state.summaryTimer);
     state.summaryTimer = undefined;
@@ -160,7 +181,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     // 恢复只由客户端的 resync 触发：每次失效对应一次回复，服务端不抢先发快照，
     // 也就不会出现“排空后先发一份、迟到的 resync 再发一份”的重复。
     if (state.subscribedId === sessionId || state.hot.has(sessionId)) {
-      sendInvalidate(state, sessionId, "view-rebuilt");
+      sendRebuildInvalidate(state, sessionId);
     }
   }
 
@@ -409,7 +430,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     }
     if (active !== state) return;
     // open() 可能已经重建过；补丁已经把视图送到时不再重发。
-    queueSnapshot(state, sessionId, "if-changed");
+    queueSnapshot(state, sessionId, { skipIfPatched: true });
   }
 
   async function handleCloseSession(state: ConnectionState, sessionId: string): Promise<void> {
@@ -498,7 +519,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       if (item.revision !== undefined && item.revision !== revision) {
         state.needsSnapshot.add(item.sessionId);
         state.outbound.drop(item.sessionId);
-        sendInvalidate(state, item.sessionId, "view-rebuilt");
+        sendRebuildInvalidate(state, item.sessionId);
         continue;
       }
       next.add(item.sessionId);
@@ -513,6 +534,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state: ConnectionState,
     sessionId: string,
     knownRevision: number | undefined,
+    token: number | undefined,
   ): Promise<void> {
     if (manager.getSnapshot(sessionId) === null) {
       try {
@@ -524,6 +546,15 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       }
       if (active !== state) return;
     }
+    const invalidation = token === undefined ? undefined : state.invalidations.get(token);
+    if (invalidation === undefined || invalidation.sessionId !== sessionId) {
+      // 普通 resync：客户端说本地视图不可信，必须无条件给一份完整快照。
+      queueSnapshot(state, sessionId);
+      return;
+    }
+    // 已经回复过这条失效，或之后已有普通补丁推进：重复回复不再补快照。
+    if (invalidation.served) return;
+    invalidation.served = true;
     const revision = manager.getRevision(sessionId);
     // 客户端已经持有这一份视图：确认同步即可，不再重发整份快照。
     if (knownRevision !== undefined && revision !== null && knownRevision === revision) {
@@ -532,8 +563,10 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       send(state, { type: "subscribed", sessionId, revision });
       return;
     }
-    // 否则按当时的权威视图补一份；本连接已经发过同一 revision 就不重复。
-    queueSnapshot(state, sessionId, "if-not-sent");
+    // 失效之后已经给过整份快照（哪怕之后又推进了 revision）：这条恢复已经完成。
+    const sent = state.lastSnapshotRevision.get(sessionId);
+    if (sent !== undefined && sent >= invalidation.revision) return;
+    queueSnapshot(state, sessionId);
   }
 
   function handleEntrySync(state: ConnectionState, sessionId: string, id: string): void {
@@ -558,6 +591,8 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       needsSnapshot: new Set(),
       pendingSnapshots: new Set(),
       lastSnapshotRevision: new Map(),
+      invalidations: new Map(),
+      nextInvalidation: 0,
       lastSummaryAt: new Map(),
       latestSummary: new Map(),
       summaryTimer: undefined,
@@ -673,7 +708,8 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
           const knownRevision = typeof message.knownRevision === "number"
             ? message.knownRevision
             : undefined;
-          void handleResync(state, message.sessionId, knownRevision).catch((error: unknown) => {
+          const token = typeof message.token === "number" ? message.token : undefined;
+          void handleResync(state, message.sessionId, knownRevision, token).catch((error: unknown) => {
             console.error("WebSocket 重同步失败", error);
           });
           return;

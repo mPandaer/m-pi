@@ -276,6 +276,21 @@ it("非可见热会话的 patch 更新其视图，不改变 visibleId", () => {
   expect(store.getState().views.get("s2")?.state.title).toBe("s2 新标题");
 });
 
+it("失效编号随 resync 带回，回复与失效一一对应", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  store.setState({ connection: "open" });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(1) });
+
+  store.getState().handleMessage({
+    type: "session.invalidate", sessionId: "s1", reason: "view-rebuilt", token: 7,
+  });
+
+  expect(sent).toContainEqual({
+    type: "resync", sessionId: "s1", knownRevision: 1, token: 7,
+  });
+});
+
 it("热会话失效只标记 stale，不立即 resync", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);
