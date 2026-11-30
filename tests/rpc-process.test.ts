@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   assertPiVersion,
   closePi,
@@ -48,6 +48,29 @@ it("stderr 写入会话日志，进程组随 close 一起结束", async () => {
     expect(alive).toBe(false);
   }
 }, 15_000);
+
+it("关闭等到最终时限仍未观察到退出时报告超时", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-proc-"));
+  const proc = spawnPi({
+    launcher: { path: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"] },
+    cwd: dir, sessionArgs: [], logPath: join(dir, "session.log"),
+    onLine: () => {}, onExit: () => {},
+  });
+  const exited = new Promise<void>((resolve) => proc.child.once("exit", () => resolve()));
+  const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+  vi.useFakeTimers();
+  try {
+    const result = closePi(proc).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(await result).toMatchObject({ name: "PiExitTimeoutError" });
+    expect(proc.exited).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    kill.mockRestore();
+    proc.child.kill("SIGKILL");
+    await exited;
+  }
+});
 
 it("agentDir 注入 PI_CODING_AGENT_DIR，且不覆盖显式 env", () => {
   expect(piEnv({ FOO: "1" } as NodeJS.ProcessEnv, "/tmp/agent"))

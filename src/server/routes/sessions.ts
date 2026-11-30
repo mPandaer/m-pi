@@ -5,7 +5,6 @@ import type { AppDeps } from "../app.js";
 import { HttpError } from "../http-errors.js";
 import { getProject } from "../repositories/projects.js";
 import {
-  deleteSession,
   getSession,
   listSessions,
 } from "../repositories/sessions.js";
@@ -103,8 +102,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
   app.delete("/api/sessions/:id", async (request, reply) => {
     const id = sessionId(request.params);
     // 未落库的新会话也要先结束 pi 进程，再返回原有的 404。
-    await deps.manager.closeSession(id, { remove: true });
-    if (!deleteSession(deps.db, id)) {
+    if (!await deps.manager.removeSession(id)) {
       throw new HttpError(404, "not-found", "会话不存在");
     }
     return reply.code(204).send();

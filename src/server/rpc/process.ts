@@ -40,6 +40,13 @@ export interface PiProcess {
 
 const logs = new WeakMap<PiProcess, ReturnType<typeof createWriteStream>>();
 
+export class PiExitTimeoutError extends Error {
+  constructor() {
+    super("仍在等待 pi 进程退出");
+    this.name = "PiExitTimeoutError";
+  }
+}
+
 export class UnsupportedPiError extends Error {
   readonly found: string;
 
@@ -99,7 +106,8 @@ export function spawnPi(options: SpawnPiOptions): PiProcess {
     proc.error = error;
     process.stderr.write(`pi 子进程错误：${error.message}\n`);
     void proc.client.close();
-    reportExit(null, null);
+    // 启动失败没有进程。已分配 PID 的实例必须等实际 exit。
+    if (child.pid === undefined) reportExit(null, null);
   });
   child.stdin.on("error", (error: Error) => {
     proc.error = error;
@@ -185,6 +193,7 @@ export async function closePi(proc: PiProcess, abortCommand?: () => Promise<void
       logs.delete(proc);
     }
   }
+  if (!proc.exited) throw new PiExitTimeoutError();
   if (abortError !== undefined) throw abortError;
 }
 

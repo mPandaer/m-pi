@@ -4,7 +4,6 @@ import type { AppDeps } from "../app.js";
 import { HttpError } from "../http-errors.js";
 import { PathValidationError, resolveProjectPath } from "../paths.js";
 import {
-  deleteProject,
   getProject,
   insertProject,
   listProjects,
@@ -92,8 +91,7 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
   app.delete("/api/projects/*", async (request, reply) => {
     const path = requestPath(request.params);
     // pi 会话文件保留，但必须先结束该项目的所有 pi 进程（含尚未落库的新会话）。
-    await deps.manager.closeProjectSessions(path);
-    if (!deleteProject(deps.db, path)) {
+    if (!await deps.manager.removeProject(path)) {
       throw new HttpError(404, "not-found", "项目不存在");
     }
     return reply.code(204).send();

@@ -25,7 +25,7 @@
 - 显式保护是否同时挡住两种回收入口并保留人工关停（任务 2）。
 - 正常交付结果与超时后手动接续是否能取得区分运行实例的证据（任务 3）。
 
-### 任务 1　真正退出前保留会话进程所有权
+### Task 1: 真正退出前保留会话进程所有权
 
 **文件**　`src/server/rpc/process.ts`、`src/server/sessions/manager.ts`、`src/server/routes/{sessions,projects}.ts`、`tests/rpc-process.test.ts`、`tests/session-manager.test.ts`、删除路由测试、`tests/fixtures/fake-pi.mjs`。
 
@@ -36,7 +36,7 @@
 - [ ] 在进程层区分已退出与等待超时，保持 EOF/信号升级行为和有界日志收尾。管理器在 `exit` 回调释放匹配实例。集中登记关闭和回收决定，回收成功后同步移除及发送 `process-closed`，随后等待的 `open()` 重新查表并在登记对象上共享 `opening`。无法确认退出时保持不可写状态，活动进程仍计入总数。扫描前排除正在打开或关闭的会话，候选关闭前再核对映射与进程实例。临时改名和失败后的回退启动纳入同一会话登记。删除操作持有删除标记至元数据删除完成，期间阻止重开，失败时允许调用方重新尝试删除。
 - [ ] 重跑上述测试。核对 `pi.close_requested` 和 `pi.exited` 仍按同一 PID 跨事件关联。提交 `fix: retain Pi session ownership until exit`。
 
-### 任务 2　为当前 Pi 提供后台实例保活配置
+### Task 2: 为当前 Pi 提供后台实例保活配置
 
 **文件**　`src/server/config.ts`、`src/server/sessions/manager.ts`、`tests/config.test.ts`、`tests/session-manager.test.ts`、`docs/deploy.md`、`docs/superpowers/specs/2026-11-22-m-pi-goals.md`。
 
@@ -47,7 +47,7 @@
 - [ ] 接入配置读取和统一回收开关，在启动日志中用一条结构化记录说明启用状态。避免每次扫描逐个警告。部署文档写清重启后生效、空闲进程也会保留、自动回收暂停期间占用内存、显式关停方式。能力版图标注阶段和版本限制。
 - [ ] 重跑测试并提交 `feat: protect Pi background sessions on demand`。
 
-### 任务 3　在 M‑PI 上验证保活并记录手动接续
+### Task 3: 在 M‑PI 上验证保活并记录手动接续
 
 **文件**　`scripts/smoke-pi-background.ts`、`docs/real-pi-contract.md`、`docs/deploy.md`。
 

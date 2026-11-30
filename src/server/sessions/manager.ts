@@ -18,13 +18,14 @@ import {
 import { DEFAULT_SESSION_TITLE, isUnread, type SessionSummary } from "../../shared/types.js";
 import type { Config, NewSessionDefaults } from "../config.js";
 import type { Db } from "../db.js";
-import { getProject } from "../repositories/projects.js";
-import { getSession, insertSession, listSessions, markSessionRead, updateSession } from "../repositories/sessions.js";
+import { deleteProject, getProject } from "../repositories/projects.js";
+import { deleteSession, getSession, insertSession, listSessions, markSessionRead, updateSession } from "../repositories/sessions.js";
 import { classifyRpcLine, type PiLine } from "../rpc/client.js";
 import {
   assertPiVersion,
   closePi,
   helperExtensionPath,
+  PiExitTimeoutError,
   spawnPi,
   type PiLauncher,
   type PiProcess,
@@ -88,8 +89,9 @@ export interface SessionManager {
   refreshCommands(sessionId: string): Promise<CommandInfo[]>;
   exportHtml(sessionId: string): Promise<string>;
   exportHtmlWithSource(sessionId: string): Promise<{ path: string; source: "pi" | "local" }>;
-  closeSession(sessionId: string, options?: { remove?: boolean }): Promise<void>;
-  closeProjectSessions(projectPath: string): Promise<void>;
+  closeSession(sessionId: string): Promise<void>;
+  removeSession(sessionId: string): Promise<boolean>;
+  removeProject(projectPath: string): Promise<boolean>;
   listSummaries(): SessionSummary[];
   markInterruptedOnStartup(): void;
   shutdown(): Promise<void>;
@@ -123,6 +125,7 @@ interface RpcSession {
   opening?: Promise<unknown>;
   closingProcess?: Promise<void>;
   closing: boolean;
+  evictOnExit?: boolean;
   flushTimer?: ReturnType<typeof setInterval>;
   dirty: boolean;
   awaitingPromptResponse: boolean;
@@ -255,6 +258,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const { config, db, now } = options;
   const launcher: PiLauncher = options.launcher ?? { path: config.piPath, args: [] };
   const sessions = new Map<string, RpcSession>();
+  const removingSessions = new Set<string>();
+  const removingProjects = new Set<string>();
+  let shuttingDown = false;
   const listeners = new Set<(event: ManagerEvent) => void>();
   let versionCheck: Promise<string> | undefined;
 
@@ -396,11 +402,18 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return [project?.trustProject === true ? "--approve" : "--no-approve"];
   };
 
+  const assertAvailable = (id: string, projectPath?: string): void => {
+    if (shuttingDown || removingSessions.has(id) || (projectPath !== undefined && removingProjects.has(projectPath))) {
+      throw new Error("会话或项目正在关闭");
+    }
+  };
+
   const requireSession = (id: string): RpcSession => {
     const existing = sessions.get(id);
     if (existing !== undefined) return existing;
     const row = getSession(db, id);
     if (row === null) throw new Error(`会话不存在：${id}`);
+    assertAvailable(id, row.projectPath);
     const session = fromRow(row);
     sessions.set(id, session);
     return session;
@@ -542,23 +555,35 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return closePi(proc, abortCommand);
   };
 
-  const startProcess = (session: RpcSession, sessionArgs: string[]): PiProcess => {
+  const startProcess = (session: RpcSession, sessionArgs: string[], { titleOnly = false } = {}): PiProcess => {
     mkdirSync(config.logDir, { recursive: true });
-    startFlusher(session);
+    if (!titleOnly) startFlusher(session);
     const proc = spawnPi({
       launcher,
       cwd: launcher.cwd ?? session.projectPath,
       sessionArgs,
       logPath: join(config.logDir, `${session.id}.log`),
       agentDir: config.piAgentDir,
-      onLine: (line) => handleLine(session, line),
+      onLine: (line) => {
+        if (!titleOnly && session.proc === proc) handleLine(session, line);
+      },
       onRequest: (id, type) => {
         if (type === "prompt") session.promptRequestId = id;
       },
       onExit: (code, signal) => {
-        handleExit(session, code, signal);
-        if (!session.closing && session.proc === proc) session.proc = undefined;
-        void closePi(proc).catch(() => {});
+        if (session.proc !== proc) return;
+        // 服务关闭超时后，迟到的 exit 仍释放所有权。此时数据库可能已经关闭。
+        if (shuttingDown && session.closing && session.closingProcess === undefined) {
+          session.proc = undefined;
+          stopFlusher(session);
+          return;
+        }
+        if (!titleOnly) handleExit(session, code, signal);
+        if (session.closingProcess === undefined) {
+          if (session.closing) finishClose(session, proc);
+          else session.proc = undefined;
+          void closePi(proc).catch(() => {});
+        }
       },
     });
     const pid = proc.child.pid;
@@ -584,14 +609,19 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
   const open = async (id: string): Promise<SessionSnapshot> => {
     const session = requireSession(id);
-    // 关闭尚未完成时不能另起进程，否则同一会话文件会有两个写入者。
-    if (session.closingProcess !== undefined) await session.closingProcess.catch(() => {});
-    if (!session.closing && session.proc !== undefined && !session.proc.exited) {
-      touch(session);
-      return snapshot(session);
+    assertAvailable(id, session.projectPath);
+    // 等待关闭后重新查表，回收可能已从管理器移除这个对象。
+    if (session.closingProcess !== undefined) {
+      await session.closingProcess;
+      return open(id);
     }
+    if (session.closing) throw new PiExitTimeoutError();
     if (session.opening !== undefined) {
       await session.opening;
+      return open(id);
+    }
+    if (session.proc !== undefined && !session.proc.exited) {
+      touch(session);
       return snapshot(session);
     }
 
@@ -638,11 +668,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.view.error = errorMessage(error);
         if (proc !== undefined) {
           try {
-            await requestClose(session.id, proc, { reason: "startup_failed" });
+            await closeProcess(session, { reason: "startup_failed" });
           } catch {
             // 恢复失败优先报告原始错误。
           }
-          if (session.proc === proc) session.proc = undefined;
         }
         emitOps(session, true);
         throw error;
@@ -660,7 +689,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
   const ensureRunning = async (id: string): Promise<RpcSession> => {
     const session = requireSession(id);
-    if (!session.closing && session.proc !== undefined && !session.proc.exited) {
+    assertAvailable(id, session.projectPath);
+    if (!session.closing && session.opening === undefined && session.proc !== undefined && !session.proc.exited) {
       touch(session);
       return session;
     }
@@ -733,44 +763,58 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return { path: tempPath, source: "local" };
   };
 
+  const finishClose = (session: RpcSession, proc: PiProcess | undefined): void => {
+    if (session.proc !== proc || (proc !== undefined && !proc.exited)) return;
+    session.proc = undefined;
+    session.closing = false;
+    stopFlusher(session);
+    if (proc !== undefined && closeReasons.get(proc) === "rename_finished") return;
+    session.pendingOps.push(...finalizePending(session.view, true));
+    if (getSession(db, session.id) !== null) updateSession(db, session.id, { running: false });
+    if (session.evictOnExit && sessions.get(session.id) === session) {
+      sessions.delete(session.id);
+      emit({ type: "process-closed", sessionId: session.id });
+    } else {
+      emitOps(session, true);
+    }
+    session.evictOnExit = false;
+  };
+
   const closeProcess = (session: RpcSession, request: CloseRequest): Promise<void> => {
     if (session.closingProcess !== undefined) return session.closingProcess;
     // 同步置位：并发的 open 必须等待这次关闭完成，不能看到「无进程」。
     session.closing = true;
-    // 主动关闭时不会等到 agent_settled：立即收束运行态，避免快照永远是 running。
-    if (session.view.sawAgentStart && !session.view.sawAgentSettled) {
-      session.view.sawAgentSettled = true;
-      session.pendingOps.push(...finalizePending(session.view, true));
-      if (getSession(db, session.id) !== null) {
-        updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
-      }
-      emitOps(session, true);
-    }
+    session.evictOnExit ||= request.reason === "idle_timeout" || request.reason === "process_limit";
     const proc = session.proc;
-    const closing = (async () => {
-      try {
-        if (proc !== undefined) {
-          await requestClose(session.id, proc, request, request.reason === "user_stop"
-            ? async () => { await proc.client.send("abort"); }
-            : undefined);
-        }
-      } finally {
-        session.proc = undefined;
-        session.closing = false;
-        stopFlusher(session);
+    const closing = Promise.resolve().then(async () => {
+      // 主动关闭时不会等到 agent_settled，先收束运行态。
+      if (session.view.sawAgentStart && !session.view.sawAgentSettled) {
+        session.view.sawAgentSettled = true;
         session.pendingOps.push(...finalizePending(session.view, true));
         if (getSession(db, session.id) !== null) {
-          updateSession(db, session.id, { running: false });
+          updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
         }
         emitOps(session, true);
       }
-    })();
+      if (proc !== undefined) {
+        await requestClose(session.id, proc, request, request.reason === "user_stop"
+          ? async () => { await proc.client.send("abort"); }
+          : undefined);
+      }
+    }).finally(() => {
+      try {
+        finishClose(session, proc);
+      } finally {
+        session.closingProcess = undefined;
+      }
+    });
     session.closingProcess = closing;
-    const clear = (): void => {
-      if (session.closingProcess === closing) session.closingProcess = undefined;
-    };
-    closing.then(clear, clear);
     return closing;
+  };
+
+  const closeAfterOpening = async (session: RpcSession, request: CloseRequest): Promise<void> => {
+    if (session.opening !== undefined) await session.opening.catch(() => {});
+    await closeProcess(session, request);
   };
 
   const maxOpenProcesses = options.maxOpenProcesses ?? 8;
@@ -778,31 +822,25 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const sweepIntervalMs = options.sweepIntervalMs ?? 60 * 1000;
 
   const sweepIdleSessions = async (): Promise<void> => {
-    const candidates = [...sessions.values()].filter((session) =>
-      session.proc !== undefined
-      && !session.proc.exited
-      && !session.closing
-      && session.closingProcess === undefined,
-    );
     const isRunning = (session: RpcSession): boolean =>
       session.view.sawAgentStart && !session.view.sawAgentSettled;
-    const idle = candidates
-      .filter((session) => !isRunning(session))
+    const idle = [...sessions.values()]
+      .filter((session) => session.proc && !session.closing && !session.opening && !isRunning(session))
+      .map((session) => ({ session, proc: session.proc, lastUsedAt: session.lastUsedAt }))
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
-    let openProcessCount = candidates.length;
-    const nowMs = now();
-    for (const session of idle) {
-      const idleMs = nowMs - session.lastUsedAt;
+    for (const { session, proc, lastUsedAt } of idle) {
+      if (sessions.get(session.id) !== session || !proc || session.proc !== proc || proc.exited || session.closing
+        || session.lastUsedAt !== lastUsedAt || session.closingProcess || session.opening || isRunning(session)
+        || removingSessions.has(session.id) || removingProjects.has(session.projectPath) || shuttingDown) continue;
+      const openProcessCount = [...sessions.values()].filter((item) => item.proc && !item.proc.exited).length;
+      const idleMs = now() - session.lastUsedAt;
       const idleExpired = idleMs > idleCloseMs;
       const processLimitExceeded = openProcessCount > maxOpenProcesses;
-      if (!processLimitExceeded && !idleExpired) break;
+      if (!processLimitExceeded && !idleExpired) continue;
       await closeProcess(session, {
         reason: idleExpired ? "idle_timeout" : "process_limit",
         idleMs, idleCloseMs, openProcessCount, maxOpenProcesses, idleExpired, processLimitExceeded,
       });
-      openProcessCount -= 1;
-      if (sessions.get(session.id) === session) sessions.delete(session.id);
-      emit({ type: "process-closed", sessionId: session.id });
     }
   };
 
@@ -839,6 +877,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         lastUsedAt: now(),
         dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
       };
+      assertAvailable(id, input.projectPath);
       sessions.set(id, session);
       const defaults = input.defaults ?? config.newSessionDefaults ?? null;
       const defaultArgs = defaults === null ? [] : [
@@ -847,8 +886,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         ...(defaults.thinkingLevel ? ["--thinking", defaults.thinkingLevel] : []),
       ];
       let fellBack = false;
-      try {
+      const opening = (async () => {
         await version();
+        assertAvailable(id, input.projectPath);
         const baseArgs = [
           "--mode", "rpc", "--session-id", id,
           ...helperArgs(),
@@ -862,28 +902,25 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           if (defaults === null) throw error;
           // 保留 session 对象：默认模型被 pi 拒绝时，先关掉失败的进程，
           // 再不带默认参数重试一次；只有重试也失败才删除会话。
-          if (session.proc !== undefined) {
-            await requestClose(session.id, session.proc, { reason: "startup_failed" });
-            session.proc = undefined;
-          }
-          try {
-            const proc = startProcess(session, baseArgs);
-            session.sessionFile = (await readState(proc.client)).sessionFile;
-            fellBack = true;
-          } catch (retryError) {
-            if (session.proc !== undefined) {
-              await requestClose(session.id, session.proc, { reason: "startup_failed" });
-              session.proc = undefined;
-            }
-            throw retryError;
-          }
+          await closeProcess(session, { reason: "startup_failed" });
+          assertAvailable(id, input.projectPath);
+          const proc = startProcess(session, baseArgs);
+          session.sessionFile = (await readState(proc.client)).sessionFile;
+          fellBack = true;
         }
         // 新会话立即拿到命令表与 reload helper 能力标记。
         await refreshCommands(id);
+      })();
+      session.opening = opening;
+      try {
+        await opening;
+        assertAvailable(id, input.projectPath);
       } catch (error) {
-        if (session.proc !== undefined) await requestClose(session.id, session.proc, { reason: "startup_failed" });
-        sessions.delete(id);
+        if (!session.closing) await closeProcess(session, { reason: "startup_failed" });
+        if (session.proc === undefined) sessions.delete(id);
         throw error;
+      } finally {
+        session.opening = undefined;
       }
       if (fellBack) session.view.error = DEFAULT_MODEL_FALLBACK;
       emitSessionsChanged();
@@ -956,6 +993,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         const response = session.promptResponse;
         session.promptRequestId = undefined;
         session.promptResponse = undefined;
+        // 会话删除或替换后，迟到的 prompt 回复不能重新写入元数据。
+        if (sessions.get(sessionId) !== session || removingSessions.has(sessionId)
+          || removingProjects.has(session.projectPath)) return;
         if (response !== undefined) {
           const responseOps = reducePiLine(session.view, response);
           if (responseOps.length > 0) session.pendingOps.push(...responseOps);
@@ -1004,8 +1044,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const row = getSession(db, sessionId);
       if (row === null) throw new Error(`会话不存在：${sessionId}`);
       let synced = false;
-      const session = sessions.get(sessionId);
-      if (session !== undefined && session.proc !== undefined && !session.proc.exited) {
+      const session = requireSession(sessionId);
+      assertAvailable(sessionId, session.projectPath);
+      if (session.closingProcess !== undefined || session.opening !== undefined) {
+        await (session.closingProcess ?? session.opening);
+        return this.rename(sessionId, title);
+      }
+      if (session.closing) throw new PiExitTimeoutError();
+      if (session.proc !== undefined && !session.proc.exited) {
         try {
           await session.proc.client.send("set_session_name", { name: title });
           synced = true;
@@ -1014,27 +1060,30 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         }
       } else if (row.sessionFile !== null) {
         // spec 4.8：未运行时短暂启动不带 prompt 的 RPC 进程，只写回标题。
-        const temporary = fromRow(row);
-        let proc: PiProcess | undefined;
+        const sessionFile = row.sessionFile;
+        const temporary = (async () => {
+          try {
+            await version();
+            const proc = startProcess(session, [
+              "--mode", "rpc", "--session", sessionFile,
+              ...helperArgs(),
+              ...trustArgs(row.projectPath),
+            ], { titleOnly: true });
+            await proc.client.send("set_session_name", { name: title });
+            synced = true;
+          } catch {
+            synced = false;
+          } finally {
+            if (session.proc !== undefined) await closeProcess(session, { reason: "rename_finished" });
+          }
+        })();
+        session.opening = temporary;
         try {
-          await version();
-          proc = startProcess(temporary, [
-            "--mode", "rpc", "--session", row.sessionFile,
-            ...helperArgs(),
-            ...trustArgs(row.projectPath),
-          ]);
-          await proc.client.send("set_session_name", { name: title });
-          synced = true;
+          await temporary;
         } catch {
           synced = false;
         } finally {
-          if (proc !== undefined) {
-            try {
-              await requestClose(sessionId, proc, { reason: "rename_finished" });
-            } catch {
-              synced = false;
-            }
-          }
+          session.opening = undefined;
         }
       }
       const updated = updateSession(db, sessionId, {
@@ -1165,25 +1214,41 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       return exportWithSource(sessionId);
     },
 
-    async closeSession(sessionId, options) {
+    async closeSession(sessionId) {
       const session = sessions.get(sessionId);
-      if (session !== undefined) {
-        await closeProcess(session, { reason: "session_close" });
-        // 元数据已从列表移除后不再保留订阅视图：后续 subscribe 应拿到不存在。
-        if (options?.remove === true) {
-          sessions.delete(sessionId);
-          emitSessionsChanged();
-        }
+      if (session !== undefined) await closeAfterOpening(session, { reason: "session_close" });
+    },
+
+    async removeSession(sessionId) {
+      const session = sessions.get(sessionId);
+      assertAvailable(sessionId, session?.projectPath ?? getSession(db, sessionId)?.projectPath);
+      removingSessions.add(sessionId);
+      try {
+        if (session !== undefined) await closeAfterOpening(session, { reason: "session_close" });
+        const removed = deleteSession(db, sessionId);
+        sessions.delete(sessionId);
+        emitSessionsChanged();
+        return removed;
+      } finally {
+        removingSessions.delete(sessionId);
       }
     },
 
-    async closeProjectSessions(projectPath) {
-      const targets = [...sessions.values()].filter((session) => session.projectPath === projectPath);
-      await Promise.all(targets.map((session) => closeProcess(session, { reason: "project_close" })));
-      for (const session of targets) {
-        if (sessions.get(session.id) === session) sessions.delete(session.id);
+    async removeProject(projectPath) {
+      assertAvailable("", projectPath);
+      removingProjects.add(projectPath);
+      try {
+        const targets = [...sessions.values()].filter((session) => session.projectPath === projectPath);
+        const results = await Promise.allSettled(targets.map((session) => closeAfterOpening(session, { reason: "project_close" })));
+        const failure = results.find((result) => result.status === "rejected");
+        if (failure) throw failure.reason;
+        const removed = deleteProject(db, projectPath);
+        for (const session of targets) sessions.delete(session.id);
+        if (targets.length > 0 || removed) emitSessionsChanged();
+        return removed;
+      } finally {
+        removingProjects.delete(projectPath);
       }
-      if (targets.length > 0) emitSessionsChanged();
     },
 
     listSummaries() {
@@ -1202,6 +1267,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     },
 
     async shutdown() {
+      shuttingDown = true;
       if (sweeperTimer !== undefined) clearInterval(sweeperTimer);
       sweeperTimer = undefined;
       // 优雅退出时 closeProcess 会把 running 落为 false；但 spec 4.8 要求服务重启后
@@ -1214,7 +1280,11 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
             || (session.view.sawAgentStart && !session.view.sawAgentSettled);
         })
         .map((session) => session.id);
-      await Promise.all([...sessions.values()].map((session) => closeProcess(session, { reason: "service_shutdown" })));
+      const results = await Promise.allSettled([...sessions.values()].map((session) =>
+        closeAfterOpening(session, { reason: "service_shutdown" }),
+      ));
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure) throw failure.reason;
       for (const id of interrupted) {
         if (getSession(db, id) !== null) updateSession(db, id, { running: true });
       }

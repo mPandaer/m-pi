@@ -14,7 +14,7 @@ const NOW = Date.parse("2026-01-01T00:00:00.000Z");
 
 function context(options: {
   trustProject?: boolean; scenario?: unknown; scriptPath?: string; helperPath?: () => string;
-  managerOptions?: Record<string, unknown>;
+  managerOptions?: Record<string, unknown>; configOptions?: Record<string, unknown>;
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-mgr-"));
   const projectPath = join(dir, "project");
@@ -31,7 +31,7 @@ function context(options: {
     path: projectPath, name: "p", trustProject: options.trustProject === true,
     addedAt: "2026-01-01T00:00:00.000Z",
   });
-  const config: any = { piPath: "pi", logDir: join(dir, "logs"), dbPath: join(dir, "m.db") };
+  const config: any = { piPath: "pi", logDir: join(dir, "logs"), dbPath: join(dir, "m.db"), ...options.configOptions };
   const manager = createSessionManager({
     config, db, now: () => NOW,
     launcher: { path: process.execPath, args: [options.scriptPath ?? fakePi, scenarioPath] },
@@ -625,6 +625,169 @@ it("空闲超时的会话即使未超过上限也会关闭，运行中的不关"
     expect(closed).not.toContain(running.id);
   } finally {
     await ctx.manager.shutdown();
+  }
+});
+
+function delayedExitContext(managerOptions: Record<string, unknown> = {}, configOptions: Record<string, unknown> = {}) {
+  const scriptDir = mkdtempSync(join(tmpdir(), "m-pi-exit-fixture-"));
+  const log = join(scriptDir, "lifecycle");
+  const release = join(scriptDir, "release");
+  const scriptPath = join(scriptDir, "pi.mjs");
+  writeFileSync(scriptPath, `
+    import { appendFileSync, existsSync } from "node:fs";
+    const log = ${JSON.stringify(log)};
+    const release = ${JSON.stringify(release)};
+    if (!process.argv.includes("--version")) {
+      appendFileSync(log, "start\\n");
+      if (process.argv.includes("--provider")) {
+        process.stdin.on("data", (chunk) => {
+          let command;
+          try { command = JSON.parse(String(chunk)); } catch { return; }
+          if (command.type === "get_state") process.stdout.write(JSON.stringify({
+            id: command.id, type: "response", command: command.type, success: false, error: "model unavailable",
+          }) + "\\n");
+        });
+      }
+      process.stdin.on("end", () => {
+        appendFileSync(log, "eof\\n");
+        const timer = setInterval(() => {
+          if (existsSync(release)) { clearInterval(timer); process.exit(0); }
+        }, 15);
+      });
+    }
+    await import(${JSON.stringify(pathToFileURL(fakePi).href)});
+  `);
+  const ctx = context({ scriptPath, configOptions, managerOptions: { sweepIntervalMs: 0, ...managerOptions } });
+  return {
+    ...ctx,
+    log: () => readFileSync(log, "utf8"),
+    release: () => writeFileSync(release, ""),
+    async cleanup() {
+      writeFileSync(release, "");
+      await ctx.manager.shutdown();
+      ctx.db.close();
+      rmSync(ctx.dir, { recursive: true, force: true });
+      rmSync(scriptDir, { recursive: true, force: true });
+    },
+  };
+}
+
+it("回收后并发重开共享管理器登记的新进程", async () => {
+  const ctx = delayedExitContext({ idleCloseMs: -1 });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(id, "保留会话");
+    const closed: string[] = [];
+    ctx.manager.subscribe((event) => { if (event.type === "process-closed") closed.push(event.sessionId); });
+    const sweep = ctx.manager.sweepIdleSessions();
+    await vi.waitFor(() => expect(ctx.log()).toBe("start\neof\n"));
+    const first = ctx.manager.open(id);
+    const second = ctx.manager.open(id);
+    expect(closed).toEqual([]);
+    ctx.release();
+    await Promise.all([sweep, first, second]);
+    await ctx.manager.open(id);
+    expect(ctx.log().match(/start/g)).toHaveLength(2);
+    expect(closed).toEqual([id]);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+it("冷会话改名关闭期间重开等待同一写入者退出", async () => {
+  const ctx = delayedExitContext();
+  try {
+    const at = new Date(NOW).toISOString();
+    insertSession(ctx.db, { id: "cold", sessionFile: join(ctx.dir, "cold.jsonl"), projectPath: ctx.projectPath,
+      title: "原名", createdAt: at, lastActivityAt: at, running: false });
+    const renaming = ctx.manager.rename("cold", "新标题");
+    await vi.waitFor(() => expect(ctx.log()).toBe("start\neof\n"));
+    let reopened = false;
+    const opening = ctx.manager.open("cold").then((value) => { reopened = true; return value; });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(reopened).toBe(false);
+      expect(ctx.log()).toBe("start\neof\n");
+    } finally {
+      ctx.release();
+      await Promise.all([renaming, opening]);
+    }
+    expect(ctx.log().match(/start/g)).toHaveLength(2);
+    expect(ctx.manager.getSnapshot("cold")?.state.title).toBe("新标题");
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+it("关闭等待超时后保留进程所有权直到收到真实退出事件", async () => {
+  const ctx = delayedExitContext({ idleCloseMs: -1 });
+  const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(id, "保留会话");
+    const closed: string[] = [];
+    ctx.manager.subscribe((event) => { if (event.type === "process-closed") closed.push(event.sessionId); });
+    vi.useFakeTimers();
+    const sweep = ctx.manager.sweepIdleSessions();
+    const outcome = sweep.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(await outcome).toMatchObject({ name: "PiExitTimeoutError" });
+    const opening = ctx.manager.open(id);
+    const reopenOutcome = opening.catch((error: unknown) => error);
+    expect(await reopenOutcome).toMatchObject({ name: "PiExitTimeoutError" });
+    expect(ctx.log().match(/start/g)).toHaveLength(1);
+    expect(closed).toEqual([]);
+    vi.useRealTimers();
+    ctx.release();
+    await vi.waitFor(() => expect(closed).toEqual([id]));
+    await ctx.manager.open(id);
+    expect(ctx.log().match(/start/g)).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+    kill.mockRestore();
+    await ctx.cleanup();
+  }
+});
+
+it("默认模型失败且旧进程未退出时不启动回退进程", async () => {
+  const ctx = delayedExitContext({}, { newSessionDefaults: { provider: "missing", modelId: "missing" } });
+  const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+  try {
+    const outcome = ctx.manager.create({ projectPath: ctx.projectPath }).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(ctx.log()).toBe("start\neof\n"));
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledWith(expect.any(Number), "SIGTERM"), { timeout: 6500 });
+    // 第二个等待已经开始，最后一轮切至假时钟。
+    vi.useFakeTimers();
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledWith(expect.any(Number), "SIGKILL"), { timeout: 6500 });
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(await outcome).toMatchObject({ name: "PiExitTimeoutError" });
+    expect(ctx.log()).toBe("start\neof\n");
+  } finally {
+    vi.useRealTimers();
+    kill.mockRestore();
+    await ctx.cleanup();
+  }
+}, 16_000);
+
+it.each(["session", "project"] as const)("删除 %s 期间阻止重开，直到清除元数据", async (kind) => {
+  const ctx = delayedExitContext();
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(id, "持久会话");
+    const removing = kind === "session" ? ctx.manager.removeSession(id) : ctx.manager.removeProject(ctx.projectPath);
+    try {
+      await vi.waitFor(() => expect(ctx.log()).toBe("start\neof\n"));
+      expect(getSession(ctx.db, id)).not.toBeNull();
+      await expect(ctx.manager.open(id)).rejects.toThrow("正在关闭");
+    } finally {
+      ctx.release();
+      await expect(removing).resolves.toBe(true);
+    }
+    expect(getSession(ctx.db, id)).toBeNull();
+    await expect(ctx.manager.open(id)).rejects.toThrow("会话不存在");
+    expect(ctx.log().match(/start/g)).toHaveLength(1);
+  } finally {
+    await ctx.cleanup();
   }
 });
 
