@@ -1,3 +1,4 @@
+import type { SyntheticEvent } from "react";
 import { DisclosureIcon } from "./DisclosureIcon.js";
 import type { ChatEntry } from "@shared/session.js";
 import { CopyButton } from "./CopyButton.js";
@@ -97,13 +98,16 @@ function durationLabel(ms: number): string {
 export interface ToolCardProps {
   entry: ChatEntry;
   onOpenPath?: (path: string) => void;
+  /** 传入时展开选择由外层保存（虚拟列表重挂、同轮更新后仍保留）。 */
+  expanded?: boolean;
+  onExpandedChange?(open: boolean): void;
 }
 
 /**
  * 工具调用卡片：默认收起，展开后按工具类型显示参数与结果。
  * edit 优先展示 details.diff/patch，write 显示写入内容，bash 保留退出码与耗时。
  */
-export function ToolCard({ entry, onOpenPath }: ToolCardProps) {
+export function ToolCard({ entry, onOpenPath, expanded, onExpandedChange }: ToolCardProps) {
   const toolName = entry.toolName ?? (entry.text !== "" ? entry.text : "工具");
   const { data, args } = toolDetail(entry);
 
@@ -120,7 +124,13 @@ export function ToolCard({ entry, onOpenPath }: ToolCardProps) {
   const durationMs = pickNumber(data, ["durationMs", "duration_ms", "duration", "elapsedMs", "elapsed_ms"]);
 
   return (
-    <details className="group my-1 overflow-hidden rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)]">
+    <details
+      {...(expanded === undefined ? {} : { open: expanded })}
+      {...(onExpandedChange === undefined
+        ? {}
+        : { onToggle: (event: SyntheticEvent<HTMLDetailsElement>) => onExpandedChange(event.currentTarget.open) })}
+      className="group my-1 overflow-hidden rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)]"
+    >
       <summary className="mpi-disclosure-summary flex cursor-pointer items-center gap-2 px-3 py-2 text-sm hover:bg-[var(--mpi-raised)]">
         <DisclosureIcon />
         <span className="font-mono text-xs font-medium text-[var(--mpi-strong)]">{toolName}</span>

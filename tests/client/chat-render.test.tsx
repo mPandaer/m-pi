@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import type { ChatEntry } from "../../src/shared/session.js";
 import { ChatEntryView } from "../../client/src/components/ChatEntryView.js";
 import { ChatView } from "../../client/src/components/ChatView.js";
+import { projectChatRows } from "../../client/src/lib/chat-rows.js";
 import { entriesToChat } from "../../src/server/sessions/history.js";
 import {
   BASH_CALL_ID,
@@ -11,6 +13,10 @@ import {
   EDIT_DIFF,
 } from "../fixtures/chat-process.js";
 import { TOOL_RESULT_FIXTURES } from "../fixtures/tool-results.js";
+
+function renderChat(entries: ChatEntry[]) {
+  return render(<ChatView sessionId="s1" expectedSessionId="s1" entries={entries} />);
+}
 
 it("助手 Markdown 渲染表格与代码高亮，思考默认折叠", async () => {
   render(<ChatEntryView entry={{ id: "a", type: "assistant", text: "|a|b|\n|-|-|\n|1|2|", thinking: "先想" }} />);
@@ -140,6 +146,141 @@ it("write 规范字段渲染路径与写入内容", () => {
 
   expect(screen.getByText("/home/me/projects/x/a.ts")).toBeInTheDocument();
   expect(screen.getByText("+export const a = 1;")).toBeInTheDocument();
+});
+
+it("执行过程默认收起：正文可见，摘要给出工具与失败计数", () => {
+  renderChat(entriesToChat(chatProcessEntries()));
+
+  const summary = screen.getByRole("button", { name: /执行过程/ });
+  expect(summary).toHaveAttribute("aria-expanded", "false");
+  expect(summary).toHaveTextContent("2 次工具调用");
+  expect(summary).toHaveTextContent("1 次失败");
+  // 用户气泡留在主对话，并排在本轮过程摘要之前。
+  const bubble = screen.getByText("帮我修复登录问题。");
+  expect(bubble).toBeVisible();
+  expect(bubble.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // 折叠时最终正文在主流里，过程细节不渲染。
+  expect(screen.getByText("登录问题已修复。")).toBeVisible();
+  expect(screen.queryByText("先读。再查。")).not.toBeInTheDocument();
+  expect(screen.queryByText("tests failed")).not.toBeInTheDocument();
+});
+
+it("展开执行过程与指定工具后显示参数与输出", () => {
+  renderChat(entriesToChat(chatProcessEntries()));
+
+  fireEvent.click(screen.getByRole("button", { name: /执行过程/ }));
+  expect(screen.getByRole("button", { name: /执行过程/ })).toHaveAttribute("aria-expanded", "true");
+  // 思考、进度文字与工具按条目顺序进入过程。
+  expect(screen.getByText("先确认问题。再确认影响。")).toBeVisible();
+  expect(screen.getByText("先读。再查。")).toBeVisible();
+  // 二级工具卡默认仍收起。
+  expect(screen.queryByText("tests failed")).not.toBeVisible();
+
+  fireEvent.click(screen.getByText("bash").closest("summary")!);
+  expect(screen.getAllByText("npm test").length).toBeGreaterThan(0);
+  expect(screen.getByText("tests failed")).toBeVisible();
+
+  fireEvent.click(screen.getByText("read").closest("summary")!);
+  expect(screen.getByText("src/login.ts")).toBeVisible();
+});
+
+it("同轮状态更新后保持展开，失败计数只算可确认的失败", () => {
+  const entries = entriesToChat(chatProcessEntries());
+  const view = renderChat(entries);
+  fireEvent.click(screen.getByRole("button", { name: /执行过程/ }));
+
+  const turn = entries.find((entry) => entry.type === "turn")!;
+  const stopped = entries.map((entry) => (
+    entry.id === turn.id ? { ...entry, turnState: "stopped" as const } : entry
+  ));
+  view.rerender(<ChatView sessionId="s1" expectedSessionId="s1" entries={stopped} />);
+
+  const summary = screen.getByRole("button", { name: /执行过程/ });
+  expect(summary).toHaveAttribute("aria-expanded", "true");
+  expect(summary).toHaveTextContent("2 次工具调用");
+  expect(summary).toHaveTextContent("1 次失败");
+  // 停止后状态记录跟随本轮正文。
+  expect(screen.getByText("已停止")).toBeVisible();
+});
+
+it("展开执行过程时最终正文不重复出现在过程里", () => {
+  renderChat([
+    { id: "u", type: "user", text: "你好" },
+    { id: "t", type: "turn", text: "", turnId: "t", turnState: "completed" },
+    { id: "a", type: "assistant", text: "最终答复", thinking: "先想清楚", turnId: "t", assistantEnd: "final" },
+  ]);
+
+  fireEvent.click(screen.getByRole("button", { name: /执行过程/ }));
+  expect(screen.getByText("先想清楚")).toBeVisible();
+  // 正文留在主对话，过程里只补思考，不重复同一段文字。
+  expect(screen.getAllByText("最终答复")).toHaveLength(1);
+});
+
+it("条目数组就地追加时聊天行随视图更新", () => {
+  // 实时补丁直接向同一个 entries 数组追加，聊天行不能依赖数组引用是否变化。
+  const entries: ChatEntry[] = [];
+  const view = render(<ChatView sessionId="s1" expectedSessionId="s1" entries={entries} />);
+  expect(screen.getByText("开始新的对话")).toBeInTheDocument();
+
+  const user: ChatEntry = { id: "u", type: "user", text: "就地追加" };
+  entries.push(user);
+  view.rerender(<ChatView sessionId="s1" expectedSessionId="s1" entries={entries} />);
+  expect(screen.getByText("就地追加")).toBeVisible();
+});
+
+it("没有执行过程的普通问答不显示过程按钮", () => {
+  renderChat([
+    { id: "u", type: "user", text: "你好" },
+    { id: "t", type: "turn", text: "", turnId: "t", turnState: "completed" },
+    { id: "a", type: "assistant", text: "普通答复", turnId: "t", assistantEnd: "final" },
+  ]);
+
+  expect(screen.queryByRole("button", { name: /执行过程/ })).not.toBeInTheDocument();
+  expect(screen.getByText("普通答复")).toBeVisible();
+  expect(screen.queryByText("已停止")).not.toBeInTheDocument();
+});
+
+it("停止但没有正文时仍显示已停止", () => {
+  renderChat([
+    { id: "u", type: "user", text: "帮我修复登录问题" },
+    { id: "t", type: "turn", text: "", turnId: "t", turnState: "stopped" },
+  ]);
+
+  expect(screen.getByText("已停止")).toBeVisible();
+});
+
+it("流式更新只重算受影响的轮次，已完成轮的投影复用", () => {
+  const entries = entriesToChat(chatProcessEntries());
+  const first = projectChatRows(entries, new Set());
+  const streaming: ChatEntry[] = [
+    ...entries,
+    { id: "turn-2", type: "turn", text: "", turnState: "running" },
+    { id: "assistant-3", type: "assistant", text: "新", turnId: "turn-2", pending: true },
+  ];
+  const second = projectChatRows(streaming, new Set());
+
+  const process = (rows: ReturnType<typeof projectChatRows>) => rows.find((row) => row.kind === "process");
+  expect(process(first)).toBeDefined();
+  expect(process(second)).toBe(process(first));
+});
+
+it("复制回复显示对勾与读屏提示，失败时给出可见反馈", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  renderChat([{ id: "a", type: "assistant", text: "答复正文", assistantEnd: "final" }]);
+
+  const copy = screen.getByRole("button", { name: "复制回复" });
+  fireEvent.click(copy);
+  expect(await screen.findByRole("status")).toHaveTextContent("已复制");
+  expect(copy.querySelector('[data-icon="check"]')).not.toBeNull();
+  expect(writeText).toHaveBeenCalledWith("答复正文");
+
+  // 剪贴板被拒且没有降级实现：给出可见失败反馈，按钮仍可识别。
+  writeText.mockRejectedValueOnce(new Error("拒绝"));
+  Object.defineProperty(document, "execCommand", { configurable: true, value: undefined });
+  fireEvent.click(copy);
+  expect(await screen.findByText("复制失败")).toBeVisible();
+  expect(copy).toHaveAccessibleName("复制回复");
 });
 
 it("代码与表格各自提供可聚焦的横滚区域", () => {

@@ -218,6 +218,54 @@ it("停止请求待确认或状态未知时禁用停止按钮并显示文字状�
   expect(screen.getByRole("button", { name: "停止状态未知" })).toBeDisabled();
 });
 
+it("发送与停止使用图标按钮并保留可访问名称", () => {
+  const { textarea } = setup();
+  fireEvent.change(textarea, { target: { value: "图标" } });
+
+  const send = screen.getByRole("button", { name: "发送" });
+  expect(send).toHaveAccessibleName("发送");
+  expect(send).toHaveAttribute("title", "发送");
+  expect(send.querySelector("svg")).not.toBeNull();
+  expect(send.textContent).toBe("");
+});
+
+it("运行中改用停止图标，停止请求待确认时改回文字状态", () => {
+  const loadModelState = async () => ({
+    models: [],
+    current: null,
+    thinkingLevels: [],
+    currentThinkingLevel: null,
+  });
+  const view = render(
+    <Composer
+      sessionId="s1"
+      status="running"
+      onSend={vi.fn()}
+      onStop={vi.fn()}
+      loadModelState={loadModelState}
+    />,
+  );
+
+  const stop = screen.getByRole("button", { name: "停止" });
+  expect(stop).toHaveAttribute("title", "停止");
+  expect(stop.querySelector("svg")).not.toBeNull();
+  expect(stop.textContent).toBe("");
+
+  view.rerender(
+    <Composer
+      sessionId="s1"
+      status="running"
+      onSend={vi.fn()}
+      onStop={vi.fn()}
+      stopStatus="requested"
+      loadModelState={loadModelState}
+    />,
+  );
+  const stopping = screen.getByRole("button", { name: "正在停止" });
+  expect(stopping).toBeDisabled();
+  expect(stopping.textContent).toBe("正在停止");
+});
+
 it("连接未打开时禁用发送入口", () => {
   const onSend = vi.fn();
   render(

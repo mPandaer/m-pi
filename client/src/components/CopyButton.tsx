@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { JSX } from "react";
 
 /**
  * 复制文本到剪贴板。
@@ -35,38 +36,68 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
+function CopyIcon(): JSX.Element {
+  return (
+    <svg data-icon="copy" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+      <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" />
+    </svg>
+  );
+}
+
+function CheckIcon(): JSX.Element {
+  return (
+    <svg data-icon="check" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4 text-emerald-400" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m3.5 8.5 3 3 6-7" />
+    </svg>
+  );
+}
+
 export interface CopyButtonProps {
   text: string;
   label?: string;
   className?: string;
 }
 
+/**
+ * 复制图标按钮：成功短暂显示对勾并通过读屏状态提示，失败给出可见反馈。
+ * 图标按钮保留可访问名称与悬停提示。
+ */
 export function CopyButton({ text, label = "复制", className }: CopyButtonProps) {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
 
   useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1500);
+    if (state === "idle") return;
+    const timer = window.setTimeout(() => setState("idle"), state === "copied" ? 1500 : 3000);
     return () => window.clearTimeout(timer);
-  }, [copied]);
+  }, [state]);
 
   async function handleClick(): Promise<void> {
     const ok = await copyText(text);
-    if (ok) setCopied(true);
+    setState(ok ? "copied" : "failed");
   }
 
   return (
-    <button
-      type="button"
-      onClick={() => void handleClick()}
-      title={label}
-      aria-label={label}
-      className={
-        className ??
-        "rounded px-1.5 py-0.5 text-xs text-neutral-500 transition hover:bg-neutral-800 hover:text-neutral-200"
-      }
-    >
-      {copied ? "已复制" : label}
-    </button>
+    <span className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => void handleClick()}
+        title={label}
+        aria-label={label}
+        data-state={state}
+        className={
+          className
+          ?? `inline-flex h-7 items-center justify-center rounded text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] hover:text-[var(--mpi-strong)] ${
+            state === "failed" ? "gap-1 px-2" : "w-7"
+          }`
+        }
+      >
+        {state === "copied" ? <CheckIcon /> : <CopyIcon />}
+        {state === "failed" ? <span className="text-xs text-red-300">复制失败</span> : null}
+      </button>
+      <span role="status" className="sr-only">
+        {state === "copied" ? "已复制" : ""}
+      </span>
+    </span>
   );
 }

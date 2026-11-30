@@ -2,12 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatEntry, CommandInfo, SessionStatus } from "@shared/session.js";
 import { useScrollActivity } from "../hooks/useScrollActivity.js";
 import { useAutoScroll } from "../hooks/useAutoScroll.js";
+import { projectChatRows } from "../lib/chat-rows.js";
 import type { StopStatus } from "../store/session.js";
-import { ChatEntryView } from "./ChatEntryView.js";
+import { ChatRowView } from "./ChatEntryView.js";
 import { Composer } from "./Composer.js";
 import { PathFloat } from "./PathFloat.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 import { VirtualEntries, VIRTUAL_THRESHOLD } from "./VirtualEntries.js";
+
+const NO_EXPANDED: ReadonlySet<string> = new Set();
 
 export interface ChatViewProps {
   /** 当前 entries/draft 所属的会话 id。 */
@@ -52,10 +55,30 @@ export function ChatView({
   connected = true,
 }: ChatViewProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
+  // 展开选择按会话与稳定条目 id 保存：流式更新、虚拟行重挂都不丢。
+  const [expandedBySession, setExpandedBySession] = useState<Map<string, ReadonlySet<string>>>(
+    () => new Map(),
+  );
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const onScroll = useScrollActivity(scrollRef, sessionId);
 
   const all = entries;
+  const expanded = expandedBySession.get(sessionId) ?? NO_EXPANDED;
+  const toggleRow = useCallback((id: string, open: boolean): void => {
+    setExpandedBySession((previous) => {
+      const current = previous.get(sessionId) ?? NO_EXPANDED;
+      if (current.has(id) === open) return previous;
+      const next = new Set(current);
+      if (open) next.add(id);
+      else next.delete(id);
+      const updated = new Map(previous);
+      updated.set(sessionId, next);
+      return updated;
+    });
+  }, [sessionId]);
+  // 实时补丁就地追加 entries，不能按数组引用缓存投影；每个轮次的投影在
+  // projectChatRows 内按轮次与成员条目复用。
+  const rows = projectChatRows(all, expanded);
   const last = all[all.length - 1];
   const { atBottom, scrollToBottom } = useAutoScroll(scrollRef, [
     sessionId,
@@ -98,43 +121,52 @@ export function ChatView({
   return (
     <div className="relative flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1">
-        <div ref={scrollRef} onScroll={onScroll} data-testid="chat-scroll" role="region" aria-label="对话记录" tabIndex={0} className="mpi-scroll-y h-full px-4 py-4">
-          {empty ? (
-            <p className="py-10 text-center text-sm text-neutral-500">开始新的对话</p>
-          ) : all.length > VIRTUAL_THRESHOLD ? (
-            <VirtualEntries
-              entries={all}
-              scrollRef={scrollRef}
-              onOpenPath={handleOpenPath}
-              onContentResize={handleContentResize}
-            />
-          ) : (
-            <div data-testid="chat-entries" className="space-y-3">
-              {all.map((entry) => (
-                <div key={entry.id}>
-                  <ChatEntryView entry={entry} onOpenPath={handleOpenPath} />
-                </div>
-              ))}
-            </div>
-          )}
+        <div ref={scrollRef} onScroll={onScroll} data-testid="chat-scroll" role="region" aria-label="对话记录" tabIndex={0} className="mpi-scroll-y mpi-chat-feed h-full px-4 py-4">
+          <div data-testid="chat-column" className="mx-auto w-full max-w-[var(--mpi-content-width)]">
+            {empty ? (
+              <p className="py-10 text-center text-sm text-neutral-500">开始新的对话</p>
+            ) : all.length > VIRTUAL_THRESHOLD ? (
+              <VirtualEntries
+                rows={rows}
+                expanded={expanded}
+                onToggle={toggleRow}
+                scrollRef={scrollRef}
+                onOpenPath={handleOpenPath}
+                onContentResize={handleContentResize}
+              />
+            ) : (
+              <div data-testid="chat-entries" className="space-y-3">
+                {rows.map((row) => (
+                  <div key={row.id}>
+                    <ChatRowView
+                      row={row}
+                      expanded={expanded}
+                      onToggle={toggleRow}
+                      onOpenPath={handleOpenPath}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
 
-          {error !== null && error !== "" ? (
-            <div
-              role="alert"
-              className="mt-3 flex items-start justify-between gap-3 rounded-md border border-red-900/70 bg-red-950/50 px-3 py-2 text-sm text-red-200"
-            >
-              <span className="min-w-0 whitespace-pre-wrap break-words">{error}</span>
-              {onReconnect !== undefined ? (
-                <button
-                  type="button"
-                  onClick={onReconnect}
-                  className="shrink-0 rounded border border-red-800 px-2 py-0.5 text-xs text-red-100 transition hover:bg-red-900"
-                >
-                  重新连接
-                </button>
-              ) : null}
-            </div>
-          ) : null}
+            {error !== null && error !== "" ? (
+              <div
+                role="alert"
+                className="mt-3 flex items-start justify-between gap-3 rounded-md border border-red-900/70 bg-red-950/50 px-3 py-2 text-sm text-red-200"
+              >
+                <span className="min-w-0 whitespace-pre-wrap break-words">{error}</span>
+                {onReconnect !== undefined ? (
+                  <button
+                    type="button"
+                    onClick={onReconnect}
+                    className="shrink-0 rounded border border-red-800 px-2 py-0.5 text-xs text-red-100 transition hover:bg-red-900"
+                  >
+                    重新连接
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </div>
 
         {atBottom ? null : (
@@ -149,19 +181,23 @@ export function ChatView({
       </div>
 
       {onSend === undefined ? null : (
-        <Composer
-          key={sessionId}
-          sessionId={sessionId}
-          status={status}
-          {...(commands === undefined ? {} : { commands })}
-          onSend={handleSend}
-          onStop={onStop ?? (() => undefined)}
-          stopStatus={stopStatus}
-          connected={connected}
-          {...(onRunCommand === undefined ? {} : { onRunCommand })}
-          {...(onOpenModel === undefined ? {} : { onOpenModel })}
-          {...(onOpenThinking === undefined ? {} : { onOpenThinking })}
-        />
+        <div className="border-t border-[var(--mpi-border)] bg-[var(--mpi-canvas)] px-4">
+          <div data-testid="composer-column" className="mx-auto w-full max-w-[var(--mpi-content-width)]">
+            <Composer
+              key={sessionId}
+              sessionId={sessionId}
+              status={status}
+              {...(commands === undefined ? {} : { commands })}
+              onSend={handleSend}
+              onStop={onStop ?? (() => undefined)}
+              stopStatus={stopStatus}
+              connected={connected}
+              {...(onRunCommand === undefined ? {} : { onRunCommand })}
+              {...(onOpenModel === undefined ? {} : { onOpenModel })}
+              {...(onOpenThinking === undefined ? {} : { onOpenThinking })}
+            />
+          </div>
+        </div>
       )}
 
       {openPath !== null ? <PathFloat path={openPath} onClose={() => setOpenPath(null)} /> : null}

@@ -12,9 +12,12 @@
   --mpi-muted: #a6a8ad;
   --mpi-strong: #dfe1e5;
   --mpi-hover: #34363a;
-  --mpi-bubble: #292d35;
+  --mpi-bubble: #2f3a54;
+  --mpi-bubble-border: #3d4a69;
   --mpi-focus: #6c9ef8;
   --mpi-action: #335fba;
+  /* 桌面聊天内容列的最大宽度：消息、执行过程与输入区共用。 */
+  --mpi-content-width: 840px;
 }
 
 .mpi-workspace {
@@ -76,6 +79,9 @@ details[open] > summary > .mpi-disclosure {
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
+
+/* 聊天列与输入区共用同一条中心轴：滚动条槽在两侧对称预留。 */
+.mpi-chat-feed { scrollbar-gutter: stable both-edges; }
 
 @media (forced-colors: none) {
   :is(.mpi-scroll-x, .mpi-scroll-y) {

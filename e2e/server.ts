@@ -31,9 +31,12 @@ const DIFF = [
   "+const a = 2;",
 ].join("\n");
 
+const PROCESS_BASH_CALL_ID = "process-bash";
+
 /**
  * 假 pi 场景：每个会话一个子进程，所以每种 prompt 用 matchMessage 分流。
  * - 「你好」：流式文本 + bash 工具 + edit diff；
+ * - 「执行过程样例」：思考、进度文字、失败工具与最终正文（验证折叠过程）；
  * - 「长时间任务」：先保持运行，稍后完成（用于后台未读）；
  * - 「触发扩展」：挂起 confirm 弹窗，回答后继续输出；
  * - get_commands 同时返回扩展命令与 m-pi:reload helper。
@@ -159,6 +162,63 @@ const scenario = {
         { type: "tool_execution_end", toolCallId: "scroll-bash", toolName: "bash", result: { command: "输出样例", stdout: "long log " + "x".repeat(180), exitCode: 0 } },
         { type: "tool_execution_end", toolCallId: "scroll-edit", toolName: "edit", result: { path: "wide.ts", diff: "@@ -1 +1 @@\n-old\n+long diff " + "x".repeat(180) } },
         { type: "agent_settled" },
+      ],
+    },
+    {
+      match: "prompt",
+      matchMessage: "执行过程样例",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } },
+        { type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0, content: "先确认问题。" } },
+        { type: "message_update", assistantMessageEvent: { type: "text_start", contentIndex: 1 } },
+        { type: "message_update", assistantMessageEvent: { type: "text_end", contentIndex: 1, content: "先读。" } },
+        {
+          type: "message_update",
+          assistantMessageEvent: {
+            type: "toolcall_end",
+            contentIndex: 2,
+            toolCall: { id: PROCESS_BASH_CALL_ID, name: "bash", arguments: { command: "npm test" } },
+          },
+        },
+        {
+          type: "message_end",
+          message: {
+            role: "assistant",
+            stopReason: "toolUse",
+            content: [
+              { type: "thinking", thinking: "先确认问题。" },
+              { type: "text", text: "先读。" },
+              { type: "toolCall", id: PROCESS_BASH_CALL_ID, name: "bash", arguments: { command: "npm test" } },
+            ],
+          },
+        },
+        {
+          type: "tool_execution_start",
+          toolCallId: PROCESS_BASH_CALL_ID,
+          toolName: "bash",
+          args: { command: "npm test" },
+        },
+        {
+          type: "tool_execution_end",
+          toolCallId: PROCESS_BASH_CALL_ID,
+          toolName: "bash",
+          durationMs: 12,
+          isError: true,
+          result: {
+            content: [{ type: "text", text: "tests failed" }],
+            details: { command: "npm test", exitCode: 1 },
+          },
+        },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "修复完成。" } },
+        {
+          type: "message_end",
+          message: { role: "assistant", content: [{ type: "text", text: "修复完成。" }], stopReason: "stop" },
+        },
+        { type: "agent_settled", aborted: false },
       ],
     },
     {

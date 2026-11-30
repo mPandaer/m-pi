@@ -19,6 +19,8 @@ test("窄屏内容块各自横滚且支持键盘操作", async ({ page, browserN
   await expect(longCode).toHaveClass(/\bmpi-scroll-x\b/);
   await expect(longCode).toHaveAttribute("tabindex", "0");
   await expect(page.getByRole("region", { name: "表格" })).toBeVisible();
+  // 工具进入默认收起的执行过程：先展开过程，再展开具体工具。
+  await feed.getByRole("button", { name: /执行过程/ }).click();
   await feed.locator("summary").filter({ hasText: "输出样例" }).click();
   await feed.locator("summary").filter({ hasText: "wide.ts" }).click();
   for (const block of [longCode, ...["表格", "命令输出", "代码差异"].map(name => feed.getByRole("region", { name, exact: true }))]) {
@@ -175,4 +177,105 @@ test("强制色模式下输入框可见键盘焦点", async ({ page, browserName
   await page.keyboard.press("Shift+Tab");
   await expect(input).toBeFocused();
   await expect(input).toHaveCSS("outline-style", "solid");
+});
+
+test("执行过程默认收起，展开后显示参数、输出与失败计数", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page);
+  await ensureProject(page);
+  await newSession(page);
+  await page.getByLabel("输入消息").fill("执行过程样例");
+  await page.keyboard.press("Enter");
+  const feed = page.getByTestId("chat-scroll");
+  // 用户气泡留在主对话，过程摘要只收起工具与思考。
+  await expect(feed.getByText("执行过程样例")).toBeVisible();
+  const process = feed.getByRole("button", { name: /执行过程/ });
+  await expect(process).toHaveAttribute("aria-expanded", "false");
+  await expect(process).toContainText("1 次工具调用");
+  await expect(process).toContainText("1 次失败");
+  // 折叠时最终正文可见，过程里的进度文字与工具不渲染。
+  await expect(feed.getByText("修复完成。")).toBeVisible({ timeout: 10_000 });
+  await expect(feed.getByText("先读。")).toHaveCount(0);
+  await expect(feed.getByText("tests failed")).toHaveCount(0);
+
+  await process.click();
+  await expect(process).toHaveAttribute("aria-expanded", "true");
+  await expect(feed.getByText("先确认问题。")).toBeVisible();
+  await expect(feed.getByText("先读。")).toBeVisible();
+  // 二级工具卡默认收起；展开后显示命令与输出。
+  await expect(feed.getByText("tests failed")).not.toBeVisible();
+  await feed.locator("summary").filter({ hasText: "npm test" }).click();
+  await expect(feed.getByText("tests failed")).toBeVisible();
+  await expect(feed.getByRole("region", { name: "命令输出" })).toHaveText(/tests failed/);
+});
+
+test("桌面 1440px：聊天内容列 840px 居中，输入区同宽同轴", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page);
+  await ensureProject(page);
+  await newSession(page);
+  await page.getByLabel("输入消息").fill("你好");
+  await page.keyboard.press("Enter");
+  const feed = page.getByTestId("chat-scroll");
+  await expect(feed.getByText("流式回复")).toBeVisible({ timeout: 10_000 });
+
+  const [column, composer] = await Promise.all([
+    page.getByTestId("chat-column").boundingBox(),
+    page.getByTestId("composer-column").boundingBox(),
+  ]);
+  expect(column!.width).toBe(840);
+  expect(composer!.width).toBe(840);
+  expect(Math.abs(composer!.x - column!.x)).toBeLessThanOrEqual(1);
+
+  // 以右侧会话区为基准居中：滚动条槽两侧对称预留，左右留白相同。
+  const gaps = await feed.evaluate((el) => {
+    const content = el.querySelector('[data-testid="chat-column"]')!;
+    const box = el.getBoundingClientRect();
+    const inner = content.getBoundingClientRect();
+    return {
+      left: inner.left - box.left,
+      right: box.right - inner.right,
+      gutter: el.offsetWidth - el.clientWidth,
+    };
+  });
+  expect(gaps.gutter).toBeGreaterThan(0);
+  expect(Math.abs(gaps.left - gaps.right)).toBeLessThanOrEqual(1);
+});
+
+test("发送与停止在同一位置切换图标，停止确认后记录已中断", async ({ page }) => {
+  await login(page);
+  await ensureProject(page);
+  await newSession(page);
+  const composer = page.getByTestId("composer");
+  await expect(composer.getByRole("button", { name: "发送" }).locator("svg")).toBeVisible();
+
+  await page.getByLabel("输入消息").fill("限速流式");
+  await page.keyboard.press("Enter");
+  const stop = composer.getByRole("button", { name: "停止" });
+  await expect(stop.locator("svg")).toBeVisible({ timeout: 10_000 });
+  await stop.click();
+  // 停止待确认时改回文字状态，不能重复点击。
+  await expect(composer.getByRole("button", { name: "正在停止" })).toBeDisabled();
+  // 服务端确认强制结束后，聊天里留下「已中断」的状态记录。
+  await expect(page.getByTestId("chat-scroll").getByText("已中断")).toBeVisible({ timeout: 30_000 });
+  await expect(composer.getByRole("button", { name: "发送" })).toBeVisible({ timeout: 10_000 });
+});
+
+test("复制回复用图标按钮，成功时显示对勾、读屏提示并写入剪贴板", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: "http://127.0.0.1:4173" });
+  await login(page);
+  await ensureProject(page);
+  await newSession(page);
+  await page.getByLabel("输入消息").fill("你好");
+  await page.keyboard.press("Enter");
+  const feed = page.getByTestId("chat-scroll");
+  const body = feed.getByText("流式回复");
+  await expect(body).toBeVisible({ timeout: 10_000 });
+
+  await body.hover();
+  const copy = feed.getByRole("button", { name: "复制回复" });
+  await copy.click();
+  await expect(copy.locator('svg[data-icon="check"]')).toBeVisible();
+  await expect(feed.locator('span[role="status"]').filter({ hasText: "已复制" })).toHaveCount(1);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("流式回复");
 });
