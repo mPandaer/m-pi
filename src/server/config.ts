@@ -11,6 +11,7 @@ export interface ConfigFile {
   host: string; port: number; password?: PasswordRecord; cookieSecret: string;
   piPath: string; dbPath: string; logDir: string; secureCookie: boolean;
   piAgentDir: string; newSessionDefaults?: NewSessionDefaults | null;
+  protectBackgroundWork?: boolean;
 }
 
 export type Config = ConfigFile & { password: PasswordRecord };
@@ -67,6 +68,7 @@ function baseConfig(): ConfigFile {
     logDir: "~/.local/state/m-pi/logs",
     cookieSecret: randomBytes(32).toString("base64url"),
     secureCookie: false,
+    protectBackgroundWork: false,
     // 占位；默认值依赖 HOME 或 PI_CODING_AGENT_DIR，在 defaultConfig/loadConfig 中解析。
     piAgentDir: "",
   };
@@ -167,6 +169,8 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
   }
   const secureCookie = parsed.secureCookie === undefined ? defaults.secureCookie : parsed.secureCookie;
   if (typeof secureCookie !== "boolean") throw invalid(path, "secureCookie 必须是布尔值");
+  const protectBackgroundWork = parsed.protectBackgroundWork === undefined ? false : parsed.protectBackgroundWork;
+  if (typeof protectBackgroundWork !== "boolean") throw invalid(path, "protectBackgroundWork 必须是布尔值");
 
   const password = validatePassword(parsed, path, options.requirePassword !== false);
   const rawSecret = parsed.cookieSecret;
@@ -177,7 +181,7 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
   const config: ConfigFile = {
     ...defaults,
     ...(parsed as Partial<ConfigFile>),
-    host, port, dbPath, logDir, piPath, secureCookie, cookieSecret, piAgentDir,
+    host, port, dbPath, logDir, piPath, secureCookie, cookieSecret, piAgentDir, protectBackgroundWork,
     ...(newSessionDefaults === undefined ? {} : { newSessionDefaults }),
     ...(password ? { password } : {}),
   };

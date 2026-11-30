@@ -66,6 +66,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
       manager,
     });
     await app.listen({ host: options.host ?? config.host, port: options.port ?? config.port });
+    console.info(JSON.stringify({ event: "pi.background_protection", enabled: config.protectBackgroundWork === true }));
 
     const address = app.server.address();
     if (!address || typeof address === "string") throw new Error("无法确定服务监听地址");

@@ -77,6 +77,15 @@ describe("loadConfig", () => {
     }
   });
 
+  it("后台保活默认关闭并且只接受布尔配置", () => {
+    const env = { HOME: "/home/me" };
+    const base = { password, cookieSecret: "s" };
+    expect(loadConfig(writeConfig(base), { env }).protectBackgroundWork).toBe(false);
+    expect(loadConfig(writeConfig({ ...base, protectBackgroundWork: true }), { env }).protectBackgroundWork).toBe(true);
+    expect(() => loadConfig(writeConfig({ ...base, protectBackgroundWork: "true" }), { env }))
+      .toThrow("protectBackgroundWork 必须是布尔值");
+  });
+
   it("补默认值并展开 ~", () => {
     const file = writeConfig({ password, cookieSecret: "s", dbPath: "~/.local/state/m-pi/m-pi.db" });
     const cfg = loadConfig(file, { env: { HOME: "/home/me" } });

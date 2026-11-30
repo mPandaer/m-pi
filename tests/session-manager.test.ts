@@ -791,6 +791,32 @@ it.each(["session", "project"] as const)("删除 %s 期间阻止重开，直到�
   }
 });
 
+it.each(["idle", "capacity", "both"] as const)("后台保活跳过 %s 回收，显式关闭仍可用", async (trigger) => {
+  let now = NOW;
+  const ctx = delayedExitContext({ now: () => now, maxOpenProcesses: 1 }, { protectBackgroundWork: true });
+  const lifecycle = captureLifecycleLogs();
+  try {
+    const first = await ctx.manager.create({ projectPath: ctx.projectPath });
+    if (trigger !== "capacity") now += 30 * 60_000 + 1;
+    const second = trigger !== "idle" ? await ctx.manager.create({ projectPath: ctx.projectPath }) : undefined;
+    const closed: string[] = [];
+    ctx.manager.subscribe((event) => { if (event.type === "process-closed") closed.push(event.sessionId); });
+    ctx.release();
+    await ctx.manager.sweepIdleSessions();
+    expect(ctx.log()).not.toContain("eof");
+    expect(closed).toEqual([]);
+    expect(lifecycle.read()).toEqual([]);
+    await ctx.manager.closeSession(first.id);
+    if (second) await ctx.manager.shutdown();
+    expect(lifecycle.read().map(({ reason }) => reason)).toEqual(second
+      ? ["session_close", "session_close", "service_shutdown", "service_shutdown"]
+      : ["session_close", "session_close"]);
+  } finally {
+    await ctx.cleanup();
+    lifecycle.restore();
+  }
+});
+
 function captureLifecycleLogs() {
   const logger = vi.spyOn(console, "info").mockImplementation(() => {});
   return {

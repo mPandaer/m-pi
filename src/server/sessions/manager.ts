@@ -822,6 +822,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const sweepIntervalMs = options.sweepIntervalMs ?? 60 * 1000;
 
   const sweepIdleSessions = async (): Promise<void> => {
+    if (config.protectBackgroundWork) return;
     const isRunning = (session: RpcSession): boolean =>
       session.view.sawAgentStart && !session.view.sawAgentSettled;
     const idle = [...sessions.values()]

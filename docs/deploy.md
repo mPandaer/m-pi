@@ -71,6 +71,7 @@ npm run set-password
 - `dbPath`：SQLite 元数据文件，必须绝对路径或以 `~/` 开头。
 - `logDir`：每个 pi 会话的 stderr 日志目录，同样必须是绝对路径或以 `~/` 开头。
 - `secureCookie`：V1 平常为 `false`；只有在前方反向代理终止 TLS 时才设为 `true`。
+- `protectBackgroundWork` 默认为 `false`。使用 pi-subagents 后台工作流的实例可填写 `"protectBackgroundWork": true`，重启服务后生效。启动日志的 `pi.background_protection` 记录开关状态。启用后暂停 30 分钟空闲回收和进程数超限回收，空闲 Pi 也会持续占用内存。可以显式关闭会话或停止服务以释放进程。
 - `cookieSecret` / `password` 由 `set-password` 生成，不要手改；如需改口令，重新运行 `npm run set-password`。
 
 **安全提示：** 如果绑定 `0.0.0.0`（不建议），启动日志会明确提示“口令是唯一防线”——此时任何能连到端口的人都只能靠口令阻挡，且流量未加密。v1 以 VPN 为边界，不要直接公网暴露。
