@@ -8,6 +8,8 @@ export const BOTTOM_THRESHOLD = 24;
 const ANCHOR_EPSILON = 0.5;
 
 export interface AutoScrollOptions {
+  /** 检查尚未挂载的目标是否仍在当前行模型中。 */
+  hasRow?(id: string): boolean;
   /**
    * 按稳定 id 请求把行挂载到视口内（虚拟列表用它按索引滚动）。
    * 返回 false 表示行模型里已经没有这一行。
@@ -134,8 +136,6 @@ export function useAutoScroll<T extends HTMLElement>(
   const resizeRef = useRef<{ node: T; observer: ResizeObserver } | null>(null);
   // 最近一次看到的滚动高度：贴底时只有内容变高才重新钉底，避免顶掉用户的滚动。
   const heightRef = useRef(0);
-  // 已经请求挂载过的锚点 id，避免同一位置反复请求滚动。
-  const revealedRef = useRef<string | null>(null);
   // 逐帧复核的句柄与剩余次数：虚拟列表的测高补偿在 React 渲染之外、延迟一帧发生，
   // 对齐后要再核对几帧，直到位置稳定。
   const verifyRef = useRef<number | null>(null);
@@ -163,16 +163,15 @@ export function useAutoScroll<T extends HTMLElement>(
     setAtBottom(next);
     // 虚拟列表的测高可以降低总高度，此时仍要记录滚动后真正相交的行。
     anchorRef.current = next ? null : captureAnchor(element);
-    revealedRef.current = null;
     if (next) heightRef.current = element.scrollHeight;
   }, [ref]);
 
   const scrollToBottom = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
+    revealPendingRef.current = null;
     pinBottom();
     anchorRef.current = null;
-    revealedRef.current = null;
     atBottomRef.current = true;
     setAtBottom(true);
   }, [pinBottom]);
@@ -181,15 +180,11 @@ export function useAutoScroll<T extends HTMLElement>(
     const element = ref.current;
     const anchor = anchorRef.current;
     if (element === null || anchor === null) return;
-    if (revealPendingRef.current !== null) {
-      // 目标行挂载完成才恢复锚点校正与滚动捕获。
-      if (findRow(element, revealPendingRef.current) === null) return;
-      revealPendingRef.current = null;
-    }
-    const next = alignAnchor(element, anchor, optionsRef.current.revealRow);
-    const mounted = next === null ? null : findRow(element, next.id);
-    revealedRef.current = next !== null && mounted === null ? next.id : null;
-    revealPendingRef.current = revealedRef.current;
+    const { hasRow, revealRow } = optionsRef.current;
+    const pending = revealPendingRef.current;
+    if (pending !== null && hasRow?.(pending) !== false && findRow(element, pending) === null) return;
+    const next = alignAnchor(element, anchor, (id) => hasRow?.(id) !== false && revealRow?.(id) === true);
+    revealPendingRef.current = next !== null && findRow(element, next.id) === null ? next.id : null;
     anchorRef.current = next;
   }, [ref]);
 

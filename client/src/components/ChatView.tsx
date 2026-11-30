@@ -87,7 +87,7 @@ export function ChatView({
   const { atBottom, scrollToBottom, contentResized } = useAutoScroll(
     scrollRef,
     [sessionId, all.length, last?.id, last?.text, last?.thinking],
-    { revealRow },
+    { revealRow, hasRow: (id) => rows.some((row) => row.id === id) },
   );
 
   // 切换会话时无论之前是否上滚，都回到新会话的底部。

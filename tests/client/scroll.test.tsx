@@ -461,3 +461,54 @@ it("每行暴露稳定标识，展开的过程子行带所属摘要", () => {
   expect(child).not.toBeNull();
   expect(child).toHaveAttribute("data-chat-parent-id", "process-turn0");
 });
+
+it.each(["模型移除目标", "回到底部"])("虚拟锚点等待挂载时%s可以恢复滚动捕获", (cancel) => {
+  const container = document.createElement("div");
+  container.dataset.testid = "chat-scroll";
+  document.body.append(container);
+  const makeRow = (id: string, parentId?: string) => {
+    const row = document.createElement("div");
+    row.dataset.chatRowId = id;
+    if (parentId !== undefined) row.dataset.chatParentId = parentId;
+    return row;
+  };
+  const summary = makeRow("summary");
+  const child = makeRow("child", "summary");
+  const tail = makeRow("tail");
+  container.append(summary, child, tail);
+  layout.heights.set("summary", 100);
+  layout.heights.set("tail", 900);
+  const model = new Set(["summary", "child", "tail"]);
+  const revealRow = vi.fn((id: string) => model.has(id));
+  try {
+    const ref = { current: container };
+    const options = { revealRow, hasRow: (id: string) => model.has(id) };
+    const { result, rerender } = renderHook(() => useAutoScroll(ref, [], options));
+    const scroll = (top: number) => {
+      container.scrollTop = top;
+      act(() => { fireEvent.scroll(container); });
+    };
+    scroll(110);
+    child.remove();
+    act(() => result.current.contentResized());
+    expect(revealRow).toHaveBeenCalledWith("child");
+
+    if (cancel === "模型移除目标") {
+      model.delete("child");
+      rerender();
+      expect(Math.abs(offsetOf(summary))).toBe(0);
+      scroll(600);
+      expect(result.current.atBottom).toBe(true);
+    } else {
+      act(() => result.current.scrollToBottom());
+      expect(result.current.atBottom).toBe(true);
+    }
+    scroll(130);
+    expect(result.current.atBottom).toBe(false);
+    layout.heights.set("summary", 180);
+    act(() => result.current.contentResized());
+    expect(offsetOf(tail)).toBe(-30);
+  } finally {
+    container.remove();
+  }
+});
