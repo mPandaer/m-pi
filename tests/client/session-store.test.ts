@@ -109,6 +109,7 @@ beforeEach(() => {
     pendingPromptUnknown: false,
     commandResult: null,
     stopRequest: null,
+    stopRequests: new Map(),
   });
   useAppStore.setState({
     projects: [],
@@ -526,7 +527,7 @@ it("其他会话的权威同步不会解除等待中的停止", () => {
   });
 });
 
-it("停止等待中切换到其他会话仍可发送与停止", () => {
+it("停止等待中切换会话：两边各自保留请求，切回后不重复发送", () => {
   const sent: ClientMessage[] = [];
   const { store } = createStoreWithStatus(sent);
   store.setState({
@@ -543,9 +544,17 @@ it("停止等待中切换到其他会话仍可发送与停止", () => {
   store.getState().subscribe("s2");
   store.getState().handleMessage({ type: "subscribed", sessionId: "s2", revision: 1 });
 
-  // s1 还在等确认，但 s2 自己的停止不受影响。
+  // s1 还在等确认，但 s2 的停止不受影响，也不会覆盖 s1 的记录。
+  expect(store.getState().stopRequest).toBeNull();
   expect(store.getState().abort()).toBe(true);
   expect(store.getState().stopRequest).toMatchObject({ sessionId: "s2", turnId: "turn-2" });
+  expect(sent.filter((message) => message.type === "abort")).toHaveLength(2);
+
+  // 切回 s1：它自己的请求仍在，且不会重复发送。
+  store.getState().subscribe("s1");
+  store.getState().handleMessage({ type: "subscribed", sessionId: "s1", revision: 1 });
+  expect(store.getState().stopRequest).toMatchObject({ sessionId: "s1", turnId: "turn-1" });
+  expect(store.getState().abort()).toBe(false);
   expect(sent.filter((message) => message.type === "abort")).toHaveLength(2);
 });
 
@@ -568,7 +577,7 @@ it("恢复后的权威视图显示仍在运行：停止请求清空，允许手�
   expect(sent.filter((message) => message.type === "abort")).toHaveLength(2);
 });
 
-it("停止请求收到同会话错误时定向重同步，不猜结果也不重发", () => {
+it("停止请求收到同会话错误时定向重同步，恢复视图允许手动重试且不重发", () => {
   const sent: ClientMessage[] = [];
   const { store } = createStoreWithStatus(sent);
   store.setState({ connection: "open" });
@@ -581,6 +590,14 @@ it("停止请求收到同会话错误时定向重同步，不猜结果也不重�
 
   expect(store.getState().error).toBe("pi 进程未能退出");
   expect(sent).toContainEqual({ type: "resync", sessionId: "s1" });
-  expect(store.getState().stopRequest).toMatchObject({ sessionId: "s1", status: "requested" });
+  // 结果未知，不能停在“正在停止”，也不自动重发。
+  expect(store.getState().stopRequest).toMatchObject({ sessionId: "s1", status: "unknown" });
   expect(sent.filter((message) => message.type === "abort")).toHaveLength(1);
+
+  // 重同步回来的权威视图仍显示同一轮在运行：停止没有生效，可以手动重试。
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 4) });
+  expect(store.getState().stopRequest).toBeNull();
+  expect(sent.filter((message) => message.type === "abort")).toHaveLength(1);
+  expect(store.getState().abort()).toBe(true);
+  expect(sent.filter((message) => message.type === "abort")).toHaveLength(2);
 });

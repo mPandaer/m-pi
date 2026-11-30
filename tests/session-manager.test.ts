@@ -1813,3 +1813,75 @@ it("open 用 get_state 的 leafId 恢复 get_entries 省略 leafId 的会话", a
 function list(ctx: ReturnType<typeof context>) {
   return ctx.db.prepare("SELECT * FROM sessions").all() as Array<Record<string, unknown>>;
 }
+
+it("重建先取数据再装视图：命令表延迟期间视图没换、并发 open 等它完成", async () => {
+  const sessionFile = "/tmp/fake.jsonl";
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile, leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      // create 起的进程立即拿到命令表；重建时的那次要写明延迟。
+      { match: "get_commands" },
+      { match: "get_commands", responseDelayMs: 400 },
+      {
+        match: "prompt",
+        response: { disposition: "started" },
+        events: [
+          { type: "agent_start" },
+          { type: "message_start", message: { role: "assistant", content: [] } },
+          { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "先读" } },
+        ],
+      },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+    ],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "第一问");
+    await ctx.manager.abort(session.id);
+    // 进程退出后的收尾补丁也要先落定，再看重建前的视图。
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const before = ctx.manager.getSnapshot(session.id)!;
+    expect(before.entries.some((entry) => entry.type === "user")).toBe(true);
+    expect(before.entries.some((entry) => entry.id.startsWith("p1"))).toBe(false);
+
+    // pi 把这一轮写进会话文件：下一次 open 会整体换条目，命令表回执延迟 400ms。
+    writeFileSync(join(ctx.dir, "scenario.json"), JSON.stringify({
+      version: "1.6.0", state: { sessionFile, leafId: null },
+      callsFile: "calls.jsonl",
+      entries: [
+        { id: "p1", type: "message", message: { role: "user", content: "第一问" } },
+        { id: "p2", type: "message", message: { role: "assistant", content: [{ type: "text", text: "先读" }], stopReason: "stop" } },
+      ],
+      steps: [{ match: "get_commands", responseDelayMs: 400 }, { match: "abort", events: [{ type: "agent_settled", aborted: true }] }],
+    }));
+
+    const reopened = ctx.manager.open(session.id);
+    // 等到重建进程发出 get_commands：此时重建还在等回执，视图必须仍是旧的。
+    const callsPath = join(ctx.dir, "calls.jsonl");
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const calls = readFileSync(callsPath, "utf8").trim().split("\n")
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line) as { method: string });
+      const getCommands = calls.filter((call) => call.method === "get_commands").length;
+      if (getCommands >= 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const during = ctx.manager.getSnapshot(session.id)!;
+    expect(during.revision).toBe(before.revision);
+    expect(during.entries).toEqual(before.entries);
+
+    // 并发 open（重连路径）必须等重建完成，而不是直接拿半成品视图。
+    const concurrent = ctx.manager.open(session.id);
+    const [reopenedSnapshot, concurrentSnapshot] = await Promise.all([reopened, concurrent]);
+    for (const snapshot of [reopenedSnapshot, concurrentSnapshot]) {
+      expect(snapshot.revision).toBe(during.revision + 1);
+      expect(snapshot.entries.map((entry) => entry.id)).toEqual(["p1", "turn-p1", "p2"]);
+    }
+    // 重建的提交不发布普通补丁：只有 view-rebuilt 通知。
+    expect(ctx.manager.getSnapshot(session.id)!.entries.map((entry) => entry.id))
+      .toEqual(["p1", "turn-p1", "p2"]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});

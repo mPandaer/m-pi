@@ -40,10 +40,12 @@ export interface SessionStore {
   pendingPromptUnknown: boolean;
   commandResult: CommandResultState | null;
   /**
-   * 已发出、还没被服务器视图确认的停止请求；`null` 表示没有待确认的停止。
+   * 当前可见会话待确认的停止；`null` 表示没有。它是 `stopRequests` 的投影。
    * 断线或视图未同步时为 `unknown`，同步后按同一轮的服务器状态清理。
    */
   stopRequest: StopRequestState | null;
+  /** 按会话保存的待确认停止：切换会话不会丢掉另一边的请求。 */
+  stopRequests: Map<string, SessionStopState>;
   /** 会话级模型状态；切换模型/思考级别后由服务端回执刷新。 */
   modelStates: Map<string, ModelState>;
   connect(): void;
@@ -87,6 +89,13 @@ export interface StopRequestState {
   sessionId: string;
   turnId: string;
   status: StopStatus;
+}
+
+/** 按会话保存的停止请求；`awaitingView` 表示结果要等该会话的权威视图。 */
+export interface SessionStopState {
+  turnId: string;
+  status: StopStatus;
+  awaitingView: boolean;
 }
 
 export interface SessionStoreOptions {
@@ -236,8 +245,6 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
   let socket: SessionSocket | null = null;
   let pendingPromptAt: number | null = null;
-  // 断线后停止结果未知：等一次权威同步（快照或已同步回执）再更新状态。
-  let stopNeedsSync = false;
   const pendingCommands = new Map<string, string>();
   const pendingModelRequests = new Map<string, PendingModelRequest>();
 
@@ -245,15 +252,21 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
     function applyConnectionStatus(status: ConnectionStatus): void {
       const pending = pendingPromptAt !== null;
       const previous = get().connection;
-      if (get().stopRequest !== null && status !== "open") stopNeedsSync = true;
       set((state) => ({
         connection: status,
         pendingPromptUnknown:
           status === "reconnecting" && pending ? true : state.pendingPromptUnknown,
       }));
-      // 已建立的连接断开后缓存视图仍在，但在服务器再次确认之前不能操作。
+      // 已建立的连接断开后缓存视图仍在，但在服务器再次确认之前不能操作，停止结果也未知。
       if (previous === "open" && status !== "open") markViewsUnconfirmed();
-      syncStopRequest(null);
+      if (status !== "open" && get().stopRequests.size > 0) {
+        setStopRequests((next) => {
+          for (const [id, pendingStop] of next) {
+            next.set(id, { ...pendingStop, awaitingView: true, status: "unknown" });
+          }
+        });
+      }
+      publishStopRequest();
     }
 
     /** 缓存视图继续展示，但在下一次权威同步之前标记为不可操作。 */
@@ -268,48 +281,74 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       if (changed) set({ views });
     }
 
-    /**
-     * 按视图重算停止状态：服务器发布的 stopping 轮次是权威依据；请求还没被确认时
-     * 只跟随同一轮条目。轮次被收束、改正或随快照重建后请求随之清理。
-     */
-    function syncStopRequest(view: SessionView | null, authoritative = false): void {
+    /** 把按会话保存的停止记录投影成当前可见会话的 `stopRequest`。 */
+    function publishStopRequest(): void {
+      const { visibleId, stopRequests } = get();
+      const pending = visibleId === null ? undefined : stopRequests.get(visibleId);
+      const next: StopRequestState | null = visibleId === null || pending === undefined
+        ? null
+        : { sessionId: visibleId, turnId: pending.turnId, status: pending.status };
+      const current = get().stopRequest;
+      const same = next === null
+        ? current === null
+        : current !== null
+          && current.sessionId === next.sessionId
+          && current.turnId === next.turnId
+          && current.status === next.status;
+      if (!same) set({ stopRequest: next });
+    }
+
+    function setStopRequests(update: (next: Map<string, SessionStopState>) => void): void {
+      const next = new Map(get().stopRequests);
+      update(next);
+      set({ stopRequests: next });
+      publishStopRequest();
+    }
+
+    /** 视图已确认时停止状态才是「正在停止」，否则只是结果未知。 */
+    function stopStatusIn(view: SessionView, awaitingView: boolean): StopStatus {
       const state = get();
-      const current = state.stopRequest;
-      // 只跟踪当前会话：其他会话的快照与补丁不接管停止状态。
-      const sessionId = current?.sessionId ?? state.visibleId;
-      if (sessionId === null) return;
-      if (view !== null && view.sessionId !== sessionId) return;
-      // 只有被跟踪会话自己的权威同步才解除「结果未知」。
-      const recovering = stopNeedsSync;
-      if (authoritative) stopNeedsSync = false;
-      const target = view ?? state.views.get(sessionId) ?? null;
-      if (target === null) {
-        if (current !== null) set({ stopRequest: null });
+      return !awaitingView && state.connection === "open" && view.status === "synced"
+        ? "requested"
+        : "unknown";
+    }
+
+    /**
+     * 用一次视图同步核对该会话的停止请求：服务器发布的 stopping 轮次是权威依据；
+     * 请求还没被确认时只跟随同一轮条目。恢复后的权威视图仍显示这一轮在运行，
+     * 说明停止没有生效，请求清空后用户可以手动重试。
+     */
+    function reconcileStop(view: SessionView, authoritative = false): void {
+      const current = get().stopRequests.get(view.sessionId);
+      const stopping = stoppingTurnId(view);
+      if (current === undefined) {
+        if (stopping === null) return;
+        const status = stopStatusIn(view, false);
+        setStopRequests((next) => next.set(view.sessionId, {
+          turnId: stopping, status, awaitingView: false,
+        }));
         return;
       }
-      const synced = !stopNeedsSync && state.connection === "open" && target.status === "synced";
-      const status: StopStatus = synced ? "requested" : "unknown";
-      const stopping = stoppingTurnId(target);
+      const wasAwaiting = current.awaitingView;
+      const base: SessionStopState = authoritative ? { ...current, awaitingView: false } : current;
+      const status = stopStatusIn(view, base.awaitingView);
       if (stopping !== null) {
-        if (current === null || current.turnId !== stopping || current.status !== status) {
-          set({ stopRequest: { sessionId: target.sessionId, turnId: stopping, status } });
-        }
+        if (base.turnId === stopping && base.status === status) return;
+        setStopRequests((next) => next.set(view.sessionId, { ...base, turnId: stopping, status }));
         return;
       }
-      if (current !== null) {
-        const turn = target.entriesById.get(current.turnId);
-        if (turn !== undefined && turn.turnState === "running") {
-          // 恢复后的权威视图仍显示这一轮在运行：停止请求没有生效，交给用户手动重试。
-          if (authoritative && recovering) {
-            set({ stopRequest: null });
-            return;
-          }
-          // 普通补丁还没带来 stopping：保留请求，直到同一轮给出证据。
-          if (current.status !== status) set({ stopRequest: { ...current, status } });
+      const turn = view.entriesById.get(current.turnId);
+      if (turn !== undefined && turn.turnState === "running") {
+        if (authoritative && wasAwaiting) {
+          setStopRequests((next) => next.delete(view.sessionId));
           return;
         }
+        // 普通补丁还没带来 stopping：保留请求，直到同一轮给出证据。
+        if (base.status === status) return;
+        setStopRequests((next) => next.set(view.sessionId, { ...base, status }));
+        return;
       }
-      if (current !== null) set({ stopRequest: null });
+      setStopRequests((next) => next.delete(view.sessionId));
     }
 
     function getSocket(): SessionSocket {
@@ -419,6 +458,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       pendingPromptUnknown: false,
       commandResult: null,
       stopRequest: null,
+      stopRequests: new Map(),
       modelStates: new Map(),
 
       connect() {
@@ -441,7 +481,8 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             views.set(view.sessionId, view);
             startTransition(() => set({ views, visibleId: get().visibleId ?? view.sessionId }));
             useAppStore.getState().setNeedsAction(view.sessionId, view.state.needsAction);
-            syncStopRequest(view, true);
+            reconcileStop(view, true);
+            publishStopRequest();
             return;
           }
 
@@ -454,9 +495,10 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             const result = applyPatch(existing, message);
             updateViews({ ...existing, lastUsedAt: Date.now() });
             useAppStore.getState().setNeedsAction(existing.sessionId, existing.state.needsAction);
-            syncStopRequest(existing);
+            reconcileStop(existing);
             if (result === "resync") {
-              syncStopRequest(markStale(message.sessionId));
+              const stale = markStale(message.sessionId);
+              if (stale !== null) reconcileStop(stale);
               sendResync(message.sessionId);
             } else if (result === "entry-sync") {
               const pending = existing.entries.find((entry) => entry.pending === true);
@@ -474,13 +516,14 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             if (view !== undefined && view.revision === message.revision) {
               const synced: SessionView = { ...view, status: "synced" };
               updateViews(synced);
-              syncStopRequest(synced, true);
+              reconcileStop(synced, true);
             }
             return;
           }
 
           case "session.invalidate": {
-            syncStopRequest(markStale(message.sessionId));
+            const stale = markStale(message.sessionId);
+            if (stale !== null) reconcileStop(stale);
             if (message.sessionId === get().visibleId) sendResync(message.sessionId);
             return;
           }
@@ -511,10 +554,16 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
               && rejectModelRequest(message.requestId, new Error(message.message))) {
               return;
             }
-            // 停止请求出错时不能猜结果：重新同步同一会话，由权威视图决定。
-            const stop = get().stopRequest;
-            if (message.sessionId !== undefined && stop?.sessionId === message.sessionId) {
-              sendResync(message.sessionId);
+            // 停止请求出错时不能猜结果：标记为等权威视图，并重新同步同一会话。
+            const stopSessionId = message.sessionId;
+            const pendingStop = stopSessionId === undefined
+              ? undefined
+              : get().stopRequests.get(stopSessionId);
+            if (stopSessionId !== undefined && pendingStop !== undefined) {
+              setStopRequests((next) => next.set(stopSessionId, {
+                ...pendingStop, awaitingView: true, status: "unknown",
+              }));
+              sendResync(stopSessionId);
             }
             set({ error: message.message });
             return;
@@ -560,7 +609,10 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         get().touchHot(sessionId);
         if (get().connection !== "taken-over") getSocket().connect();
         // 缓存视图在服务器确认（subscribed 或新快照）之前不可操作。
-        markStale(sessionId);
+        const stale = markStale(sessionId);
+        if (stale !== null) reconcileStop(stale);
+        // 可见会话换了：stopRequest 跟着换成该会话自己的请求。
+        publishStopRequest();
         getSocket().subscribe(sessionId, view?.revision);
       },
 
@@ -591,7 +643,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         if (view === undefined || view.status !== "synced") return false;
         if (view.state.status === "running") return false;
         // 只有本会话待确认的停止会拦住发送，其他会话的停止与它无关。
-        if (get().stopRequest?.sessionId === sessionId) return false;
+        if (get().stopRequests.has(sessionId)) return false;
         pendingPromptAt = Date.now();
         set({ pendingPromptUnknown: false });
         getSocket().send({
@@ -610,10 +662,12 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         const view = get().views.get(sessionId);
         if (view === undefined || view.status !== "synced") return false;
         // 本会话 stopping 或本地等待确认时禁用重复停止。
-        if (get().stopRequest?.sessionId === sessionId) return false;
+        if (get().stopRequests.has(sessionId)) return false;
         const turnId = runningTurnId(view);
         if (turnId === null) return false;
-        set({ stopRequest: { sessionId, turnId, status: "requested" } });
+        setStopRequests((next) => next.set(sessionId, {
+          turnId, status: "requested", awaitingView: false,
+        }));
         getSocket().send({ type: "abort", sessionId });
         return true;
       },
@@ -681,7 +735,6 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
       disconnect() {
         pendingPromptAt = null;
-        stopNeedsSync = false;
         pendingCommands.clear();
         for (const pending of pendingModelRequests.values()) {
           clearTimeout(pending.timer);
@@ -704,6 +757,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           pendingPromptUnknown: false,
           commandResult: null,
           stopRequest: null,
+          stopRequests: new Map(),
           modelStates: new Map(),
         });
       },

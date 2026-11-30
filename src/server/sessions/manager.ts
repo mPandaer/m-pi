@@ -612,12 +612,13 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     const session = requireSession(id);
     // 关闭尚未完成时不能另起进程，否则同一会话文件会有两个写入者。
     if (session.closingProcess !== undefined) await session.closingProcess.catch(() => {});
-    if (!session.closing && session.proc !== undefined && !session.proc.exited) {
-      touch(session);
-      return snapshot(session);
-    }
+    // 重建进行中时进程已经起来但视图还没装上：并发 open 必须等它完成。
     if (session.opening !== undefined) {
       await session.opening;
+      return snapshot(session);
+    }
+    if (!session.closing && session.proc !== undefined && !session.proc.exited) {
+      touch(session);
       return snapshot(session);
     }
 
@@ -638,22 +639,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         const state = await readState(proc.client);
         session.sessionFile = state.sessionFile ?? sessionFile;
         const history = await readHistory(proc.client, undefined, state.leafId);
-        // 整体换条目：旧视图待发的操作全部作废；重建的提交不发普通补丁，
-        // 客户端只能通过 view-rebuilt 换取的新快照拿到这个视图。
-        session.pendingOps = [];
-        session.view.entries = entriesToChat(history.entries);
-        session.view.cursor = history.cursor;
-        settlePendingEntry(session.view);
-        session.view.pendingExtensions = [];
-        session.view.sawAgentStart = false;
-        session.view.sawAgentSettled = false;
-        session.view.sawAssistantDelta = false;
-        session.view.currentTurnId = null;
-        session.view.stopRequest = null;
-        session.view.turnCandidate = null;
-        session.view.candidateTurnIds = [];
-        session.view.error = row?.lastError ?? null;
-        await refreshCommands(id, false);
+        // 重建的数据先暂存：装视图之前还有 async 步骤（命令表、标题写回），
+        // 这期间视图仍是旧的，读它的补丁与并发 open 拿到的也是一致的旧视图。
+        const rebuilt = entriesToChat(history.entries);
+        const commandTable = await readCommandTable(session);
 
         // spec 4.8：上次未写回 pi 的标题，在下次打开时补写。
         const current = getSession(db, id);
@@ -666,7 +655,23 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
             // 写回仍失败时保留 pending，下次打开再试。
           }
         }
-        // 先提交重建后的视图并推进 revision，再通知订阅者整体换过条目。
+
+        // 从这里到 view-rebuilt 没有 await：旧视图的待发操作全部作废，装上重建的
+        // 条目并推进 revision，客户端只能通过随后的快照拿到这个视图。
+        session.pendingOps = [];
+        session.view.entries = rebuilt;
+        session.view.cursor = history.cursor;
+        settlePendingEntry(session.view);
+        session.view.pendingExtensions = [];
+        session.view.sawAgentStart = false;
+        session.view.sawAgentSettled = false;
+        session.view.sawAssistantDelta = false;
+        session.view.currentTurnId = null;
+        session.view.stopRequest = null;
+        session.view.turnCandidate = null;
+        session.view.candidateTurnIds = [];
+        session.view.error = row?.lastError ?? null;
+        applyCommandTable(session, commandTable);
         commitRebuild(session);
         emit({ type: "view-rebuilt", sessionId: id });
       } catch (error) {
@@ -723,30 +728,44 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     options.onChange?.(session.id);
   };
 
-  const refreshCommands = async (id: string, publish = true): Promise<CommandInfo[]> => {
-    const session = requireSession(id);
+  /** 读取命令表但不改动视图：重建先取数据，装视图时不带 await。 */
+  const readCommandTable = async (
+    session: RpcSession,
+  ): Promise<{ commands: CommandInfo[]; hasReloadHelper: boolean } | null> => {
     const proc = session.proc;
-    if (proc === undefined || proc.exited) return session.view.commands;
-    let table: { commands: CommandInfo[]; hasReloadHelper: boolean } | null = null;
+    if (proc === undefined || proc.exited) return null;
     try {
-      table = await fetchCommandTable(proc.client);
+      return await fetchCommandTable(proc.client);
     } catch {
       // pi 不支持命令表时降级为只有应用命令。
-      table = null;
+      return null;
     }
-    const merged = mergeCommands(table?.commands ?? [], {
+  };
+
+  const applyCommandTable = (
+    session: RpcSession,
+    table: { commands: CommandInfo[]; hasReloadHelper: boolean } | null,
+  ): CommandInfo[] => {
+    const commands = table?.commands ?? [];
+    const merged = mergeCommands(commands, {
       status: session.state.status,
       canReload: table?.hasReloadHelper ?? false,
     });
-    session.view.commands = table?.commands ?? [];
+    session.view.commands = commands;
     session.hasReloadHelper = table?.hasReloadHelper ?? false;
     session.commands = merged;
     session.lastCommandsKey = JSON.stringify(merged);
-    if (publish) {
-      session.pendingOps.push({ op: "commands.replace", commands: merged });
-      emitOps(session, true);
-    }
-    return table?.commands ?? [];
+    return commands;
+  };
+
+  const refreshCommands = async (id: string): Promise<CommandInfo[]> => {
+    const session = requireSession(id);
+    const proc = session.proc;
+    if (proc === undefined || proc.exited) return session.view.commands;
+    const commands = applyCommandTable(session, await readCommandTable(session));
+    session.pendingOps.push({ op: "commands.replace", commands: session.commands });
+    emitOps(session, true);
+    return commands;
   };
 
   const exportWithSource = async (

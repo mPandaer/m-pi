@@ -348,6 +348,55 @@ it("重建遇到背压时先发失效，resync 也要等链路排空才发快照
   await ctx.close();
 });
 
+it("重建失效后的恢复快照先由排空发出，迟到的 resync 不再重发", async () => {
+  const buffered = { value: 0 };
+  const { ctx, server, socket, session } = await setup({
+    scenario: streamingScenario("/tmp"),
+    outboundOptions: { bufferedAmount: () => buffered.value },
+  });
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  await nextOfType(socket, "snapshot");
+  await stopFirstTurn(socket, session.id);
+
+  buffered.value = 2 * 1024 * 1024;
+  writeFileSync(join(ctx.dir, "scenario.json"), JSON.stringify(recordedScenario("/tmp")));
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "第二问", clientMessageId: "c2" }));
+  const invalid = await nextOfType(socket, "session.invalidate");
+  expect(invalid).toMatchObject({ sessionId: session.id, reason: "view-rebuilt" });
+
+  // 客户端还没来得及 resync：链路先排空，恢复快照由排空后的发送给出。
+  buffered.value = 0;
+  const snapshot = await nextOfType(socket, "snapshot");
+  expect(snapshot.entries.map((entry: any) => entry.id).slice(0, 3))
+    .toEqual(["p1", "turn-p1", "p2"]);
+
+  // 迟到的 resync 是这次恢复的回应，同一 revision 不再重发。
+  socket.send(JSON.stringify({ type: "resync", sessionId: session.id }));
+  await expectNoMessageOfType(socket, "snapshot", 150);
+
+  await server.close();
+  await ctx.close();
+});
+
+it("reconnectSession 自己触发重建时只发一份快照", async () => {
+  const { ctx, server, socket, session } = await setup({ scenario: streamingScenario("/tmp") });
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  await nextOfType(socket, "snapshot");
+  // 先停掉进程，再让 pi 的会话文件里出现这一轮：reconnectSession 会走重建。
+  await ctx.manager.abort(session.id);
+  writeFileSync(join(ctx.dir, "scenario.json"), JSON.stringify(recordedScenario("/tmp")));
+
+  socket.send(JSON.stringify({ type: "reconnectSession", sessionId: session.id }));
+  const snapshot = await nextOfType(socket, "snapshot");
+  expect(snapshot.entries.map((entry: any) => entry.id)).toEqual(["p1", "turn-p1", "p2"]);
+  expect(snapshot.revision).toBe(ctx.manager.getRevision(session.id));
+  // open() 已经排过同一份视图，重连处理器不再补发。
+  await expectNoMessageOfType(socket, "snapshot", 150);
+
+  await server.close();
+  await ctx.close();
+});
+
 it("显式重连不会在重建快照之后再发一份同样的视图", async () => {
   const { ctx, server, socket, session } = await setup({ scenario: streamingScenario("/tmp") });
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));

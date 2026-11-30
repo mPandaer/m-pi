@@ -30,6 +30,8 @@ interface ConnectionState {
   needsSnapshot: Set<string>;
   /** 待发送的视图同步：每次发送都用当时的权威视图，避免排队时拿旧快照。 */
   pendingSnapshots: Set<string>;
+  /** 已发出 view-rebuilt 失效、等客户端 resync 的会话：恢复只有这一个归属。 */
+  awaitingResync: Set<string>;
   lastSummaryAt: Map<string, number>;
   latestSummary: Map<string, SessionState>;
   summaryTimer?: ReturnType<typeof setTimeout>;
@@ -106,6 +108,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state.hot.clear();
     state.needsSnapshot.clear();
     state.pendingSnapshots.clear();
+    state.awaitingResync.clear();
     state.latestSummary.clear();
     if (state.summaryTimer !== undefined) clearTimeout(state.summaryTimer);
     state.summaryTimer = undefined;
@@ -148,12 +151,19 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state.outbound.drop(sessionId);
     state.needsSnapshot.add(sessionId);
     if (state.subscribedId !== sessionId) {
-      if (state.hot.has(sessionId)) sendInvalidate(state, sessionId, "view-rebuilt");
+      if (state.hot.has(sessionId)) {
+        state.awaitingResync.add(sessionId);
+        sendInvalidate(state, sessionId, "view-rebuilt");
+      }
       return;
     }
     queueSnapshot(state, sessionId);
     // 没能立刻发出（积压）：告诉客户端视图已失效，增量暂缓到快照送出。
-    if (state.needsSnapshot.has(sessionId)) sendInvalidate(state, sessionId, "view-rebuilt");
+    // 这次恢复由客户端的 resync 收尾：排空后被定时器发出时不再重复响应 resync。
+    if (state.needsSnapshot.has(sessionId)) {
+      state.awaitingResync.add(sessionId);
+      sendInvalidate(state, sessionId, "view-rebuilt");
+    }
   }
 
   function handleManagerEvent(state: ConnectionState, event: ManagerEvent): void {
@@ -455,6 +465,9 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state.subscribedId = sessionId;
     state.outbound.setVisible(sessionId);
     state.needsSnapshot.delete(sessionId);
+    // 这次订阅自己就会给出视图：重建排队中的恢复快照与失效响应都作废。
+    state.pendingSnapshots.delete(sessionId);
+    state.awaitingResync.delete(sessionId);
     const serverRevision = manager.getRevision(sessionId) ?? opened.revision;
     // 只有客户端明确声明已知 revision 且一致时才走快路径；否则必须发完整快照。
     if (knownRevision !== undefined && knownRevision === serverRevision) {
@@ -462,7 +475,12 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       send(state, { type: "subscribed", sessionId, revision: serverRevision });
       return;
     }
-    sendSnapshot(state, sessionId, manager.getSnapshot(sessionId) ?? opened);
+    if (manager.getSnapshot(sessionId) === null) {
+      sendSnapshot(state, sessionId, opened);
+      return;
+    }
+    // 慢路径与恢复共用同一条快照路径：背压时排队，发送时取当时的权威视图。
+    queueSnapshot(state, sessionId, true);
   }
 
   function handleWatch(
@@ -505,7 +523,12 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       }
       if (active !== state) return;
     }
-    // 客户端明确要求重同步：积压时先排队，链路排空后再发当时的权威视图。
+    // 这次 resync 是回应 view-rebuilt 失效的：恢复快照可能已经由排空后的定时器发出，
+    // 同一 revision 就不再重发；独立的 resync 仍照常拿当时的权威视图。
+    if (state.awaitingResync.delete(sessionId)) {
+      queueSnapshot(state, sessionId);
+      return;
+    }
     queueSnapshot(state, sessionId, true);
   }
 
@@ -530,6 +553,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       protocolMismatch: false,
       needsSnapshot: new Set(),
       pendingSnapshots: new Set(),
+      awaitingResync: new Set(),
       lastSummaryAt: new Map(),
       latestSummary: new Map(),
       summaryTimer: undefined,

@@ -157,8 +157,12 @@ export function AppShell() {
   const stopStatus = stopRequest !== null && stopRequest.sessionId === selectedSessionId
     ? stopRequest.status
     : null;
-  // 视图已同步才算可操作：传输 `open` 只说明链路在，不代表这份视图是权威的。
-  const viewReady = connection === "open" && view !== null && view.status === "synced";
+  // 视图已同步、且确实是当前选中会话的视图才算可操作：
+  // 传输 `open` 只说明链路在，选中会话与已订阅会话也可能不是同一个。
+  const viewReady = connection === "open"
+    && view !== null
+    && view.sessionId === selectedSessionId
+    && view.status === "synced";
 
   const needsActionIds = useMemo(() => {
     const ids = new Set<string>();

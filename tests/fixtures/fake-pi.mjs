@@ -98,11 +98,17 @@ function handleCommand(command) {
   // 真实 pi 的 prompt 在事件之前就返回 disposition；默认仍按「事件先、响应后」输出。
   const responseFirst = step?.responseFirst === true;
   const response = responseLine(command, step);
+  // `responseDelayMs` 把响应推迟写回，用来观察「重建进行中」这类窗口。
+  const responseDelayMs = typeof step?.responseDelayMs === "number" ? step.responseDelayMs : 0;
+  const deferredResponse = responseDelayMs > 0 && response !== null;
   const lines = [];
-  if (responseFirst && response !== null) lines.push(response);
+  if (!deferredResponse && responseFirst && response !== null) lines.push(response);
   for (const raw of step?.rawLines ?? []) lines.push(raw);
   for (const event of step?.events ?? []) lines.push(JSON.stringify(event));
-  if (!responseFirst && response !== null) lines.push(response);
+  if (!deferredResponse && !responseFirst && response !== null) lines.push(response);
+  if (deferredResponse) {
+    setTimeout(() => { process.stdout.write(`${response}\n`); }, responseDelayMs);
+  }
   // `oneChunk` 把响应与事件写进同一次 write，模拟它们落在同一个 stdout 数据块里。
   if (step?.oneChunk === true) {
     if (lines.length > 0) process.stdout.write(`${lines.join("\n")}\n`);
