@@ -279,3 +279,43 @@ test("复制回复用图标按钮，成功时显示对勾、读屏提示并写�
   await expect(feed.locator('span[role="status"]').filter({ hasText: "已复制" })).toHaveCount(1);
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("流式回复");
 });
+
+test("中等桌面：拖动侧栏后普通与虚拟聊天列的左右边缘对齐", async ({ page }) => {
+  await page.setViewportSize({ width: 1080, height: 820 });
+  await login(page);
+  await ensureProject(page);
+  await newSession(page);
+  const feed = page.getByTestId("chat-scroll");
+  const resize = page.getByRole("separator", { name: "调整侧栏宽度" });
+  async function drag(delta: number) {
+    const box = (await resize.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + delta, box.y + box.height / 2, { steps: 6 });
+    await page.mouse.up();
+  }
+  async function checkEdges() {
+    expect(await feed.evaluate((el) => el.offsetWidth - el.clientWidth)).toBeGreaterThan(0);
+    await expect.poll(async () => {
+      const a = (await page.getByTestId("chat-column").boundingBox())!;
+      const b = (await page.getByTestId("composer-column").boundingBox())!;
+      expect(a.width).toBeLessThan(840);
+      return Math.max(Math.abs(a.x - b.x), Math.abs(a.x + a.width - b.x - b.width));
+    }).toBeLessThanOrEqual(1);
+  }
+  async function send(text: string) {
+    await page.getByLabel("输入消息").fill(text);
+    const sendButton = page.getByTestId("composer").getByRole("button", { name: "发送" });
+    await expect(sendButton).toBeEnabled();
+    await sendButton.click();
+  }
+  await send("你好");
+  await expect(feed.getByTestId("chat-entries")).toBeVisible();
+  await expect(feed.getByText("流式回复")).toBeVisible();
+  await drag(115);
+  await checkEdges();
+  await send("长对话滚动样例");
+  await expect(feed.getByTestId("virtual-entries")).toBeAttached();
+  await drag(-55);
+  await checkEdges();
+});

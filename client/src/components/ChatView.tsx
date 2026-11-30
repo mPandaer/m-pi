@@ -68,6 +68,20 @@ export function ChatView({
     () => chatDisclosureFor(sessionId),
   );
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const layoutRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const feed = scrollRef.current;
+    const layout = layoutRef.current;
+    if (feed === null || layout === null) return;
+    const measure = () => {
+      layout.style.setProperty("--mpi-chat-gutter", `${(feed.offsetWidth - feed.clientWidth) / 2}px`);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(feed);
+    return () => observer.disconnect();
+  }, [sessionId, expectedSessionId]);
   const virtualRef = useRef<VirtualEntriesController | null>(null);
   const onScroll = useScrollActivity(scrollRef, sessionId);
 
@@ -123,7 +137,7 @@ export function ChatView({
   const empty = all.length === 0;
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col">
+    <div ref={layoutRef} className="relative flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1">
         <div ref={scrollRef} onScroll={onScroll} data-testid="chat-scroll" role="region" aria-label="对话记录" tabIndex={0} className="mpi-scroll-y mpi-chat-feed h-full px-4 py-4">
           <div data-testid="chat-column" className="mx-auto w-full max-w-[var(--mpi-content-width)]">
@@ -190,7 +204,7 @@ export function ChatView({
       </div>
 
       {onSend === undefined ? null : (
-        <div className="border-t border-[var(--mpi-border)] bg-[var(--mpi-canvas)] px-4">
+        <div className="border-t border-[var(--mpi-border)] bg-[var(--mpi-canvas)] px-[calc(1rem+var(--mpi-chat-gutter,0px))]">
           <div data-testid="composer-column" className="mx-auto w-full max-w-[var(--mpi-content-width)]">
             <Composer
               key={sessionId}

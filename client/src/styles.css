@@ -80,7 +80,7 @@ details[open] > summary > .mpi-disclosure {
   scrollbar-gutter: stable;
 }
 
-/* 聊天列与输入区共用同一条中心轴：滚动条槽在两侧对称预留。 */
+/* 对话列与输入区居中；输入区复用这里实测的总滚动条槽宽。 */
 .mpi-chat-feed { scrollbar-gutter: stable both-edges; }
 
 @media (forced-colors: none) {
