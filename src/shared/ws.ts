@@ -22,7 +22,7 @@ export type ClientMessage =
   | { type: "subscribe"; sessionId: string; knownRevision?: number }
   | { type: "unsubscribe" }
   | { type: "watch"; sessions: Array<{ sessionId: string; revision?: number }> }
-  | { type: "resync"; sessionId: string }
+  | { type: "resync"; sessionId: string; knownRevision?: number }
   | { type: "entry.sync"; sessionId: string; id: string }
   | { type: "prompt"; sessionId: string; text: string; clientMessageId?: string }
   | { type: "abort"; sessionId: string }

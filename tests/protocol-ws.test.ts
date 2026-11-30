@@ -297,8 +297,11 @@ it("停止后原连接立即继续发送：服务端重建的历史先以快照�
   // 重建的 revision 只能由快照发布：旧条目上不能先出现同一个 revision 的补丁。
   expect(patches.filter((patch) => patch.revision >= snapshot.revision)).toEqual([]);
 
-  // 旧视图的临时条目（user-c1 / assistant-<uuid> / turn-<uuid>）全部被 pi 的 ID 取代。
-  expect(snapshot.entries.map((entry: any) => entry.id)).toEqual(["p1", "turn-p1", "p2"]);
+  // 旧视图的临时条目（user-c1 与它那一轮的 assistant/turn）被 pi 的 ID 取代；
+  // 快照在 resync 时取，所以包含这次 prompt 自己的乐观条目。
+  const rebuiltIds = snapshot.entries.map((entry: any) => entry.id);
+  expect(rebuiltIds.slice(0, 3)).toEqual(["p1", "turn-p1", "p2"]);
+  expect(rebuiltIds).not.toContain("user-c1");
   expect(snapshot.entries.find((entry: any) => entry.id === "p1")).toMatchObject({
     type: "user", text: "第一问", turnId: "turn-p1",
   });
@@ -306,10 +309,20 @@ it("停止后原连接立即继续发送：服务端重建的历史先以快照�
     type: "turn", turnState: "completed",
   });
 
-  // 重建后的增量以快照为基准续接。
-  const patch = await nextOfType(socket, "patch");
-  expect(patch.baseRevision).toBe(snapshot.revision);
-  expect(patch.ops.some((op: any) => op.op === "entry.upsert" && op.entry.id === "user-c2")).toBe(true);
+  // 这次 prompt 的乐观气泡已经包含在快照里，不会再作为补丁补一遍。
+  expect(rebuiltIds).toContain("user-c2");
+
+  // 快照之后的增量以快照 revision 为基准逐帧续接。
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "第三问", clientMessageId: "c3" }));
+  let revision = snapshot.revision;
+  let upserted = false;
+  for (let attempt = 0; attempt < 6 && !upserted; attempt += 1) {
+    const patch = await nextOfType(socket, "patch");
+    expect(patch.baseRevision).toBe(revision);
+    revision = patch.revision;
+    upserted = patch.ops.some((op: any) => op.op === "entry.upsert" && op.entry.id === "user-c3");
+  }
+  expect(upserted).toBe(true);
 
   await server.close();
   await ctx.close();
@@ -348,14 +361,14 @@ it("重建遇到背压时先发失效，resync 也要等链路排空才发快照
   await ctx.close();
 });
 
-it("重建失效后的恢复快照先由排空发出，迟到的 resync 不再重发", async () => {
+it("重建失效只发失效：由客户端 resync 取快照，重复或已确认的 resync 不再重发", async () => {
   const buffered = { value: 0 };
   const { ctx, server, socket, session } = await setup({
     scenario: streamingScenario("/tmp"),
     outboundOptions: { bufferedAmount: () => buffered.value },
   });
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
-  await nextOfType(socket, "snapshot");
+  const before = await nextOfType(socket, "snapshot");
   await stopFirstTurn(socket, session.id);
 
   buffered.value = 2 * 1024 * 1024;
@@ -364,14 +377,97 @@ it("重建失效后的恢复快照先由排空发出，迟到的 resync 不再�
   const invalid = await nextOfType(socket, "session.invalidate");
   expect(invalid).toMatchObject({ sessionId: session.id, reason: "view-rebuilt" });
 
-  // 客户端还没来得及 resync：链路先排空，恢复快照由排空后的发送给出。
+  // 服务端不抢发快照：没有 resync 就没有快照。
+  await expectNoMessageOfType(socket, "snapshot", 150);
+
+  // 客户端 resync 后链路仍拥塞：整份快照排队，排空后才发。
+  socket.send(JSON.stringify({
+    type: "resync", sessionId: session.id, knownRevision: before.revision,
+  }));
+  await expectNoMessageOfType(socket, "snapshot", 100);
   buffered.value = 0;
   const snapshot = await nextOfType(socket, "snapshot");
   expect(snapshot.entries.map((entry: any) => entry.id).slice(0, 3))
     .toEqual(["p1", "turn-p1", "p2"]);
 
-  // 迟到的 resync 是这次恢复的回应，同一 revision 不再重发。
-  socket.send(JSON.stringify({ type: "resync", sessionId: session.id }));
+  // 另一条迟到/重复的 resync（客户端还没应用快照）不会再补一份。
+  socket.send(JSON.stringify({
+    type: "resync", sessionId: session.id, knownRevision: before.revision,
+  }));
+  await expectNoMessageOfType(socket, "snapshot", 150);
+
+  // 客户端已持有该 revision：只回确认，不发快照。
+  socket.send(JSON.stringify({
+    type: "resync", sessionId: session.id, knownRevision: snapshot.revision,
+  }));
+  const confirmed = await nextOfType(socket, "subscribed");
+  expect(confirmed).toMatchObject({ sessionId: session.id, revision: snapshot.revision });
+  await expectNoMessageOfType(socket, "snapshot", 100);
+
+  await server.close();
+  await ctx.close();
+});
+
+it("重建失效后同会话重新订阅接管恢复，迟到的 resync 不再重发", async () => {
+  const buffered = { value: 0 };
+  const { ctx, server, socket, session } = await setup({
+    scenario: streamingScenario("/tmp"),
+    outboundOptions: { bufferedAmount: () => buffered.value },
+  });
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  const before = await nextOfType(socket, "snapshot");
+  await stopFirstTurn(socket, session.id);
+
+  buffered.value = 2 * 1024 * 1024;
+  writeFileSync(join(ctx.dir, "scenario.json"), JSON.stringify(recordedScenario("/tmp")));
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "第二问", clientMessageId: "c2" }));
+  const invalid = await nextOfType(socket, "session.invalidate");
+  expect(invalid).toMatchObject({ sessionId: session.id, reason: "view-rebuilt" });
+
+  // 新的同会话订阅接管恢复：拥塞时它自己的快照也在排队。
+  socket.send(JSON.stringify({
+    type: "subscribe", sessionId: session.id, knownRevision: before.revision,
+  }));
+  await expectNoMessageOfType(socket, "snapshot", 100);
+  buffered.value = 0;
+  const snapshot = await nextOfType(socket, "snapshot");
+  expect(snapshot.entries.map((entry: any) => entry.id).slice(0, 3))
+    .toEqual(["p1", "turn-p1", "p2"]);
+
+  // 之前那次失效的迟到 resync 不能再补一份。
+  socket.send(JSON.stringify({
+    type: "resync", sessionId: session.id, knownRevision: before.revision,
+  }));
+  await expectNoMessageOfType(socket, "snapshot", 150);
+
+  await server.close();
+  await ctx.close();
+});
+
+it("同一会话的重叠失效只补一份快照", async () => {
+  const { ctx, server, socket, session } = await setup({ scenario: streamingScenario("/tmp") });
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  const before = await nextOfType(socket, "snapshot");
+
+  // 两次相邻重建：每次都会发一次 view-rebuilt 失效。
+  for (let round = 0; round < 2; round += 1) {
+    await ctx.manager.abort(session.id);
+    writeFileSync(join(ctx.dir, "scenario.json"), JSON.stringify(recordedScenario("/tmp")));
+    await ctx.manager.open(session.id);
+    const invalid = await nextOfType(socket, "session.invalidate");
+    expect(invalid).toMatchObject({ sessionId: session.id, reason: "view-rebuilt" });
+  }
+
+  // 两条 resync 都在应用快照之前发出：只补一份。
+  socket.send(JSON.stringify({
+    type: "resync", sessionId: session.id, knownRevision: before.revision,
+  }));
+  socket.send(JSON.stringify({
+    type: "resync", sessionId: session.id, knownRevision: before.revision,
+  }));
+  const snapshot = await nextOfType(socket, "snapshot");
+  expect(snapshot.entries.map((entry: any) => entry.id).slice(0, 3))
+    .toEqual(["p1", "turn-p1", "p2"]);
   await expectNoMessageOfType(socket, "snapshot", 150);
 
   await server.close();

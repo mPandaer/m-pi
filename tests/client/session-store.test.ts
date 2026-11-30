@@ -153,6 +153,7 @@ it("patch 应用到对应视图；revision 不连续时请求 resync", () => {
   });
   expect(store.getState().views.get("s1")?.state.title).toBe("新标题");
   expect(store.getState().views.get("s1")?.status).toBe("stale");
+  // 补丁链断掉时本地视图不可信：不带 knownRevision，必须换一份完整快照。
   expect(sent).toContainEqual({ type: "resync", sessionId: "s1" });
 });
 
@@ -223,7 +224,8 @@ it("session.invalidate 标记 stale，可见会话立即 resync", () => {
   });
 
   expect(store.getState().views.get("s1")?.status).toBe("stale");
-  expect(sent).toContainEqual({ type: "resync", sessionId: "s1" });
+  // 恢复型 resync 带上本地 revision，服务器可以只回确认。
+  expect(sent).toContainEqual({ type: "resync", sessionId: "s1", knownRevision: 1 });
 });
 
 it("热会话最多 5 个，优先淘汰非 running 的最久未用", () => {
@@ -589,7 +591,7 @@ it("停止请求收到同会话错误时定向重同步，恢复视图允许手�
   });
 
   expect(store.getState().error).toBe("pi 进程未能退出");
-  expect(sent).toContainEqual({ type: "resync", sessionId: "s1" });
+  expect(sent).toContainEqual({ type: "resync", sessionId: "s1", knownRevision: 1 });
   // 结果未知，不能停在“正在停止”，也不自动重发。
   expect(store.getState().stopRequest).toMatchObject({ sessionId: "s1", status: "unknown" });
   expect(sent.filter((message) => message.type === "abort")).toHaveLength(1);

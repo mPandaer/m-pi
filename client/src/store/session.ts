@@ -431,9 +431,18 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       return stale;
     }
 
-    function sendResync(sessionId: string): void {
+    /**
+     * 请求重同步。恢复型（失效、停止出错）带上本地 revision，服务器可以只回确认；
+     * 补丁链断掉时本地视图不可信，必须换一份完整快照。
+     */
+    function sendResync(sessionId: string, options: { confirmable?: boolean } = {}): void {
       if (get().connection !== "open") return;
-      getSocket().send({ type: "resync", sessionId });
+      const revision = options.confirmable === true ? get().views.get(sessionId)?.revision : undefined;
+      getSocket().send({
+        type: "resync",
+        sessionId,
+        ...(revision === undefined ? {} : { knownRevision: revision }),
+      });
     }
 
     function sendWatch(): void {
@@ -524,7 +533,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           case "session.invalidate": {
             const stale = markStale(message.sessionId);
             if (stale !== null) reconcileStop(stale);
-            if (message.sessionId === get().visibleId) sendResync(message.sessionId);
+            if (message.sessionId === get().visibleId) sendResync(message.sessionId, { confirmable: true });
             return;
           }
 
@@ -563,7 +572,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
               setStopRequests((next) => next.set(stopSessionId, {
                 ...pendingStop, awaitingView: true, status: "unknown",
               }));
-              sendResync(stopSessionId);
+              sendResync(stopSessionId, { confirmable: true });
             }
             set({ error: message.message });
             return;
