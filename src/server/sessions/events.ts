@@ -216,18 +216,19 @@ function attachCandidate(state: SessionViewState, turnId: string): PatchOp[] {
 }
 
 /** 运行开始：建立本轮条目，并在能唯一确认归属时挂到乐观用户气泡上。 */
-function startTurn(state: SessionViewState): PatchOp[] {
+function startTurn(state: SessionViewState, persistedTurn?: ChatEntry): PatchOp[] {
   // 还没确认的停止目标保持 stopping：结果由关闭流程按证据发布，不能被新运行改成 completed。
   const stopping = state.stopRequest !== null && state.stopRequest.turnId === state.currentTurnId;
   const ops = stopping ? [] : closeTurn(state);
   if (stopping) state.currentTurnId = null;
-  const turn: ChatEntry = {
+  const turn: ChatEntry = persistedTurn ?? {
     id: `turn-${randomUUID()}`,
     type: "turn",
     text: "",
     turnState: "running",
   };
-  state.entries.push(turn);
+  turn.turnState = "running";
+  if (persistedTurn === undefined) state.entries.push(turn);
   state.currentTurnId = turn.id;
   ops.push({ op: "entry.begin", entry: { ...turn } });
   const candidate = state.turnCandidate;
@@ -406,18 +407,6 @@ function settlePending(state: SessionViewState): PatchOp[] {
   return [{ op: "entry.finalize", entry: { ...entry } }];
 }
 
-/**
- * 关闭/退出时把 pending 条目转正但保留半截正文。
- */
-export function settlePendingEntry(state: SessionViewState): void {
-  const id = state.currentAssistantId;
-  if (id === null) return;
-  state.currentAssistantId = null;
-  state.activeBlocks.clear();
-  const entry = findEntry(state, id);
-  if (entry !== undefined) delete entry.pending;
-}
-
 /** 中止/退出时把 pending 条目转正，保留半截正文并标记 interrupted。 */
 export function finalizePending(state: SessionViewState, interrupted: boolean): PatchOp[] {
   const id = state.currentAssistantId;
@@ -435,12 +424,17 @@ export function finalizePending(state: SessionViewState, interrupted: boolean): 
   return [{ op: "entry.finalize", entry: { ...entry } }];
 }
 
-function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord): PatchOp[] {
+export interface StartupMatch {
+  persistedTurn?: ChatEntry;
+  persistedMessage?: ChatEntry;
+}
+
+function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord, startup?: StartupMatch): PatchOp[] {
   switch (name) {
     case "agent_start":
       state.sawAgentStart = true;
       state.sawAgentSettled = false;
-      return startTurn(state);
+      return startTurn(state, startup?.persistedTurn);
     case "agent_settled": {
       state.sawAgentSettled = true;
       const stop = state.stopRequest;
@@ -514,6 +508,14 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord)
       for (const call of parsed.tools) {
         const tool = addToolCall(state, call, "declared");
         if (tool !== null) ops.push({ op: "entry.upsert", entry: { ...tool } });
+      }
+      if (startup?.persistedMessage !== undefined) {
+        // 历史正文已经在正确的位置。移除回放中的临时草稿，保留工具和错误事件的效果。
+        const pending = state.currentAssistantId;
+        state.currentAssistantId = null;
+        state.activeBlocks.clear();
+        if (pending !== null) state.entries = state.entries.filter((item) => item.id !== pending);
+        return ops;
       }
       const id = state.currentAssistantId ?? `assistant-${randomUUID()}`;
       const existing = findEntry(state, id);
@@ -677,8 +679,8 @@ function reduceExtension(state: SessionViewState, request: UnknownRecord): Patch
   return [];
 }
 
-export function reducePiLine(state: SessionViewState, line: PiLine): PatchOp[] {
-  if (line.kind === "event") return reduceEvent(state, line.name, line.data);
+export function reducePiLine(state: SessionViewState, line: PiLine, startup?: StartupMatch): PatchOp[] {
+  if (line.kind === "event") return reduceEvent(state, line.name, line.data, startup);
   if (line.kind === "extension") {
     const request = record(line.request);
     if (request === null) return [];

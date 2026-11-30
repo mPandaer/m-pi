@@ -8,6 +8,7 @@ import { insertProject } from "../src/server/repositories/projects.js";
 import { getSession, insertSession } from "../src/server/repositories/sessions.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
 import { helperExtensionPath } from "../src/server/rpc/process.js";
+import { RpcClient } from "../src/server/rpc/client.js";
 
 const fakePi = fileURLToPath(new URL("./fixtures/fake-pi.mjs", import.meta.url));
 const NOW = Date.parse("2026-01-01T00:00:00.000Z");
@@ -1882,6 +1883,127 @@ it("重建先取数据再装视图：命令表延迟期间视图没换、并发 
     expect(ctx.manager.getSnapshot(session.id)!.entries.map((entry) => entry.id))
       .toEqual(["p1", "turn-p1", "p2"]);
   } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("显式重连等待 get_commands 时，发送只在重建后落地一次且仍可停止", async () => {
+  const sessionFile = "/tmp/fake-reconnect-prompt.jsonl";
+  const assistant = { role: "assistant", content: [{ type: "text", text: "新回复" }], stopReason: "stop" };
+  const ctx = context({ scenario: {
+    state: { sessionFile },
+    entries: [{ id: "saved", type: "message", message: { role: "user", content: "旧历史" } }],
+    steps: [
+      { match: "prompt", response: { disposition: "started" }, events: [
+        { type: "agent_start" }, { type: "message_end", message: assistant },
+      ] },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+    ],
+  } });
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  let reached!: () => void;
+  const reachedCommands = new Promise<void>((resolve) => { reached = resolve; });
+  const original = RpcClient.prototype.send;
+  const sent: string[] = [];
+  let blockCommands = false;
+  const rpc = vi.spyOn(RpcClient.prototype, "send").mockImplementation(async function (this: RpcClient, method, params) {
+    sent.push(method);
+    const result = await original.call(this, method, params);
+    if (blockCommands && method === "get_commands") {
+      reached();
+      await blocked;
+    }
+    return result;
+  });
+  try {
+    const initial = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(initial.id, "上一条");
+    await ctx.manager.abort(initial.id);
+    sent.length = 0;
+    blockCommands = true;
+    const opening = ctx.manager.open(initial.id);
+    await reachedCommands;
+    const prompting = ctx.manager.prompt(initial.id, "新问题", "reconnect");
+    // prompt 锁与 ensureRunning 的快路径都只用微任务，无需等子进程或睡眠。
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const whileBlocked = [...sent];
+    release();
+    const [opened] = await Promise.all([opening, prompting]);
+    expect(whileBlocked).toEqual(["get_state", "get_entries", "get_commands"]);
+    expect(opened.entries.map((entry) => entry.id)).toEqual(["saved"]);
+    const running = ctx.manager.getSnapshot(initial.id)!;
+    const users = running.entries.filter((entry) => entry.id === "user-reconnect");
+    expect(users).toHaveLength(1);
+    const turnId = users[0]!.turnId;
+    expect(turnId).toBeDefined();
+    expect(running.entries.filter((entry) => entry.text === "新回复")).toEqual([
+      expect.objectContaining({ turnId, type: "assistant" }),
+    ]);
+    expect(running.entries.filter((entry) => entry.id === turnId)).toEqual([
+      expect.objectContaining({ turnState: "running" }),
+    ]);
+    await ctx.manager.abort(initial.id);
+    expect(ctx.manager.getSnapshot(initial.id)!.entries.find((entry) => entry.id === turnId)?.turnState).toBe("stopped");
+  } finally {
+    release();
+    rpc.mockRestore();
+    await ctx.manager.shutdown();
+  }
+});
+
+it.each([true, false])("重建合并自主运行与扩展请求，历史已含回复=%s", async (saved) => {
+  const sessionFile = "/tmp/fake-reconnect-startup.jsonl";
+  const message = { role: "assistant", content: [{ type: "text", text: "启动回复" }], stopReason: "stop" };
+  const ctx = context({ scenario: {
+    state: { sessionFile },
+    callsFile: "calls.jsonl",
+    entries: saved ? [{ id: "persisted", type: "message", message }] : [],
+    steps: [
+      { match: "get_entries", oneChunk: true, events: [
+        { type: "agent_start" }, { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "启动" } },
+        { type: "message_end", message }, { type: "agent_settled" },
+      ] },
+      { match: "get_commands", oneChunk: true, events: [
+        { type: "agent_start" },
+        { type: "tool_execution_start", toolCallId: "startup-tool", toolName: "bash" },
+        { type: "extension_ui_request", id: "startup-confirm", method: "confirm", title: "继续？" },
+      ] },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+    ],
+  } });
+  insertSession(ctx.db, {
+    id: "startup", sessionFile, projectPath: ctx.projectPath,
+    title: "t", createdAt: "2026-01-01T00:00:00.000Z", lastActivityAt: "2026-01-01T00:00:00.000Z",
+  });
+  const events: string[] = [];
+  const unsubscribe = ctx.manager.subscribe((event) => events.push(event.type));
+  try {
+    const opened = await ctx.manager.open("startup");
+    const replies = opened.entries.filter((entry) => entry.text === "启动回复");
+    expect(replies).toHaveLength(1);
+    if (saved) expect(replies[0]!.id).toBe("persisted");
+    const historyTurn = replies[0]!.turnId;
+    const runningTurn = opened.entries.find((entry) => entry.turnState === "running");
+    expect(opened.entries.find((entry) => entry.id === historyTurn)?.turnState).toBe("completed");
+    expect(runningTurn).toBeDefined();
+    expect(opened.entries.filter((entry) => entry.type === "turn")).toHaveLength(2);
+    expect(opened.entries.find((entry) => entry.toolCallId === "startup-tool")).toMatchObject({
+      turnId: runningTurn!.id, toolPhase: "running",
+    });
+    expect(opened.state).toMatchObject({ status: "running", needsAction: true });
+    expect(opened.pendingExtensions).toEqual([expect.objectContaining({ requestId: "startup-confirm" })]);
+    expect(events.filter((event) => event === "ops" || event === "view-rebuilt")).toEqual(["view-rebuilt"]);
+    await ctx.manager.respondToExtension("startup", "startup-confirm", { confirmed: true });
+    await ctx.manager.abort("startup");
+    expect(ctx.manager.getSnapshot("startup")!.pendingExtensions).toEqual([]);
+    expect(ctx.manager.getSnapshot("startup")!.entries.find((entry) => entry.id === runningTurn!.id)?.turnState).toBe("stopped");
+    expect(readFileSync(join(ctx.dir, "calls.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))).toContainEqual({
+      method: "extension_ui_response", params: { id: "startup-confirm", confirmed: true },
+    });
+  } finally {
+    unsubscribe();
     await ctx.manager.shutdown();
   }
 });

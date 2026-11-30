@@ -1,4 +1,5 @@
-import type { RpcClient } from "../rpc/client.js";
+import { isDeepStrictEqual } from "node:util";
+import type { PiLine, RpcClient } from "../rpc/client.js";
 import type { AssistantEnd, ChatEntry, ChatEntryType, PiEntry } from "../../shared/session.js";
 import { selectBranch } from "../../shared/session.js";
 import { type AssistantToolCall, readAssistantContent, readAssistantEnd } from "./content.js";
@@ -258,6 +259,46 @@ export async function readHistory(
   const last = branch.length > 0 ? branch[branch.length - 1]!.id : null;
 
   return { entries: branch, cursor: leafId ?? last };
+}
+
+/**
+ * `message_end` 没有持久 ID。只把历史响应之前收到的消息与当前历史末尾按顺序对齐，
+ * 用角色、内容（包括工具调用 ID）与终止原因核对。较早轮次里的同文回复不能算命中。
+ */
+export function matchStartupMessages(
+  lines: readonly PiLine[], history: readonly PiEntry[], rebuilt: readonly ChatEntry[],
+): Map<PiLine, ChatEntry> {
+  const comparable = (message: UnknownRecord | null) => {
+    if (message?.role !== "user" && message?.role !== "assistant") return null;
+    const content = message.content ?? message.text;
+    return {
+      role: message.role,
+      content: typeof content === "string" ? [{ type: "text", text: content }] : content,
+      stopReason: message.stopReason,
+    };
+  };
+  const persisted = history.flatMap((entry) => {
+    const message = comparable(messageOf(entry));
+    return message === null ? [] : [{ id: entry.id, message }];
+  });
+  const observed = lines.flatMap((line) => {
+    if (line.kind !== "event" || line.name !== "message_end") return [];
+    const message = comparable(record(line.data.message) ?? record(line.data.entry));
+    return message === null ? [] : [{ line, message }];
+  });
+  const byId = new Map(rebuilt.map((entry) => [entry.id, entry]));
+  const matches = new Map<PiLine, ChatEntry>();
+  // pi 按相同次序发出消息结束事件并追加历史。用前缀对历史后缀，只消费每条持久消息一次。
+  for (let length = Math.min(observed.length, persisted.length); length > 0; length -= 1) {
+    const tail = persisted.slice(-length);
+    if (!tail.every(({ message }, index) => isDeepStrictEqual(message, observed[index]!.message))) continue;
+    tail.forEach(({ id }, index) => {
+      const entry = byId.get(id);
+      if (entry !== undefined) matches.set(observed[index]!.line, entry);
+    });
+    break;
+  }
+  return matches;
 }
 
 /** 重建历史时的一轮运行：条目 id 就是本轮 turnId，状态在最后按终止原因收束。 */

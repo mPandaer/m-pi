@@ -20,7 +20,7 @@ import type { Config, NewSessionDefaults } from "../config.js";
 import type { Db } from "../db.js";
 import { getProject } from "../repositories/projects.js";
 import { getSession, insertSession, listSessions, markSessionRead, updateSession } from "../repositories/sessions.js";
-import { classifyRpcLine, RpcClientClosedError } from "../rpc/client.js";
+import { classifyRpcLine, RpcClientClosedError, type PiLine } from "../rpc/client.js";
 import {
   assertPiVersion,
   closePi,
@@ -30,7 +30,7 @@ import {
   type PiLauncher,
   type PiProcess,
 } from "../rpc/process.js";
-import { entriesToChat, readHistory, readState } from "./history.js";
+import { entriesToChat, matchStartupMessages, readHistory, readState } from "./history.js";
 import {
   compact as compactSession,
   fetchCommandTable,
@@ -47,9 +47,9 @@ import {
   dropTurnCandidate,
   finalizePending,
   reducePiLine,
-  settlePendingEntry,
   settleTurnAfterClose,
   type SessionViewState,
+  type StartupMatch,
 } from "./events.js";
 import { mergeCommands } from "../ws/app-commands.js";
 
@@ -138,6 +138,7 @@ interface RpcSession {
   pendingOps: PatchOp[];
   proc?: PiProcess;
   opening?: Promise<unknown>;
+  replayingStartup?: boolean;
   closingProcess?: Promise<void>;
   closing: boolean;
   flushTimer?: ReturnType<typeof setInterval>;
@@ -347,7 +348,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   };
 
   const emitOps = (session: RpcSession, force = false): void => {
-    if (!force && session.pendingOps.length === 0) return;
+    if (session.replayingStartup || (!force && session.pendingOps.length === 0)) return;
     const state = snapshotState(session);
     const ops: PatchOp[] = [{ op: "state.patch", state }];
     const merged = mergeCommands(session.view.commands, {
@@ -444,20 +445,15 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     });
   };
 
-  const handleLine = (session: RpcSession, line: string): void => {
-    const reportParseError = (raw: string): void => {
-      const detail = raw.slice(0, 200);
-      session.view.error = `pi 会话协议解析失败：${detail}`;
-      emitOps(session, true);
-    };
-    let value: unknown;
+  const decodeLine = (line: string): PiLine => {
     try {
-      value = JSON.parse(line);
+      return classifyRpcLine(JSON.parse(line) as unknown);
     } catch {
-      reportParseError(line);
-      return;
+      return { kind: "parse-error", raw: line };
     }
-    const decoded = classifyRpcLine(value);
+  };
+
+  const handleLine = (session: RpcSession, decoded: PiLine, startup?: StartupMatch): void => {
     if (decoded.kind === "response") {
       // 只接受 prompt 自己的请求 id，其他命令的响应不能占用系统行。
       if (
@@ -476,13 +472,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       return;
     }
     if (decoded.kind === "parse-error") {
-      reportParseError(decoded.raw);
+      session.view.error = `pi 会话协议解析失败：${decoded.raw.slice(0, 200)}`;
+      emitOps(session, true);
       return;
     }
 
     const { view } = session;
     const errorBefore = view.error;
-    const ops = reducePiLine(view, decoded);
+    const ops = reducePiLine(view, decoded, startup);
     if (ops.length > 0) session.pendingOps.push(...ops);
     // provider 错误在 message_end 上出现；立即持久化，避免随后被状态收束覆盖。
     if (view.error !== errorBefore && view.error !== null && getSession(db, session.id) !== null) {
@@ -531,7 +528,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (immediate) {
       emitOps(session, true);
       // 先推 view 再推列表变更，保证订阅中的前端先拿到新状态。
-      if (sessionsChanged) emitSessionsChanged();
+      if (sessionsChanged && !session.replayingStartup) emitSessionsChanged();
       return;
     }
     if (ops.length > 0) session.dirty = true;
@@ -577,7 +574,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (session.pendingOps.length > 0) emitOps(session, true);
   };
 
-  const startProcess = (session: RpcSession, sessionArgs: string[]): PiProcess => {
+  const startProcess = (
+    session: RpcSession, sessionArgs: string[], stage?: (line: PiLine) => boolean,
+  ): PiProcess => {
     mkdirSync(config.logDir, { recursive: true });
     startFlusher(session);
     const proc = spawnPi({
@@ -586,12 +585,16 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       sessionArgs,
       logPath: join(config.logDir, `${session.id}.log`),
       agentDir: config.piAgentDir,
-      onLine: (line) => handleLine(session, line),
+      onLine: (line) => {
+        if (session.proc !== proc) return;
+        const decoded = decodeLine(line);
+        if (stage?.(decoded) !== true) handleLine(session, decoded);
+      },
       onRequest: (id, type) => {
         if (type === "prompt") session.promptRequestId = id;
       },
       onExit: (code, signal) => {
-        handleExit(session, code, signal);
+        if (session.proc === proc) handleExit(session, code, signal);
         if (!session.closing && session.proc === proc) session.proc = undefined;
         void closePi(proc).catch(() => {});
       },
@@ -629,13 +632,20 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         throw new Error(`会话缺少 pi 会话文件：${id}`);
       }
       let proc: PiProcess | undefined;
+      let startup: PiLine[] | undefined = [];
+      let historyBoundary = 0;
       try {
         await version();
         proc = startProcess(session, [
           "--mode", "rpc", "--session", sessionFile,
           ...helperArgs(),
           ...trustArgs(session.projectPath),
-        ]);
+        ], (line) => {
+          if (startup === undefined) return false;
+          if (line.kind !== "response") startup.push(line);
+          else if (line.command === "get_entries" && line.success) historyBoundary = startup.length;
+          return true;
+        });
         const state = await readState(proc.client);
         session.sessionFile = state.sessionFile ?? sessionFile;
         const history = await readHistory(proc.client, undefined, state.leafId);
@@ -656,24 +666,57 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           }
         }
 
-        // 从这里到 view-rebuilt 没有 await：旧视图的待发操作全部作废，装上重建的
-        // 条目并推进 revision，客户端只能通过随后的快照拿到这个视图。
+        if (proc.exited || session.closing) throw new Error("pi 进程在重建期间关闭");
+        // 从这里到 view-rebuilt 没有 await。按线上顺序合并启动事件，整个新视图只由快照发布。
+        const staged = startup;
+        startup = undefined;
+        const messages = matchStartupMessages(staged.slice(0, historyBoundary), history.entries, rebuilt);
+        const turns = new Map<PiLine, ChatEntry>();
+        const turnById = new Map(rebuilt.filter((entry) => entry.type === "turn").map((turn) => [turn.id, turn]));
+        let start: PiLine | undefined;
+        let matchingTurn: ChatEntry | undefined;
+        let ambiguous = false;
+        for (const line of staged) {
+          if (line.kind !== "event") continue;
+          if (line.name === "agent_start" || line.name === "agent_settled") {
+            if (start !== undefined && matchingTurn !== undefined && !ambiguous) turns.set(start, matchingTurn);
+            start = line.name === "agent_start" ? line : undefined;
+            matchingTurn = undefined;
+            ambiguous = false;
+          }
+          const turn = turnById.get(messages.get(line)?.turnId ?? "");
+          if (start !== undefined && turn !== undefined) {
+            if (matchingTurn !== undefined && turn !== matchingTurn && !ambiguous) {
+              ambiguous = true;
+              console.warn(`[m-pi] 启动事件跨多个历史轮次，会话 ${id} 保留独立运行状态`);
+            }
+            matchingTurn = turn;
+          }
+        }
+        if (start !== undefined && matchingTurn !== undefined && !ambiguous) turns.set(start, matchingTurn);
+
         session.pendingOps = [];
+        session.view = createViewState();
         session.view.entries = rebuilt;
         session.view.cursor = history.cursor;
-        settlePendingEntry(session.view);
-        session.view.pendingExtensions = [];
-        session.view.sawAgentStart = false;
-        session.view.sawAgentSettled = false;
-        session.view.sawAssistantDelta = false;
-        session.view.currentTurnId = null;
-        session.view.stopRequest = null;
-        session.view.turnCandidate = null;
-        session.view.candidateTurnIds = [];
         session.view.error = row?.lastError ?? null;
+        session.replayingStartup = true;
+        try {
+          const persistedIds = new Set(history.entries.map((entry) => entry.id));
+          for (const line of staged) {
+            if (line.kind === "event" && line.name === "entry_appended") {
+              const id = record(line.data.entry)?.id;
+              if (typeof id === "string" && persistedIds.has(id)) continue;
+            }
+            handleLine(session, line, { persistedMessage: messages.get(line), persistedTurn: turns.get(line) });
+          }
+        } finally {
+          session.replayingStartup = false;
+        }
         applyCommandTable(session, commandTable);
         commitRebuild(session);
         emit({ type: "view-rebuilt", sessionId: id });
+        if (staged.length > 0) emitSessionsChanged();
       } catch (error) {
         session.view.error = errorMessage(error);
         if (proc !== undefined) {
@@ -700,7 +743,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
   const ensureRunning = async (id: string): Promise<RpcSession> => {
     const session = requireSession(id);
-    if (!session.closing && session.proc !== undefined && !session.proc.exited) {
+    if (session.opening === undefined && !session.closing && session.proc !== undefined && !session.proc.exited) {
       touch(session);
       return session;
     }
