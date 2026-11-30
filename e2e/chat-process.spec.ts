@@ -220,6 +220,11 @@ test("扩展独立运行的回答留在主对话，并带自己的执行过程",
   await expect(feed.getByText("已停止")).toBeVisible();
   const rebuildMarker = frames.length;
   await send(page, "续发延迟样例");
+  await expect.poll(() => frames.slice(rebuildMarker).some((frame) => (
+    frame.type === "snapshot" && frame.sessionId === sessionId
+  ))).toBe(true);
+  const released = await page.evaluate(async (id) => (await fetch(`/api/_e2e/release/${id}/resume`, { method: "POST" })).ok, sessionId);
+  expect(released).toBe(true);
   await expect(feed.getByText("流式回复")).toBeVisible();
 
   const rebuilt = frames.slice(rebuildMarker).find((frame) => frame.type === "snapshot" && frame.sessionId === sessionId);
@@ -671,6 +676,13 @@ for (const snapshotContainsReply of [false, true]) {
       }, sessionId);
     }
     await send(page, `续发${mode}样例`);
+    await expect.poll(() => frames.slice(marker).some((frame) => (
+      "sessionId" in frame && frame.sessionId === sessionId && (snapshotContainsReply
+        ? frame.type === "sessionUpdate" && frame.status === "running"
+        : frame.type === "snapshot")
+    ))).toBe(true);
+    const released = await page.evaluate(async (id) => (await fetch(`/api/_e2e/release/${id}/resume`, { method: "POST" })).ok, sessionId);
+    expect(released).toBe(true);
     if (snapshotContainsReply) {
       // 等续发完成再放行 resync，让权威快照确定包含新回复。
       await expect.poll(() => {
@@ -712,21 +724,11 @@ for (const snapshotContainsReply of [false, true]) {
       frame.type === "patch" ? frame.ops.filter((op) => op.op.startsWith("entry.")) : []);
     expect(entryPatchesBeforeSnapshot).toEqual([]);
     await expect(feed.getByText("流式回复", { exact: true })).toHaveCount(1);
-    if (snapshotContainsReply) {
-      expect(snapshot.entries.filter((entry) => entry.type === "assistant" && entry.text === "流式回复")
-        .map((entry) => entry.id)).toEqual([replyId]);
-      const duplicateOps = after.slice(firstSnapshot + 1).flatMap((frame) => frame.type === "patch"
-        ? frame.ops.filter((op) => ("entry" in op && op.entry.type === "assistant"
-          && (op.entry.id === replyId || /流式|回复/.test(op.entry.text)))
-          || (op.op === "entry.append" && (op.id === replyId || /流式|回复/.test(op.text)))) : []);
-      expect(duplicateOps).toEqual([]);
-    } else {
-      expect(snapshot.entries.some((entry) => entry.id === replyId)).toBe(false);
-      // 按回复 ID 识别第一条操作，包括无正文的 entry.begin 和单个增量。
+    // 显式屏障分别验证回复由整份快照或增量交付。两种交付共用上面的顺序和唯一性断言。
+    expect(snapshot.entries.some((entry) => entry.id === replyId)).toBe(snapshotContainsReply);
+    if (!snapshotContainsReply) {
       const firstReplyFrame = after.findIndex((frame) => frame.type === "patch" && frame.ops.some((op) =>
-        ("entry" in op && op.entry.id === replyId)
-        || ("id" in op && op.id === replyId)
-        || (op.op === "entry.append" && /流式|回复/.test(op.text)),
+        ("entry" in op && op.entry.id === replyId) || ("id" in op && op.id === replyId),
       ));
       expect(firstReplyFrame).toBeGreaterThan(firstSnapshot);
     }

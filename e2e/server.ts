@@ -331,11 +331,11 @@ const scenario = {
         { type: "agent_settled", aborted: false },
       ],
     },
-    ...[300, 1500].map((delayMs) => ({
+    ...["即时", "延迟"].map((mode) => ({
       match: "prompt",
-      matchMessage: delayMs === 300 ? "续发即时样例" : "续发延迟样例",
+      matchMessage: `续发${mode}样例`,
       response: { disposition: "accepted" },
-      delayMs,
+      releaseEvents: "resume",
       events: [{ type: "agent_start" }],
       delayedEvents: [
         { type: "message_start", message: { role: "assistant", content: [] } },
