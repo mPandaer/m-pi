@@ -423,6 +423,40 @@ it("重建失效的回复带着当前 revision 时只回确认", async () => {
   await ctx.close();
 });
 
+it("快照之后收到过期的 watch 失效，回复仍会换一份新快照", async () => {
+  const { ctx, server, socket, session } = await setup({ scenario: streamingScenario("/tmp") });
+  // 先发一条 prompt 让会话落库（markRead 才有东西可更新），再订阅拿到当时的快照。
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "第一问", clientMessageId: "c1" }));
+  for (let attempt = 0; attempt < 100 && ctx.manager.listSummaries().length === 0; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  expect(ctx.manager.listSummaries()).toHaveLength(1);
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  const snapshot = await nextOfType(socket, "snapshot");
+
+  // watch 带着过期的 revision：服务端标记失效，token 记下的就是刚才那份快照的 revision。
+  socket.send(JSON.stringify({
+    type: "watch", sessions: [{ sessionId: session.id, revision: snapshot.revision - 1 }],
+  }));
+  const invalid = await nextOfType(socket, "session.invalidate");
+  expect(invalid).toMatchObject({ sessionId: session.id, reason: "view-rebuilt" });
+  expect(typeof invalid.token).toBe("number");
+
+  // 普通更新把 revision 推前：失效之前发出的快照不覆盖这次恢复。
+  ctx.manager.markRead(session.id);
+  const advanced = ctx.manager.getRevision(session.id)!;
+  expect(advanced).toBeGreaterThan(snapshot.revision);
+
+  socket.send(JSON.stringify({
+    type: "resync", sessionId: session.id, knownRevision: snapshot.revision, token: invalid.token,
+  }));
+  const refreshed = await nextOfType(socket, "snapshot");
+  expect(refreshed.revision).toBe(advanced);
+
+  await server.close();
+  await ctx.close();
+});
+
 it("普通 resync 即使 revision 没变也要拿到快照", async () => {
   const { ctx, server, socket, session } = await setup({ scenario: streamingScenario("/tmp") });
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));

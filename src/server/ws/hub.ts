@@ -22,6 +22,18 @@ export interface WsHub {
 const MAX_HOT = 5;
 const MAX_TRACKED_INVALIDATIONS = 64;
 
+interface Invalidation {
+  sessionId: string;
+  /** 发失效时的会话 revision：之后发过的、不低于它的快照才算覆盖这次恢复。 */
+  revision: number;
+  served: boolean;
+  /**
+   * 失效之后是否已经发出覆盖它的整份快照。只认失效之后发出的快照：
+   * 失效之前发的那份正是客户端已经判为过期的那一份。
+   */
+  covered: boolean;
+}
+
 interface ConnectionState {
   socket: WebSocket;
   subscribedId: string | null;
@@ -31,10 +43,8 @@ interface ConnectionState {
   needsSnapshot: Set<string>;
   /** 待发送的视图同步：每次发送都用当时的权威视图，避免排队时拿旧快照。 */
   pendingSnapshots: Set<string>;
-  /** 本连接真正发过整份快照的最新 revision：重建失效的回复据此判断是否已经给过视图。 */
-  lastSnapshotRevision: Map<string, number>;
-  /** 已发出的重建失效：编号 → 会话与当时的 revision，用来把客户的 resync 与失效配对。 */
-  invalidations: Map<number, { sessionId: string; revision: number; served: boolean }>;
+  /** 已发出的重建失效：编号 → 会话、当时的 revision 与回复状态。 */
+  invalidations: Map<number, Invalidation>;
   nextInvalidation: number;
   lastSummaryAt: Map<string, number>;
   latestSummary: Map<string, SessionState>;
@@ -69,7 +79,14 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       ...snapshot,
     });
     state.outbound.noteSnapshot(sessionId, snapshot.revision);
-    state.lastSnapshotRevision.set(sessionId, snapshot.revision);
+    // 这次快照是在这些失效之后发出的：不低于失效 revision 的条目由此视为已覆盖。
+    for (const invalidation of state.invalidations.values()) {
+      if (!invalidation.covered
+        && invalidation.sessionId === sessionId
+        && snapshot.revision >= invalidation.revision) {
+        invalidation.covered = true;
+      }
+    }
   }
 
   function sendInvalidate(
@@ -120,6 +137,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       sessionId,
       revision: manager.getRevision(sessionId) ?? 0,
       served: false,
+      covered: false,
     });
     // 长连接只保留最近的一批失效记录。
     if (state.invalidations.size > MAX_TRACKED_INVALIDATIONS) {
@@ -135,7 +153,6 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state.hot.clear();
     state.needsSnapshot.clear();
     state.pendingSnapshots.clear();
-    state.lastSnapshotRevision.clear();
     state.invalidations.clear();
     state.latestSummary.clear();
     if (state.summaryTimer !== undefined) clearTimeout(state.summaryTimer);
@@ -563,9 +580,9 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       send(state, { type: "subscribed", sessionId, revision });
       return;
     }
-    // 失效之后已经给过整份快照（哪怕之后又推进了 revision）：这条恢复已经完成。
-    const sent = state.lastSnapshotRevision.get(sessionId);
-    if (sent !== undefined && sent >= invalidation.revision) return;
+    // 失效之后已经发过覆盖它的整份快照（哪怕之后又推进了 revision）：恢复已完成。
+    // 只认失效之后发出的快照，失效之前那份正是客户端判为过期的那一份。
+    if (invalidation.covered) return;
     queueSnapshot(state, sessionId);
   }
 
@@ -590,7 +607,6 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       protocolMismatch: false,
       needsSnapshot: new Set(),
       pendingSnapshots: new Set(),
-      lastSnapshotRevision: new Map(),
       invalidations: new Map(),
       nextInvalidation: 0,
       lastSummaryAt: new Map(),
