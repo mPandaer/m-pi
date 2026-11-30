@@ -3,6 +3,7 @@ import type WebSocket from "ws";
 import type { RawData } from "ws";
 import type {
   AppCommandAction,
+  PatchOp,
   SessionSnapshot,
   SessionState,
 } from "../../shared/session.js";
@@ -71,14 +72,19 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     }
   }
 
-  function sendSnapshot(state: ConnectionState, sessionId: string, snapshot: SessionSnapshot): void {
+  function noteClientView(state: ConnectionState, sessionId: string, revision: number): void {
+    state.outbound.noteSnapshot(sessionId, revision);
+    state.pendingSnapshots.delete(sessionId);
     state.needsSnapshot.delete(sessionId);
+  }
+
+  function sendSnapshot(state: ConnectionState, sessionId: string, snapshot: SessionSnapshot): void {
     send(state, {
       type: "snapshot",
       protocolVersion: PROTOCOL_VERSION,
       ...snapshot,
     });
-    state.outbound.noteSnapshot(sessionId, snapshot.revision);
+    noteClientView(state, sessionId, snapshot.revision);
     // 这次快照是在这些失效之后发出的：不低于失效 revision 的条目由此视为已覆盖。
     for (const invalidation of state.invalidations.values()) {
       if (!invalidation.covered
@@ -121,10 +127,13 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     sessionId: string,
     options: { skipIfPatched?: boolean } = {},
   ): void {
-    if (options.skipIfPatched === true
+    if (options.skipIfPatched === true && !state.needsSnapshot.has(sessionId)
       && state.outbound.lastSentRevision(sessionId) === manager.getRevision(sessionId)) {
       return;
     }
+    // 发送时取的快照会覆盖这里已有的待发操作与排空前到达的新操作。
+    state.needsSnapshot.add(sessionId);
+    state.outbound.drop(sessionId);
     state.pendingSnapshots.add(sessionId);
     flushPendingSnapshots(state);
   }
@@ -215,6 +224,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     if (event.type === "process-closed") {
       state.hot.delete(event.sessionId);
       state.needsSnapshot.delete(event.sessionId);
+      state.pendingSnapshots.delete(event.sessionId);
       state.outbound.drop(event.sessionId);
       if (state.subscribedId === event.sessionId) {
         state.subscribedId = null;
@@ -228,10 +238,12 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     // 未订阅的会话也推送状态摘要：左栏“需要操作”标记与通知依赖它。
     sendSummary(state, sessionId, sessionState);
 
-    const watching = state.subscribedId === sessionId || state.hot.has(sessionId);
-    if (!watching) return;
-    if (state.needsSnapshot.has(sessionId)) return;
-    if (ops.length === 0) return;
+    enqueuePatch(state, sessionId, ops, revision);
+  }
+
+  function enqueuePatch(state: ConnectionState, sessionId: string, ops: PatchOp[], revision: number): void {
+    if (state.subscribedId !== sessionId && !state.hot.has(sessionId)) return;
+    if (state.needsSnapshot.has(sessionId) || ops.length === 0) return;
     state.outbound.push(sessionId, ops, revision);
     state.outbound.flush();
   }
@@ -465,6 +477,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     }
     state.hot.delete(sessionId);
     state.needsSnapshot.delete(sessionId);
+    state.pendingSnapshots.delete(sessionId);
     state.outbound.drop(sessionId);
     send(state, { type: "sessionsChanged" });
   }
@@ -500,13 +513,10 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     }
     state.subscribedId = sessionId;
     state.outbound.setVisible(sessionId);
-    state.needsSnapshot.delete(sessionId);
-    // 这次订阅自己就会给出视图：重建排队中的恢复快照作废。
-    state.pendingSnapshots.delete(sessionId);
     const serverRevision = manager.getRevision(sessionId) ?? opened.revision;
     // 只有客户端明确声明已知 revision 且一致时才走快路径；否则必须发完整快照。
     if (knownRevision !== undefined && knownRevision === serverRevision) {
-      state.outbound.noteSnapshot(sessionId, serverRevision);
+      noteClientView(state, sessionId, serverRevision);
       send(state, { type: "subscribed", sessionId, revision: serverRevision });
       return;
     }
@@ -540,8 +550,9 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
         continue;
       }
       next.add(item.sessionId);
-      state.needsSnapshot.delete(item.sessionId);
-      state.outbound.noteSnapshot(item.sessionId, revision);
+      if (item.revision === revision || !state.needsSnapshot.has(item.sessionId)) {
+        noteClientView(state, item.sessionId, revision);
+      }
     }
     state.hot = next;
     state.outbound.setHot([...next]);
@@ -575,8 +586,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     const revision = manager.getRevision(sessionId);
     // 客户端已经持有这一份视图：确认同步即可，不再重发整份快照。
     if (knownRevision !== undefined && revision !== null && knownRevision === revision) {
-      state.needsSnapshot.delete(sessionId);
-      state.outbound.noteSnapshot(sessionId, revision);
+      noteClientView(state, sessionId, revision);
       send(state, { type: "subscribed", sessionId, revision });
       return;
     }
@@ -594,8 +604,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     }
     const entry = snapshot.entries.find((item) => item.id === id);
     if (entry === undefined) return;
-    state.outbound.push(sessionId, [{ op: "entry.replace", entry }], snapshot.revision);
-    state.outbound.flush();
+    enqueuePatch(state, sessionId, [{ op: "entry.replace", entry }], snapshot.revision);
   }
 
   function connect(socket: WebSocket, _request: FastifyRequest): void {

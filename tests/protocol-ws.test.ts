@@ -637,3 +637,61 @@ it("同一进程内断线重连只恢复一次视图", async () => {
   await server.close();
   await ctx.close();
 });
+
+it.each(["reply", "entry.sync"])("背压中重新订阅的重建快照先于 %s，排空后 revision 连续", async (source) => {
+  let bytes = 0;
+  let onBufferedRead: (() => void) | undefined;
+  const { ctx, server, socket, session } = await setup({
+    scenario: streamingScenario("/tmp"),
+    outboundOptions: { bufferedAmount: () => { onBufferedRead?.(); return bytes; } },
+  });
+  try {
+    socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+    const old = await nextOfType(socket, "snapshot");
+    await stopFirstTurn(socket, session.id);
+    bytes = 2 * 1024 * 1024;
+    writeFileSync(join(ctx.dir, "scenario.json"), JSON.stringify(recordedScenario("/tmp")));
+    await ctx.manager.open(session.id);
+    await nextOfType(socket, "session.invalidate");
+
+    socket.send(JSON.stringify({ type: "unsubscribe" }));
+    let opened!: () => void;
+    const subscribeOpen = new Promise<void>((resolve) => { opened = resolve; });
+    // 确认 subscribe 已走完 open，并进入队列水位检查。其他定时器探测不作为订阅屏障。
+    const originalOpen = ctx.manager.open;
+    ctx.manager.open = async (id) => {
+      const snapshot = await originalOpen(id);
+      onBufferedRead = () => { onBufferedRead = undefined; opened(); };
+      return snapshot;
+    };
+    socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id, knownRevision: old.revision }));
+    await subscribeOpen;
+    ctx.manager.open = originalOpen;
+    if (source === "reply") {
+      await ctx.manager.prompt(session.id, "第二问", "blocked");
+    } else {
+      socket.send(JSON.stringify({ type: "entry.sync", sessionId: session.id, id: "p2" }));
+      socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+      await nextOfType(socket, "hello");
+    }
+    const authoritative = ctx.manager.getSnapshot(session.id)!;
+    bytes = 0;
+    for (;;) {
+      const frame = await nextMessage(socket);
+      if (frame.sessionId !== session.id || (frame.type !== "snapshot" && frame.type !== "patch")) continue;
+      expect(frame.type).toBe("snapshot");
+      expect(frame.revision).toBe(authoritative.revision);
+      expect(frame.entries).toEqual(authoritative.entries);
+      if (source === "reply") expect(frame.entries.filter((entry: any) => entry.text === "第二答")).toHaveLength(1);
+      break;
+    }
+    await ctx.manager.prompt(session.id, "再发送", "drained");
+    const { patches } = await patchesUntil(socket, (frame) => frame.ops.some(
+      (op: any) => op.entry?.id === "user-drained",
+    ), authoritative.revision);
+    expect(patches.every((frame) => frame.sessionId === session.id)).toBe(true);
+  } finally {
+    await server.close();
+    await ctx.close();
+  }
+});
