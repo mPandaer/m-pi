@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatEntry, CommandInfo, SessionStatus } from "@shared/session.js";
 import { useScrollActivity } from "../hooks/useScrollActivity.js";
 import { useAutoScroll } from "../hooks/useAutoScroll.js";
+import type { StopStatus } from "../store/session.js";
 import { ChatEntryView } from "./ChatEntryView.js";
 import { Composer } from "./Composer.js";
 import { PathFloat } from "./PathFloat.js";
@@ -27,6 +28,10 @@ export interface ChatViewProps {
   onRunCommand?: (name: string, args: string) => void;
   onOpenModel?: (anchor?: ModelAnchor) => void;
   onOpenThinking?: (anchor?: ModelAnchor) => void;
+  /** 当前会话的停止状态；`null` 表示没有待确认的停止请求。 */
+  stopStatus?: StopStatus | null;
+  /** 连接是否可用；不可用时禁用发送与停止。 */
+  connected?: boolean;
 }
 
 export function ChatView({
@@ -43,6 +48,8 @@ export function ChatView({
   onRunCommand,
   onOpenModel,
   onOpenThinking,
+  stopStatus = null,
+  connected = true,
 }: ChatViewProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -149,6 +156,8 @@ export function ChatView({
           {...(commands === undefined ? {} : { commands })}
           onSend={handleSend}
           onStop={onStop ?? (() => undefined)}
+          stopStatus={stopStatus}
+          connected={connected}
           {...(onRunCommand === undefined ? {} : { onRunCommand })}
           {...(onOpenModel === undefined ? {} : { onOpenModel })}
           {...(onOpenThinking === undefined ? {} : { onOpenThinking })}

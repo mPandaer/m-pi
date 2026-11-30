@@ -60,6 +60,8 @@ const DEFAULT_MODEL_FALLBACK = "默认模型不可用，已回退 pi 默认";
 
 export type ManagerEvent =
   | { type: "ops"; sessionId: string; revision: number; ops: PatchOp[]; state: SessionState }
+  /** 条目整体按 pi 的历史重建：订阅者必须用新快照替换旧视图，不能沿用旧条目操作。 */
+  | { type: "view-rebuilt"; sessionId: string }
   | { type: "process-closed"; sessionId: string }
   | { type: "sessions-changed" };
 
@@ -246,6 +248,11 @@ export function normalizeModelState(raw: unknown): ModelState {
       ? source.currentThinkingLevel
       : null,
   };
+}
+
+/** 条目操作：整体换条目前必须丢弃，其余操作（state/commands）与条目无关。 */
+function isEntryOp(op: PatchOp): boolean {
+  return op.op.startsWith("entry.");
 }
 
 function truncateTitle(text: string): string {
@@ -636,6 +643,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         const state = await readState(proc.client);
         session.sessionFile = state.sessionFile ?? sessionFile;
         const history = await readHistory(proc.client, undefined, state.leafId);
+        // 整体换条目：旧视图待发的条目操作属于被替换的条目，不能补进新视图。
+        session.pendingOps = session.pendingOps.filter((op) => !isEntryOp(op));
         session.view.entries = entriesToChat(history.entries);
         session.view.cursor = history.cursor;
         settlePendingEntry(session.view);
@@ -661,7 +670,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
             // 写回仍失败时保留 pending，下次打开再试。
           }
         }
+        // 先提交重建后的视图并推进 revision，再通知订阅者整体换过条目。
         emitOps(session, true);
+        emit({ type: "view-rebuilt", sessionId: id });
       } catch (error) {
         session.view.error = errorMessage(error);
         if (proc !== undefined) {

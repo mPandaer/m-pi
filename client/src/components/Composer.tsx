@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 import type { CommandInfo, ModelState, SessionStatus } from "@shared/session.js";
 import { APP_COMMANDS } from "@shared/commands.js";
 import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
-import { useSessionStore } from "../store/session.js";
+import { useSessionStore, type StopStatus } from "../store/session.js";
 import { CommandPalette } from "./CommandPalette.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 
@@ -40,6 +40,10 @@ export interface ComposerProps {
   onOpenModel?(anchor?: ModelAnchor): void;
   /** 打开思考级别选择器；参数为触发按钮的视口位置。 */
   onOpenThinking?(anchor?: ModelAnchor): void;
+  /** 当前会话的停止状态；`null` 表示没有待确认的停止请求。 */
+  stopStatus?: StopStatus | null;
+  /** 连接是否可用；不可用时禁用发送与停止。 */
+  connected?: boolean;
   /** 测试注入：读取模型状态；缺省使用共享 store 的 `loadModelState`。 */
   loadModelState?(sessionId: string): Promise<ModelState>;
 }
@@ -60,6 +64,8 @@ export function Composer({
   onRunCommand,
   onOpenModel,
   onOpenThinking,
+  stopStatus = null,
+  connected = true,
   loadModelState,
 }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(sessionId));
@@ -77,6 +83,11 @@ export function Composer({
   const chipRef = useRef<HTMLButtonElement | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
   const running = status === "running";
+  // 停止请求待确认时不能再发送或重复停止；断线后只能显示结果未知。
+  const stopping = stopStatus !== null;
+  const stopLabel = stopStatus === "unknown"
+    ? "停止状态未知"
+    : stopStatus === "requested" ? "正在停止" : "停止";
 
   const modelParts: string[] = [];
   if (modelState?.current != null) {
@@ -208,7 +219,7 @@ export function Composer({
   }
 
   function send(): void {
-    if (running) return;
+    if (running || stopping || !connected) return;
     if (text.trim() === "") return;
 
     const token = firstToken(text);
@@ -302,7 +313,7 @@ export function Composer({
     if (event.key !== "Enter" || event.shiftKey) return;
     if (composingRef.current || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    if (running) return;
+    if (running || stopping) return;
     send();
   }
 
@@ -321,7 +332,7 @@ export function Composer({
           ref={textareaRef}
           value={text}
           rows={1}
-          readOnly={running}
+          readOnly={running || stopping}
           aria-label="输入消息"
           placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"
           onChange={(event) => {
@@ -377,21 +388,22 @@ export function Composer({
                 {modelText}
               </button>
             )}
-            {running ? (
+            {running || stopping ? (
               <button
                 type="button"
-                aria-label="停止"
+                aria-label={stopLabel}
                 onClick={onStop}
-                className="rounded-md border border-red-800 bg-red-950/60 px-3 py-1 text-xs font-medium text-red-200 transition hover:bg-red-900"
+                disabled={stopping || !connected}
+                className="rounded-md border border-red-800 bg-red-950/60 px-3 py-1 text-xs font-medium text-red-200 transition hover:bg-red-900 disabled:cursor-not-allowed disabled:border-[var(--mpi-border)] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
-                停止
+                {stopLabel}
               </button>
             ) : (
               <button
                 type="button"
                 aria-label="发送"
                 onClick={send}
-                disabled={text.trim() === ""}
+                disabled={text.trim() === "" || !connected}
                 className="rounded-md bg-[var(--mpi-action)] px-3 py-1 text-xs font-medium text-white transition hover:bg-[#3c68bf] disabled:cursor-not-allowed disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
                 发送

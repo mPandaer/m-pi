@@ -151,7 +151,12 @@ export function AppShell() {
   const closeSession = useSessionStore((state) => state.closeSession);
   const commandResult = useSessionStore((state) => state.commandResult);
   const clearCommandResult = useSessionStore((state) => state.clearCommandResult);
+  const stopRequest = useSessionStore((state) => state.stopRequest);
   const needsAction = useAppStore((state) => state.needsAction);
+
+  const stopStatus = stopRequest !== null && stopRequest.sessionId === selectedSessionId
+    ? stopRequest.status
+    : null;
 
   const needsActionIds = useMemo(() => {
     const ids = new Set<string>();
@@ -640,6 +645,8 @@ export function AppShell() {
               onReconnect={() => reconnectSession(selectedSession.id)}
               onSend={sendMessage}
               onStop={abort}
+              stopStatus={stopStatus}
+              connected={connection === "open"}
               onRunCommand={runCommand}
               onOpenModel={openModelPicker}
               onOpenThinking={openModelPicker}

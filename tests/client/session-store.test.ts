@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { SessionSnapshot } from "@shared/session.js";
+import type { ChatEntry, SessionSnapshot, TurnState } from "@shared/session.js";
 import type { SessionSummary } from "@shared/types.js";
 import type { ClientMessage } from "@shared/ws.js";
 import { useAppStore } from "../../client/src/store/app.js";
 import { createSessionStore, useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
-import type { SessionSocket } from "../../client/src/lib/socket.js";
+import type { ConnectionStatus, SessionSocket, SocketHandlers } from "../../client/src/lib/socket.js";
 
 function setStoreView(
   store: ReturnType<typeof createSessionStore>,
@@ -16,6 +16,13 @@ function setStoreView(
     visibleId: view.sessionId,
     hot: [view.sessionId],
   });
+}
+
+/** 带一条轮次条目的快照，用来断言停止请求的同一轮证据。 */
+function makeSnapshotWithTurn(turnState: TurnState, revision = 1, turnId = "turn-1"): SessionSnapshot {
+  const snapshot = makeSnapshot(revision);
+  const entry: ChatEntry = { id: turnId, type: "turn", text: "", turnState };
+  return { ...snapshot, entries: [entry] };
 }
 
 function makeSnapshot(revision = 1, title = "标题"): SessionSnapshot {
@@ -74,6 +81,18 @@ function createStore(sent: ClientMessage[] = []) {
   return createSessionStore({ createSocket: () => fakeSocket(sent) });
 }
 
+/** 记录 socket 回调，用来模拟链路断开与恢复。 */
+function createStoreWithStatus(sent: ClientMessage[] = []) {
+  const status: { current: ((value: ConnectionStatus) => void) | null } = { current: null };
+  const store = createSessionStore({
+    createSocket: (handlers: SocketHandlers) => {
+      status.current = handlers.onStatus;
+      return fakeSocket(sent);
+    },
+  });
+  return { store, status };
+}
+
 beforeEach(() => {
   useSessionStore.setState({
     views: new Map(),
@@ -84,6 +103,7 @@ beforeEach(() => {
     error: null,
     pendingPromptUnknown: false,
     commandResult: null,
+    stopRequest: null,
   });
   useAppStore.setState({
     projects: [],
@@ -329,4 +349,86 @@ it("commandResult 按 requestId 关联命令，消费后清空待处理项", () 
   });
   store.getState().clearCommandResult();
   expect(store.getState().commandResult).toBeNull();
+});
+
+it("停止请求只发送一次，断线标记未知，同步后按同一轮证据清理", () => {
+  const sent: ClientMessage[] = [];
+  const { store, status } = createStoreWithStatus(sent);
+  store.setState({ connection: "open" });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 1) });
+
+  expect(store.getState().abort()).toBe(true);
+  expect(store.getState().stopRequest).toEqual({
+    sessionId: "s1", turnId: "turn-1", status: "requested",
+  });
+  expect(sent.filter((message) => message.type === "abort")).toHaveLength(1);
+
+  // 同一轮还在停止中：重复点击不再发送。
+  expect(store.getState().abort()).toBe(false);
+  expect(sent.filter((message) => message.type === "abort")).toHaveLength(1);
+
+  // 服务端还没把这一轮标成 stopping：无关补丁不清掉等待中的请求。
+  store.getState().handleMessage({
+    type: "patch", protocolVersion: 2, sessionId: "s1", baseRevision: 1, revision: 2,
+    ops: [{ op: "state.patch", state: { title: "改名" } }],
+  });
+  expect(store.getState().stopRequest).toMatchObject({ turnId: "turn-1", status: "requested" });
+
+  status.current?.("reconnecting");
+  expect(store.getState().stopRequest).toMatchObject({ turnId: "turn-1", status: "unknown" });
+
+  // 连接恢复但还没拿到权威视图：仍是未知，也不会自动重发。
+  status.current?.("open");
+  expect(store.getState().stopRequest).toMatchObject({ status: "unknown" });
+  expect(sent.filter((message) => message.type === "abort")).toHaveLength(1);
+
+  // 快照给出同一轮的服务器状态：停止已收束，请求清空。
+  store.getState().handleMessage({
+    type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("stopped", 5),
+  });
+  expect(store.getState().stopRequest).toBeNull();
+});
+
+it("停止与发送都要求连接打开且视图已同步", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 1) });
+  // 连接未打开：停止不发送。
+  expect(store.getState().abort()).toBe(false);
+  expect(sent.filter((message) => message.type === "abort")).toEqual([]);
+
+  // 已连接但视图失效：发送与停止都不做，等快照同步。
+  setStoreView(store, { ...makeSnapshot(2), state: { ...makeSnapshot(2).state, status: "completed-read" } });
+  store.setState({
+    connection: "open",
+    views: new Map([["s1", { ...store.getState().views.get("s1")!, status: "stale" }]]),
+  });
+  expect(store.getState().sendMessage("还没同步")).toBe(false);
+  expect(sent.filter((message) => message.type === "prompt")).toEqual([]);
+
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 3) });
+  store.setState({
+    views: new Map([["s1", { ...store.getState().views.get("s1")!, status: "stale" }]]),
+  });
+  expect(store.getState().abort()).toBe(false);
+  expect(sent.filter((message) => message.type === "abort")).toEqual([]);
+});
+
+it("其他会话的快照与补丁不接管当前会话的停止请求", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  store.setState({ connection: "open" });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 1) });
+  expect(store.getState().abort()).toBe(true);
+
+  store.getState().handleMessage({
+    type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 1, "turn-2"), sessionId: "s2",
+  });
+  expect(store.getState().stopRequest).toMatchObject({ sessionId: "s1", turnId: "turn-1" });
+
+  store.getState().handleMessage({
+    type: "patch", protocolVersion: 2, sessionId: "s2", baseRevision: 1, revision: 2,
+    ops: [{ op: "state.patch", state: { title: "s2 标题" } }],
+  });
+  expect(store.getState().stopRequest).toMatchObject({ sessionId: "s1", turnId: "turn-1" });
 });

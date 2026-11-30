@@ -110,10 +110,33 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state.summaryTimer.unref?.();
   }
 
+  /**
+   * 服务端整体换了条目：旧队列里的条目操作属于被替换的视图，全部作废。
+   * 可见会话立刻用权威快照替换；后台会话只标记失效，等客户端按需重同步。
+   * 链路拥塞时不推快照，只发失效并暂缓该会话的增量，重同步时再返回权威视图。
+   */
+  function handleViewRebuilt(state: ConnectionState, sessionId: string): void {
+    state.outbound.drop(sessionId);
+    if (state.subscribedId !== sessionId && !state.hot.has(sessionId)) return;
+    if (state.subscribedId === sessionId && !state.outbound.isBackpressured()) {
+      const snapshot = manager.getSnapshot(sessionId);
+      if (snapshot !== null) {
+        sendSnapshot(state, sessionId, snapshot);
+        return;
+      }
+    }
+    state.needsSnapshot.add(sessionId);
+    sendInvalidate(state, sessionId, "view-rebuilt");
+  }
+
   function handleManagerEvent(state: ConnectionState, event: ManagerEvent): void {
     if (active !== state) return;
     if (event.type === "sessions-changed") {
       send(state, { type: "sessionsChanged" });
+      return;
+    }
+    if (event.type === "view-rebuilt") {
+      handleViewRebuilt(state, event.sessionId);
       return;
     }
     if (event.type === "process-closed") {

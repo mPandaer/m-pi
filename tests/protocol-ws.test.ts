@@ -1,4 +1,5 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { login, makeTestContext } from "./helpers/app.js";
@@ -23,8 +24,11 @@ function scenario(dir: string) {
   };
 }
 
-async function setup() {
-  const ctx = makeTestContext({ scenario: scenario("/tmp") });
+async function setup(options: { scenario?: unknown; outboundOptions?: Record<string, unknown> } = {}) {
+  const ctx = makeTestContext({
+    scenario: options.scenario ?? scenario("/tmp"),
+    ...(options.outboundOptions === undefined ? {} : { outboundOptions: options.outboundOptions }),
+  });
   const project = `${ctx.dir}/project`;
   mkdirSync(project);
   insertProject(ctx.db, { path: project, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
@@ -35,7 +39,110 @@ async function setup() {
   await nextMessage(socket); // sessionsChanged
   socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
   await nextOfType(socket, "hello");
-  return { ctx, server, socket, session };
+  return { ctx, server, socket, session, cookie };
+}
+
+/** 一台 pi 进程的场景：prompt 直接在同一个连接里继续，abort 按真实 pi 的确认收尾。 */
+function streamingScenario(dir: string, entries: unknown[] = []) {
+  return {
+    version: "1.6.0",
+    state: { sessionFile: `${dir}/s.jsonl`, leafId: null },
+    entries,
+    steps: [
+      {
+        match: "prompt",
+        matchMessage: "第一问",
+        response: { disposition: "accepted" },
+        events: [
+          { type: "agent_start" },
+          { type: "message_start", message: { role: "assistant", content: [] } },
+          { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "先读" } },
+        ],
+      },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+    ],
+  };
+}
+
+/** pi 已把这一轮写进会话文件：条目 ID 与实时视图的临时 ID 完全不同。 */
+function recordedScenario(dir: string, callsFile?: string) {
+  return {
+    version: "1.6.0",
+    state: { sessionFile: `${dir}/s.jsonl`, leafId: null },
+    entries: [
+      { id: "p1", type: "message", message: { role: "user", content: "第一问" } },
+      {
+        id: "p2",
+        type: "message",
+        message: { role: "assistant", content: [{ type: "text", text: "先读" }], stopReason: "stop" },
+      },
+    ],
+    ...(callsFile === undefined ? {} : { callsFile }),
+    steps: [
+      {
+        match: "prompt",
+        matchMessage: "第二问",
+        response: { disposition: "accepted" },
+        events: [
+          { type: "agent_start" },
+          {
+            type: "message_end",
+            message: { role: "assistant", content: [{ type: "text", text: "第二答" }], stopReason: "stop" },
+          },
+          { type: "agent_settled" },
+        ],
+      },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+    ],
+  };
+}
+
+/** 收集轮次状态直到满足条件；每次调用只看此后的补丁。 */
+async function turnStatesUntil(
+  socket: import("ws").default,
+  done: (states: string[]) => boolean,
+): Promise<string[]> {
+  const states: string[] = [];
+  for (;;) {
+    const message = await nextMessage(socket);
+    if (message?.type !== "patch") continue;
+    for (const op of message.ops) {
+      if (op.entry?.type === "turn" && typeof op.entry.turnState === "string") {
+        states.push(op.entry.turnState);
+      }
+    }
+    if (done(states)) return states;
+  }
+}
+
+/** 依次读帧，遇到 view-rebuilt 失效就 resync，直到拿到该会话的权威快照。 */
+async function snapshotAfterRebuild(
+  socket: import("ws").default,
+  sessionId: string,
+): Promise<{ snapshot: any; invalidations: any[] }> {
+  const invalidations: any[] = [];
+  for (;;) {
+    const message = await nextMessage(socket);
+    if (message?.type === "snapshot" && message.sessionId === sessionId) {
+      return { snapshot: message, invalidations };
+    }
+    if (message?.type === "session.invalidate" && message.sessionId === sessionId) {
+      invalidations.push(message);
+      socket.send(JSON.stringify({ type: "resync", sessionId }));
+    }
+  }
+}
+
+/** 走完「prompt 第一问 → 停止」，返回停止后的轮次状态。 */
+async function stopFirstTurn(
+  socket: import("ws").default,
+  sessionId: string,
+): Promise<void> {
+  socket.send(JSON.stringify({ type: "prompt", sessionId, text: "第一问", clientMessageId: "c1" }));
+  await turnStatesUntil(socket, (states) => states.includes("running"));
+  socket.send(JSON.stringify({ type: "abort", sessionId }));
+  expect(await turnStatesUntil(socket, (states) => states[states.length - 1] === "stopped"))
+    .toEqual(["stopping", "stopped"]);
 }
 
 async function patchesUntil(
@@ -164,6 +271,104 @@ it("队列溢出时发 invalidate，resync 后重新拿到 snapshot", async () =
   socket.send(JSON.stringify({ type: "resync", sessionId: session.id }));
   const again = await nextOfType(socket, "snapshot");
   expect(again.sessionId).toBe(session.id);
+  await server.close();
+  await ctx.close();
+});
+
+it("停止后原连接立即继续发送：服务端重建的历史先以快照替换旧视图，后续补丁从快照续接", async () => {
+  const { ctx, server, socket, session } = await setup({ scenario: streamingScenario("/tmp") });
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  await nextOfType(socket, "snapshot");
+  await stopFirstTurn(socket, session.id);
+
+  // pi 把这一轮写进了会话文件；下一次 open 会整体换条目。
+  writeFileSync(join(ctx.dir, "scenario.json"), JSON.stringify(recordedScenario("/tmp")));
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "第二问", clientMessageId: "c2" }));
+
+  const { snapshot, invalidations } = await snapshotAfterRebuild(socket, session.id);
+  expect(invalidations.every((item) => item.reason === "view-rebuilt")).toBe(true);
+
+  // 旧视图的临时条目（user-c1 / assistant-<uuid> / turn-<uuid>）全部被 pi 的 ID 取代。
+  expect(snapshot.entries.map((entry: any) => entry.id)).toEqual(["p1", "turn-p1", "p2"]);
+  expect(snapshot.entries.find((entry: any) => entry.id === "p1")).toMatchObject({
+    type: "user", text: "第一问", turnId: "turn-p1",
+  });
+  expect(snapshot.entries.find((entry: any) => entry.id === "turn-p1")).toMatchObject({
+    type: "turn", turnState: "completed",
+  });
+
+  // 重建后的增量以快照为基准续接。
+  const patch = await nextOfType(socket, "patch");
+  expect(patch.baseRevision).toBe(snapshot.revision);
+  expect(patch.ops.some((op: any) => op.op === "entry.upsert" && op.entry.id === "user-c2")).toBe(true);
+
+  await server.close();
+  await ctx.close();
+});
+
+it("重建遇到背压时先发失效，resync 返回当时的权威视图", async () => {
+  const buffered = { value: 0 };
+  const { ctx, server, socket, session } = await setup({
+    scenario: streamingScenario("/tmp"),
+    outboundOptions: { bufferedAmount: () => buffered.value },
+  });
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  await nextOfType(socket, "snapshot");
+  await stopFirstTurn(socket, session.id);
+
+  buffered.value = 2 * 1024 * 1024;
+  writeFileSync(join(ctx.dir, "scenario.json"), JSON.stringify(recordedScenario("/tmp")));
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "第二问", clientMessageId: "c2" }));
+
+  const invalid = await nextOfType(socket, "session.invalidate");
+  expect(invalid).toMatchObject({ sessionId: session.id, reason: "view-rebuilt" });
+
+  // 冲掉积压后，重同步拿到的是当时的权威视图。
+  buffered.value = 0;
+  socket.send(JSON.stringify({ type: "resync", sessionId: session.id }));
+  const snapshot = await nextOfType(socket, "snapshot");
+  const ids = snapshot.entries.map((entry: any) => entry.id);
+  // 重建的 pi 条目在队列最前，旧视图的临时条目（user-c1）已不在其中。
+  expect(ids.slice(0, 3)).toEqual(["p1", "turn-p1", "p2"]);
+  expect(ids).not.toContain("user-c1");
+
+  await server.close();
+  await ctx.close();
+});
+
+it("同一进程内断线重连只恢复一次视图", async () => {
+  const { ctx, server, socket, session, cookie } = await setup({
+    scenario: recordedScenario("/tmp", "calls.jsonl"),
+  });
+  // 先结束 create 起的进程：订阅时的 open 会按 pi 的记录重建一次视图。
+  await ctx.manager.abort(session.id);
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  const first = await nextOfType(socket, "snapshot");
+  expect(first.entries.map((entry: any) => entry.id)).toEqual(["p1", "turn-p1", "p2"]);
+
+  const closed = new Promise((resolve) => socket.on("close", resolve));
+  socket.close();
+  await closed;
+
+  const again = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
+  await nextMessage(again); // sessionsChanged
+  again.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  await nextOfType(again, "hello");
+  again.send(JSON.stringify({
+    type: "subscribe", sessionId: session.id, knownRevision: first.revision,
+  }));
+  const subscribed = await nextOfType(again, "subscribed");
+  expect(subscribed).toMatchObject({ sessionId: session.id, revision: first.revision });
+
+  // 视图只在打开进程时恢复一次，重连命中已同步的 revision。
+  const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
+    .trim().split("\n").filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as { method: string });
+  expect(calls.filter((call) => call.method === "get_entries")).toHaveLength(1);
+  expect(ctx.manager.getSnapshot(session.id)!.entries.map((entry) => entry.id))
+    .toEqual(["p1", "turn-p1", "p2"]);
+
+  again.close();
   await server.close();
   await ctx.close();
 });
