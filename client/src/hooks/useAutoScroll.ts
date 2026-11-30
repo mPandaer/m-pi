@@ -161,9 +161,7 @@ export function useAutoScroll<T extends HTMLElement>(
     const next = distanceFromBottom(element) < BOTTOM_THRESHOLD;
     atBottomRef.current = next;
     setAtBottom(next);
-    // 内容瞬间塌缩（重渲染中间态）会触发一次位置跳变，浏览器还会把 scrollTop
-    // 夹到 0：这不是用户滚动，锚点要留着，等行回来再对齐。
-    if (element.scrollHeight + ANCHOR_EPSILON < heightRef.current) return;
+    // 虚拟列表的测高可以降低总高度，此时仍要记录滚动后真正相交的行。
     anchorRef.current = next ? null : captureAnchor(element);
     revealedRef.current = null;
     if (next) heightRef.current = element.scrollHeight;

@@ -234,9 +234,7 @@ test("虚拟列表：展开视口上方的执行过程后锚点仍在视口内",
   expect(restored!.intersects).toBe(true);
 });
 
-// 未修：折叠瞬间虚拟列表内容塌缩，浏览器把 scrollTop 夹到 0，锚点在这一帧之后
-// 就对不上摘要（实测摘要停在 74px，见 task-6-report.md 修复轮 3 的定位记录）。
-test.fixme("虚拟列表：折叠后锚点回落到摘要，摘要挂在视口内", async ({ page }) => {
+test("虚拟列表：折叠后锚点回落到摘要，摘要挂在视口内", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await login(page);
   await ensureProject(page);
@@ -255,19 +253,21 @@ test.fixme("虚拟列表：折叠后锚点回落到摘要，摘要挂在视口�
   await process.click();
   const child = feed.locator(`[data-chat-parent-id="${processId}"]`).first();
   await expect(child).toHaveCount(1);
+  await expect(process).toHaveAttribute("aria-expanded", "true");
   const childId = (await child.evaluate((node) => node.getAttribute("data-chat-row-id")))!;
 
-  // 把过程子行滚到视口顶端：这一行成为阅读锚点。
-  await feed.evaluate((element, id) => {
-    const row = element.querySelector<HTMLElement>(`[data-chat-row-id="${id}"]`)!;
-    element.scrollTop += row.getBoundingClientRect().top - element.getBoundingClientRect().top;
-  }, childId);
-  await page.waitForTimeout(80);
-  const anchor = await anchorRow(page);
-  expect(anchor.id).toBe(childId);
+  // 让视口顶端落在子行内部，留出亚像素取整的余量。
+  await feed.hover();
+  const childBox = await rowById(page, childId);
+  await page.mouse.wheel(0, childBox!.top + 8);
+  await expect.poll(async () => (await rows(page)).find((row) => row.intersects))
+    .toMatchObject({ id: childId, parentId: processId });
 
-  // 折叠：子行消失，锚点回落到所属摘要，摘要必须挂在视口顶端。
-  await process.click();
+  // 用键盘激活仍有焦点的摘要，避免 Locator.click 先把视口滚到摘要。
+  await expect(process).toBeFocused();
+  await page.keyboard.press("Enter");
+  // 折叠后子行消失，所属摘要必须挂在视口顶端。
+  await expect(process).toHaveAttribute("aria-expanded", "false");
   await expect(feed.locator(`[data-chat-parent-id="${processId}"]`)).toHaveCount(0);
   await expect
     .poll(async () => {
