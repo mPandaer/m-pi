@@ -157,6 +157,8 @@ export function AppShell() {
   const stopStatus = stopRequest !== null && stopRequest.sessionId === selectedSessionId
     ? stopRequest.status
     : null;
+  // 视图已同步才算可操作：传输 `open` 只说明链路在，不代表这份视图是权威的。
+  const viewReady = connection === "open" && view !== null && view.status === "synced";
 
   const needsActionIds = useMemo(() => {
     const ids = new Set<string>();
@@ -601,6 +603,8 @@ export function AppShell() {
             status={headerStatus}
             error={snapshotMatches ? view.state.error : selectedSession.lastError}
             onOpenModel={openModelPicker}
+            stopStatus={stopStatus}
+            stopReady={viewReady}
             onStop={() => abort()}
             onReconnect={() => reconnectSession(selectedSession.id)}
             onRename={() => handleRenameSession(selectedSession)}
@@ -646,7 +650,7 @@ export function AppShell() {
               onSend={sendMessage}
               onStop={abort}
               stopStatus={stopStatus}
-              connected={connection === "open"}
+              connected={viewReady}
               onRunCommand={runCommand}
               onOpenModel={openModelPicker}
               onOpenThinking={openModelPicker}

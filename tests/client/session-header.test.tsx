@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { SessionHeader } from "../../client/src/components/SessionHeader.js";
 
@@ -136,4 +136,21 @@ it("点击「模型」按钮打开选择器并传递按钮位置", () => {
     width: expect.any(Number),
     height: expect.any(Number),
   });
+});
+
+it("停止请求待确认或视图未确认时禁用会话头的停止按钮", () => {
+  const handlers = renderHeader({ stopStatus: "requested" });
+  const stopping = screen.getByRole("button", { name: "正在停止" });
+  expect(stopping).toBeDisabled();
+  fireEvent.click(stopping);
+  expect(handlers.onStop).not.toHaveBeenCalled();
+
+  cleanup();
+  const unknown = renderHeader({ stopStatus: "unknown" });
+  expect(screen.getByRole("button", { name: "停止状态未知" })).toBeDisabled();
+
+  cleanup();
+  const notReady = renderHeader({ stopReady: false });
+  expect(screen.getByRole("button", { name: "停止" })).toBeDisabled();
+  expect(notReady.onStop).not.toHaveBeenCalled();
 });

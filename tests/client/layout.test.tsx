@@ -216,6 +216,8 @@ it("选中会话时接入会话头、聊天、命令与模型选择器", async (
   // 打开底层连接，否则 socket.send 会在 OPEN 前被丢弃。
   const socket = FakeWebSocket.instances[0]!;
   act(() => socket.onopen?.());
+  // 缓存视图在服务器确认之后才可操作。
+  act(() => socket.onmessage?.({ data: JSON.stringify({ type: "subscribed", sessionId: "s1", revision: 1 }) }));
 
   expect(screen.getByRole("heading", { name: "任务" })).toBeInTheDocument();
   expect(screen.getByText("/p/a")).toBeInTheDocument();

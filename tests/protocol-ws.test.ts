@@ -3,7 +3,9 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { login, makeTestContext } from "./helpers/app.js";
-import { listenForWs, nextMessage, nextOfType, openWs } from "./helpers/ws.js";
+import {
+  expectNoMessageOfType, listenForWs, nextMessage, nextMessageWithin, nextOfType, openWs,
+} from "./helpers/ws.js";
 
 function scenario(dir: string) {
   return {
@@ -115,17 +117,22 @@ async function turnStatesUntil(
   }
 }
 
-/** 依次读帧，遇到 view-rebuilt 失效就 resync，直到拿到该会话的权威快照。 */
+/**
+ * 依次读帧，遇到 view-rebuilt 失效就 resync，直到拿到该会话的权威快照；
+ * 同时记录此前到达的补丁，用来确认重建的 revision 没有先以补丁形式发布。
+ */
 async function snapshotAfterRebuild(
   socket: import("ws").default,
   sessionId: string,
-): Promise<{ snapshot: any; invalidations: any[] }> {
+): Promise<{ snapshot: any; invalidations: any[]; patches: any[] }> {
   const invalidations: any[] = [];
+  const patches: any[] = [];
   for (;;) {
     const message = await nextMessage(socket);
     if (message?.type === "snapshot" && message.sessionId === sessionId) {
-      return { snapshot: message, invalidations };
+      return { snapshot: message, invalidations, patches };
     }
+    if (message?.type === "patch" && message.sessionId === sessionId) patches.push(message);
     if (message?.type === "session.invalidate" && message.sessionId === sessionId) {
       invalidations.push(message);
       socket.send(JSON.stringify({ type: "resync", sessionId }));
@@ -285,8 +292,10 @@ it("停止后原连接立即继续发送：服务端重建的历史先以快照�
   writeFileSync(join(ctx.dir, "scenario.json"), JSON.stringify(recordedScenario("/tmp")));
   socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "第二问", clientMessageId: "c2" }));
 
-  const { snapshot, invalidations } = await snapshotAfterRebuild(socket, session.id);
+  const { snapshot, invalidations, patches } = await snapshotAfterRebuild(socket, session.id);
   expect(invalidations.every((item) => item.reason === "view-rebuilt")).toBe(true);
+  // 重建的 revision 只能由快照发布：旧条目上不能先出现同一个 revision 的补丁。
+  expect(patches.filter((patch) => patch.revision >= snapshot.revision)).toEqual([]);
 
   // 旧视图的临时条目（user-c1 / assistant-<uuid> / turn-<uuid>）全部被 pi 的 ID 取代。
   expect(snapshot.entries.map((entry: any) => entry.id)).toEqual(["p1", "turn-p1", "p2"]);
@@ -306,7 +315,7 @@ it("停止后原连接立即继续发送：服务端重建的历史先以快照�
   await ctx.close();
 });
 
-it("重建遇到背压时先发失效，resync 返回当时的权威视图", async () => {
+it("重建遇到背压时先发失效，resync 也要等链路排空才发快照", async () => {
   const buffered = { value: 0 };
   const { ctx, server, socket, session } = await setup({
     scenario: streamingScenario("/tmp"),
@@ -323,14 +332,47 @@ it("重建遇到背压时先发失效，resync 返回当时的权威视图", asy
   const invalid = await nextOfType(socket, "session.invalidate");
   expect(invalid).toMatchObject({ sessionId: session.id, reason: "view-rebuilt" });
 
-  // 冲掉积压后，重同步拿到的是当时的权威视图。
-  buffered.value = 0;
+  // 真实客户端收到失效后立刻 resync；链路仍然拥塞，整份快照必须等排空。
   socket.send(JSON.stringify({ type: "resync", sessionId: session.id }));
+  await expectNoMessageOfType(socket, "snapshot", 150);
+
+  // 冲掉积压后，重同步拿到的是发送当时的权威视图。
+  buffered.value = 0;
   const snapshot = await nextOfType(socket, "snapshot");
   const ids = snapshot.entries.map((entry: any) => entry.id);
   // 重建的 pi 条目在队列最前，旧视图的临时条目（user-c1）已不在其中。
   expect(ids.slice(0, 3)).toEqual(["p1", "turn-p1", "p2"]);
   expect(ids).not.toContain("user-c1");
+
+  await server.close();
+  await ctx.close();
+});
+
+it("显式重连不会在重建快照之后再发一份同样的视图", async () => {
+  const { ctx, server, socket, session } = await setup({ scenario: streamingScenario("/tmp") });
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  await nextOfType(socket, "snapshot");
+  await stopFirstTurn(socket, session.id);
+  writeFileSync(join(ctx.dir, "scenario.json"), JSON.stringify(recordedScenario("/tmp")));
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "第二问", clientMessageId: "c2" }));
+  const { snapshot } = await snapshotAfterRebuild(socket, session.id);
+
+  // open() 走的是仍存活的进程：没有重建，也不会再发第二份快照。
+  socket.send(JSON.stringify({ type: "reconnectSession", sessionId: session.id }));
+  let revision = snapshot.revision;
+  const deadline = Date.now() + 150;
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const message = await nextMessageWithin(socket, remaining);
+    if (message === null) break;
+    expect(message.type).not.toBe("snapshot");
+    if (message.type === "patch") {
+      // 后续补丁始终从接收者（快照）的 revision 续接。
+      expect(message.baseRevision).toBe(revision);
+      revision = message.revision;
+    }
+  }
 
   await server.close();
   await ctx.close();

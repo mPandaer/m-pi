@@ -244,13 +244,28 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
   return create<SessionStore>()((set, get) => {
     function applyConnectionStatus(status: ConnectionStatus): void {
       const pending = pendingPromptAt !== null;
+      const previous = get().connection;
       if (get().stopRequest !== null && status !== "open") stopNeedsSync = true;
       set((state) => ({
         connection: status,
         pendingPromptUnknown:
           status === "reconnecting" && pending ? true : state.pendingPromptUnknown,
       }));
+      // 已建立的连接断开后缓存视图仍在，但在服务器再次确认之前不能操作。
+      if (previous === "open" && status !== "open") markViewsUnconfirmed();
       syncStopRequest(null);
+    }
+
+    /** 缓存视图继续展示，但在下一次权威同步之前标记为不可操作。 */
+    function markViewsUnconfirmed(): void {
+      const views = new Map(get().views);
+      let changed = false;
+      for (const [id, view] of views) {
+        if (view.status !== "synced") continue;
+        views.set(id, { ...view, status: "stale" });
+        changed = true;
+      }
+      if (changed) set({ views });
     }
 
     /**
@@ -258,13 +273,15 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
      * 只跟随同一轮条目。轮次被收束、改正或随快照重建后请求随之清理。
      */
     function syncStopRequest(view: SessionView | null, authoritative = false): void {
-      if (authoritative) stopNeedsSync = false;
       const state = get();
       const current = state.stopRequest;
       // 只跟踪当前会话：其他会话的快照与补丁不接管停止状态。
       const sessionId = current?.sessionId ?? state.visibleId;
       if (sessionId === null) return;
       if (view !== null && view.sessionId !== sessionId) return;
+      // 只有被跟踪会话自己的权威同步才解除「结果未知」。
+      const recovering = stopNeedsSync;
+      if (authoritative) stopNeedsSync = false;
       const target = view ?? state.views.get(sessionId) ?? null;
       if (target === null) {
         if (current !== null) set({ stopRequest: null });
@@ -281,8 +298,13 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       }
       if (current !== null) {
         const turn = target.entriesById.get(current.turnId);
-        // 服务器还没把这一轮标成 stopping：保留请求，直到同一轮给出证据。
         if (turn !== undefined && turn.turnState === "running") {
+          // 恢复后的权威视图仍显示这一轮在运行：停止请求没有生效，交给用户手动重试。
+          if (authoritative && recovering) {
+            set({ stopRequest: null });
+            return;
+          }
+          // 普通补丁还没带来 stopping：保留请求，直到同一轮给出证据。
           if (current.status !== status) set({ stopRequest: { ...current, status } });
           return;
         }
@@ -489,6 +511,11 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
               && rejectModelRequest(message.requestId, new Error(message.message))) {
               return;
             }
+            // 停止请求出错时不能猜结果：重新同步同一会话，由权威视图决定。
+            const stop = get().stopRequest;
+            if (message.sessionId !== undefined && stop?.sessionId === message.sessionId) {
+              sendResync(message.sessionId);
+            }
             set({ error: message.message });
             return;
           }
@@ -532,6 +559,8 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         set({ visibleId: sessionId });
         get().touchHot(sessionId);
         if (get().connection !== "taken-over") getSocket().connect();
+        // 缓存视图在服务器确认（subscribed 或新快照）之前不可操作。
+        markStale(sessionId);
         getSocket().subscribe(sessionId, view?.revision);
       },
 
@@ -555,14 +584,14 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       },
 
       sendMessage(text) {
-        const view = get().visibleId === null ? null : get().views.get(get().visibleId!);
-        if (view?.state.status === "running") return false;
-        // 快照没同步或停止还没确认时，新消息可能落在旧视图上：先等权威视图。
-        if (view != null && view.status !== "synced") return false;
-        if (get().stopRequest !== null) return false;
-        const sessionId = get().visibleId ?? view?.sessionId ?? null;
-        if (sessionId === null) return false;
-        if (get().connection !== "open") return false;
+        const sessionId = get().visibleId;
+        if (sessionId === null || get().connection !== "open") return false;
+        const view = get().views.get(sessionId);
+        // 没有视图或视图还没同步时，新消息可能落在旧视图上：先等权威视图。
+        if (view === undefined || view.status !== "synced") return false;
+        if (view.state.status === "running") return false;
+        // 只有本会话待确认的停止会拦住发送，其他会话的停止与它无关。
+        if (get().stopRequest?.sessionId === sessionId) return false;
         pendingPromptAt = Date.now();
         set({ pendingPromptUnknown: false });
         getSocket().send({
@@ -580,8 +609,8 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         if (get().connection !== "open") return false;
         const view = get().views.get(sessionId);
         if (view === undefined || view.status !== "synced") return false;
-        // stopping 或本地等待确认时禁用重复停止。
-        if (get().stopRequest !== null) return false;
+        // 本会话 stopping 或本地等待确认时禁用重复停止。
+        if (get().stopRequest?.sessionId === sessionId) return false;
         const turnId = runningTurnId(view);
         if (turnId === null) return false;
         set({ stopRequest: { sessionId, turnId, status: "requested" } });

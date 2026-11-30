@@ -28,6 +28,8 @@ interface ConnectionState {
   protocolReady: boolean;
   protocolMismatch: boolean;
   needsSnapshot: Set<string>;
+  /** 待发送的视图同步：每次发送都用当时的权威视图，避免排队时拿旧快照。 */
+  pendingSnapshots: Set<string>;
   lastSummaryAt: Map<string, number>;
   latestSummary: Map<string, SessionState>;
   summaryTimer?: ReturnType<typeof setTimeout>;
@@ -71,11 +73,39 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     send(state, { type: "session.invalidate", sessionId, reason });
   }
 
+  /** 发送排队的视图同步：每次都取当时的权威视图；积压时留到链路排空。 */
+  function flushPendingSnapshots(state: ConnectionState): void {
+    for (const sessionId of [...state.pendingSnapshots]) {
+      if (state.outbound.isBackpressured()) return;
+      state.pendingSnapshots.delete(sessionId);
+      const snapshot = manager.getSnapshot(sessionId);
+      if (snapshot === null) {
+        state.needsSnapshot.add(sessionId);
+        sendInvalidate(state, sessionId, "no-view");
+        continue;
+      }
+      sendSnapshot(state, sessionId, snapshot);
+    }
+  }
+
+  /**
+   * 把一次视图同步排进队列；`force` 用于客户端明确请求的重同步。
+   * 非强制请求在同一 revision 已经同步过时直接跳过，避免重连后重发同一份视图。
+   */
+  function queueSnapshot(state: ConnectionState, sessionId: string, force = false): void {
+    if (!force && state.outbound.lastSentRevision(sessionId) === manager.getRevision(sessionId)) {
+      return;
+    }
+    state.pendingSnapshots.add(sessionId);
+    flushPendingSnapshots(state);
+  }
+
   function dispose(state: ConnectionState): void {
     state.subscribeGeneration += 1;
     state.subscribedId = null;
     state.hot.clear();
     state.needsSnapshot.clear();
+    state.pendingSnapshots.clear();
     state.latestSummary.clear();
     if (state.summaryTimer !== undefined) clearTimeout(state.summaryTimer);
     state.summaryTimer = undefined;
@@ -111,22 +141,19 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
   }
 
   /**
-   * 服务端整体换了条目：旧队列里的条目操作属于被替换的视图，全部作废。
-   * 可见会话立刻用权威快照替换；后台会话只标记失效，等客户端按需重同步。
-   * 链路拥塞时不推快照，只发失效并暂缓该会话的增量，重同步时再返回权威视图。
+   * 服务端整体换了条目：旧队列里的操作属于被替换的视图，全部作废。
+   * 可见会话用权威快照替换（积压时先排队）；后台会话只标记失效，等客户端按需重同步。
    */
   function handleViewRebuilt(state: ConnectionState, sessionId: string): void {
     state.outbound.drop(sessionId);
-    if (state.subscribedId !== sessionId && !state.hot.has(sessionId)) return;
-    if (state.subscribedId === sessionId && !state.outbound.isBackpressured()) {
-      const snapshot = manager.getSnapshot(sessionId);
-      if (snapshot !== null) {
-        sendSnapshot(state, sessionId, snapshot);
-        return;
-      }
-    }
     state.needsSnapshot.add(sessionId);
-    sendInvalidate(state, sessionId, "view-rebuilt");
+    if (state.subscribedId !== sessionId) {
+      if (state.hot.has(sessionId)) sendInvalidate(state, sessionId, "view-rebuilt");
+      return;
+    }
+    queueSnapshot(state, sessionId);
+    // 没能立刻发出（积压）：告诉客户端视图已失效，增量暂缓到快照送出。
+    if (state.needsSnapshot.has(sessionId)) sendInvalidate(state, sessionId, "view-rebuilt");
   }
 
   function handleManagerEvent(state: ConnectionState, event: ManagerEvent): void {
@@ -365,16 +392,16 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
   }
 
   async function handleReconnect(state: ConnectionState, sessionId: string): Promise<void> {
-    let snapshot: SessionSnapshot;
     try {
-      snapshot = await manager.open(sessionId);
+      await manager.open(sessionId);
     } catch (error) {
       if (active !== state) return;
       send(state, { type: "error", sessionId, code: "session-not-found", message: errorMessage(error) });
       return;
     }
     if (active !== state) return;
-    sendSnapshot(state, sessionId, snapshot);
+    // open() 重建时已经排过同一份快照，这里只补真正过期的视图。
+    queueSnapshot(state, sessionId);
   }
 
   async function handleCloseSession(state: ConnectionState, sessionId: string): Promise<void> {
@@ -468,16 +495,18 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
   }
 
   async function handleResync(state: ConnectionState, sessionId: string): Promise<void> {
-    let snapshot: SessionSnapshot;
-    try {
-      snapshot = manager.getSnapshot(sessionId) ?? await manager.open(sessionId);
-    } catch (error) {
+    if (manager.getSnapshot(sessionId) === null) {
+      try {
+        await manager.open(sessionId);
+      } catch (error) {
+        if (active !== state) return;
+        send(state, { type: "error", sessionId, code: "session-not-found", message: errorMessage(error) });
+        return;
+      }
       if (active !== state) return;
-      send(state, { type: "error", sessionId, code: "session-not-found", message: errorMessage(error) });
-      return;
     }
-    if (active !== state) return;
-    sendSnapshot(state, sessionId, snapshot);
+    // 客户端明确要求重同步：积压时先排队，链路排空后再发当时的权威视图。
+    queueSnapshot(state, sessionId, true);
   }
 
   function handleEntrySync(state: ConnectionState, sessionId: string, id: string): void {
@@ -500,6 +529,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       protocolReady: false,
       protocolMismatch: false,
       needsSnapshot: new Set(),
+      pendingSnapshots: new Set(),
       lastSummaryAt: new Map(),
       latestSummary: new Map(),
       summaryTimer: undefined,
@@ -517,7 +547,9 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     }, options);
     // 链路恢复后即使没有新事件也要把排队的补丁补发出去。
     state.flushTimer = setInterval(() => {
-      if (active === state) state.outbound.flush();
+      if (active !== state) return;
+      state.outbound.flush();
+      flushPendingSnapshots(state);
     }, 16);
     state.flushTimer.unref?.();
 

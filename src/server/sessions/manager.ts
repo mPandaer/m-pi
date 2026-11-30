@@ -250,11 +250,6 @@ export function normalizeModelState(raw: unknown): ModelState {
   };
 }
 
-/** 条目操作：整体换条目前必须丢弃，其余操作（state/commands）与条目无关。 */
-function isEntryOp(op: PatchOp): boolean {
-  return op.op.startsWith("entry.");
-}
-
 function truncateTitle(text: string): string {
   return Array.from(text).slice(0, 24).join("");
 }
@@ -643,8 +638,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         const state = await readState(proc.client);
         session.sessionFile = state.sessionFile ?? sessionFile;
         const history = await readHistory(proc.client, undefined, state.leafId);
-        // 整体换条目：旧视图待发的条目操作属于被替换的条目，不能补进新视图。
-        session.pendingOps = session.pendingOps.filter((op) => !isEntryOp(op));
+        // 整体换条目：旧视图待发的操作全部作废；重建的提交不发普通补丁，
+        // 客户端只能通过 view-rebuilt 换取的新快照拿到这个视图。
+        session.pendingOps = [];
         session.view.entries = entriesToChat(history.entries);
         session.view.cursor = history.cursor;
         settlePendingEntry(session.view);
@@ -657,7 +653,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.view.turnCandidate = null;
         session.view.candidateTurnIds = [];
         session.view.error = row?.lastError ?? null;
-        await refreshCommands(id);
+        await refreshCommands(id, false);
 
         // spec 4.8：上次未写回 pi 的标题，在下次打开时补写。
         const current = getSession(db, id);
@@ -671,7 +667,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           }
         }
         // 先提交重建后的视图并推进 revision，再通知订阅者整体换过条目。
-        emitOps(session, true);
+        commitRebuild(session);
         emit({ type: "view-rebuilt", sessionId: id });
       } catch (error) {
         session.view.error = errorMessage(error);
@@ -709,33 +705,48 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return opened;
   };
 
-  const refreshCommands = async (id: string): Promise<CommandInfo[]> => {
+  /**
+   * 重建后的提交：推进 revision 并刷新会话状态与命令表，但不发布普通补丁。
+   * 重建的条目只能由快照发布：否则客户端会拿着旧条目收到新 revision，
+   * 重连时按该 revision 命中 `subscribed` 快路径，拿不到重建后的条目。
+   */
+  const commitRebuild = (session: RpcSession): void => {
+    session.pendingOps = [];
+    session.dirty = false;
+    const state = snapshotState(session);
+    session.commands = mergeCommands(session.view.commands, {
+      status: state.status,
+      canReload: session.hasReloadHelper,
+    });
+    session.lastCommandsKey = JSON.stringify(session.commands);
+    session.revision += 1;
+    options.onChange?.(session.id);
+  };
+
+  const refreshCommands = async (id: string, publish = true): Promise<CommandInfo[]> => {
     const session = requireSession(id);
     const proc = session.proc;
     if (proc === undefined || proc.exited) return session.view.commands;
+    let table: { commands: CommandInfo[]; hasReloadHelper: boolean } | null = null;
     try {
-      const table = await fetchCommandTable(proc.client);
-      const merged = mergeCommands(table.commands, {
-        status: session.state.status,
-        canReload: table.hasReloadHelper,
-      });
-      session.view.commands = table.commands;
-      session.hasReloadHelper = table.hasReloadHelper;
-      session.commands = merged;
-      session.lastCommandsKey = JSON.stringify(merged);
-      session.pendingOps.push({ op: "commands.replace", commands: merged });
-      emitOps(session, true);
-      return table.commands;
+      table = await fetchCommandTable(proc.client);
     } catch {
-      const merged = mergeCommands([], { status: session.state.status, canReload: false });
-      session.view.commands = [];
-      session.hasReloadHelper = false;
-      session.commands = merged;
-      session.lastCommandsKey = JSON.stringify(merged);
+      // pi 不支持命令表时降级为只有应用命令。
+      table = null;
+    }
+    const merged = mergeCommands(table?.commands ?? [], {
+      status: session.state.status,
+      canReload: table?.hasReloadHelper ?? false,
+    });
+    session.view.commands = table?.commands ?? [];
+    session.hasReloadHelper = table?.hasReloadHelper ?? false;
+    session.commands = merged;
+    session.lastCommandsKey = JSON.stringify(merged);
+    if (publish) {
       session.pendingOps.push({ op: "commands.replace", commands: merged });
       emitOps(session, true);
-      return [];
     }
+    return table?.commands ?? [];
   };
 
   const exportWithSource = async (
