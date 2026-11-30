@@ -58,7 +58,7 @@ async function scrollToBottom(page: Page): Promise<void> {
 
 async function send(page: Page, text: string): Promise<void> {
   await page.getByLabel("输入消息").fill(text);
-  await page.keyboard.press("Enter");
+  await page.getByTestId("composer").getByRole("button", { name: "发送" }).click();
 }
 
 /** 本次用例创建的会话 id：teardown 按 id 删除，不按标题猜测。 */
@@ -236,6 +236,51 @@ test("虚拟列表：展开视口上方的执行过程后锚点仍在视口内",
   expect(restored!.intersects).toBe(true);
 });
 
+test("虚拟列表：上下行等量测高变化后保持阅读位置", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await login(page);
+  await ensureProject(page);
+  await newTrackedSession(page);
+  const feed = page.getByTestId("chat-scroll");
+  await send(page, "长对话滚动样例");
+  const list = feed.getByTestId("virtual-entries");
+  await expect(list).toBeAttached({ timeout: 15_000 });
+  await expect(feed.getByText("历史消息 205")).toBeVisible({ timeout: 15_000 });
+  await scrollTo(page, 2000);
+  const beforeWheel = await feed.evaluate((element) => element.scrollTop);
+  await feed.hover();
+  await page.mouse.wheel(0, -120);
+  await expect.poll(() => feed.evaluate((element) => element.scrollTop)).toBeLessThan(beforeWheel);
+
+  const anchor = await anchorRow(page);
+  const batch = await list.evaluate((element, anchorId) => {
+    const items = Array.from(element.querySelectorAll<HTMLElement>("[data-chat-row-id]"));
+    const index = items.findIndex((item) => item.dataset.chatRowId === anchorId);
+    const above = items[index - 1]!;
+    const below = items[index + 2]!;
+    const aboveHeight = above.offsetHeight;
+    const belowHeight = below.offsetHeight;
+    const total = element.style.height;
+    const before = items[index]!.style.transform;
+    const delta = 20;
+    above.style.height = `${aboveHeight + delta}px`;
+    below.style.height = `${belowHeight - delta}px`;
+    return { total, before, aboveId: above.dataset.chatRowId, aboveHeight, belowId: below.dataset.chatRowId, belowHeight, delta };
+  }, anchor.id);
+  const measured = (id: string | undefined) => list.locator(`[data-chat-row-id="${id}"]`)
+    .evaluate((element) => element.getBoundingClientRect().height);
+  await expect.poll(() => measured(batch.aboveId)).toBe(batch.aboveHeight + batch.delta);
+  await expect.poll(() => measured(batch.belowId)).toBe(batch.belowHeight - batch.delta);
+  // 锚点的 transform 改变证明 TanStack 已提交测高结果。
+  await expect.poll(() => list.locator(`[data-chat-row-id="${anchor.id}"]`)
+    .evaluate((element) => (element as HTMLElement).style.transform)).not.toBe(batch.before);
+  await expect.poll(async () => {
+    const restored = await rowById(page, anchor.id);
+    return restored === null || !restored.intersects ? Infinity : Math.abs(restored.top - anchor.top);
+  }).toBeLessThanOrEqual(2);
+  expect(await list.evaluate((element) => element.style.height)).toBe(batch.total);
+});
+
 test("虚拟列表：折叠后锚点回落到摘要，摘要挂在视口内", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await login(page);
@@ -243,9 +288,7 @@ test("虚拟列表：折叠后锚点回落到摘要，摘要挂在视口内", as
   await newTrackedSession(page);
   const feed = page.getByTestId("chat-scroll");
 
-  await page.getByLabel("输入消息").fill("长对话滚动样例");
-  // 输入区可能先显示，等订阅就绪、发送可用后再提交长对话夹具。
-  await page.getByTestId("composer").getByRole("button", { name: "发送" }).click();
+  await send(page, "长对话滚动样例");
   await expect(feed.getByTestId("virtual-entries")).toBeAttached({ timeout: 15_000 });
   await expect(feed.getByText("历史消息 205")).toBeVisible({ timeout: 15_000 });
 

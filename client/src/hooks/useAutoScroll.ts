@@ -22,7 +22,7 @@ export interface AutoScrollResult {
   atBottom: boolean;
   /** 强制滚到底部，并恢复自动贴底。 */
   scrollToBottom(): void;
-  /** 内容高度变化后调用：贴底时重新钉住底部，阅读态按锚点校正。 */
+  /** 内容几何变化后调用：贴底时重新钉住底部，阅读态按锚点校正。 */
   contentResized(): void;
 }
 
@@ -140,6 +140,8 @@ export function useAutoScroll<T extends HTMLElement>(
   // 对齐后要再核对几帧，直到位置稳定。
   const verifyRef = useRef<number | null>(null);
   const verifyBudgetRef = useRef(0);
+  // 对齐写入的 scroll 事件保留原锚点。不同位置的滚动会重新捕获。
+  const alignedTopRef = useRef<number | null>(null);
   // 为挂载锚点而发起的程序化滚动会触发 scroll 事件：在目标行挂载之前，
   // 这些事件都不算用户滚动，避免把刚请求的锚点又换成别的行。
   const revealPendingRef = useRef<string | null>(null);
@@ -154,27 +156,40 @@ export function useAutoScroll<T extends HTMLElement>(
     heightRef.current = element.scrollHeight;
   }, [ref]);
 
+  const cancelVerify = useCallback(() => {
+    if (verifyRef.current !== null) cancelAnimationFrame(verifyRef.current);
+    verifyRef.current = null;
+    verifyBudgetRef.current = 0;
+    alignedTopRef.current = null;
+  }, []);
+
   const update = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
     if (revealPendingRef.current !== null) return;
+    if (alignedTopRef.current === element.scrollTop) {
+      alignedTopRef.current = null;
+      return;
+    }
+    cancelVerify();
     const next = distanceFromBottom(element) < BOTTOM_THRESHOLD;
     atBottomRef.current = next;
     setAtBottom(next);
     // 虚拟列表的测高可以降低总高度，此时仍要记录滚动后真正相交的行。
     anchorRef.current = next ? null : captureAnchor(element);
     if (next) heightRef.current = element.scrollHeight;
-  }, [ref]);
+  }, [cancelVerify, ref]);
 
   const scrollToBottom = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
     revealPendingRef.current = null;
+    cancelVerify();
     pinBottom();
     anchorRef.current = null;
     atBottomRef.current = true;
     setAtBottom(true);
-  }, [pinBottom]);
+  }, [cancelVerify, pinBottom, ref]);
 
   const align = useCallback(() => {
     const element = ref.current;
@@ -183,53 +198,27 @@ export function useAutoScroll<T extends HTMLElement>(
     const { hasRow, revealRow } = optionsRef.current;
     const pending = revealPendingRef.current;
     if (pending !== null && hasRow?.(pending) !== false && findRow(element, pending) === null) return;
+    const before = element.scrollTop;
     const next = alignAnchor(element, anchor, (id) => hasRow?.(id) !== false && revealRow?.(id) === true);
     revealPendingRef.current = next !== null && findRow(element, next.id) === null ? next.id : null;
     anchorRef.current = next;
+    if (element.scrollTop !== before) alignedTopRef.current = element.scrollTop;
   }, [ref]);
 
-  /** 下一帧复核锚点：虚拟列表可能在渲染之后自己补偿一次滚动位置。 */
-  const scheduleVerify = useCallback(() => {
-    if (typeof requestAnimationFrame === "undefined") return;
-    if (verifyRef.current !== null || verifyBudgetRef.current <= 0) return;
-    verifyRef.current = requestAnimationFrame(() => {
+  // 固定预算复核，防止测高之后延迟提交的滚动补偿覆盖第一次对齐。
+  const verifyAnchor = useCallback(() => {
+    if (anchorRef.current === null || typeof requestAnimationFrame === "undefined") return;
+    verifyBudgetRef.current = 4;
+    if (verifyRef.current !== null) return;
+    const verify = () => {
       verifyRef.current = null;
-      verifyBudgetRef.current -= 1;
-      const element = ref.current;
-      const anchor = anchorRef.current;
-      if (element === null || anchor === null) return;
-      const row = findRow(element, anchor.id);
-      const target = row === null
-        ? (anchor.parentId === null ? null : findRow(element, anchor.parentId))
-        : row;
-      if (target === null) return;
-      let corrected = false;
-      if (row === null && anchor.parentId !== null) {
-        // 锚点子行被收起：对齐所属摘要的顶端。
-        const delta = offsetWithin(element, target);
-        if (Math.abs(delta) > ANCHOR_EPSILON) {
-          element.scrollTop += delta;
-          corrected = true;
-        }
-        anchorRef.current = {
-          id: anchor.parentId,
-          offset: 0,
-          parentId: null,
-          scrollTop: element.scrollTop,
-        };
-      } else {
-        const delta = offsetWithin(element, target) - anchor.offset;
-        if (Math.abs(delta) > ANCHOR_EPSILON) {
-          element.scrollTop += delta;
-          corrected = true;
-        }
-        anchorRef.current = { ...anchor, scrollTop: element.scrollTop };
+      align();
+      if (--verifyBudgetRef.current > 0 && anchorRef.current !== null) {
+        verifyRef.current = requestAnimationFrame(verify);
       }
-      // 又被动过一次就继续盯几帧：补偿可能不止一次，稳定后自然停止。
-      if (corrected) verifyBudgetRef.current = 6;
-      scheduleVerify();
-    });
-  }, [ref]);
+    };
+    verifyRef.current = requestAnimationFrame(verify);
+  }, [align]);
 
   const contentResized = useCallback(() => {
     const element = ref.current;
@@ -239,7 +228,10 @@ export function useAutoScroll<T extends HTMLElement>(
       return;
     }
     align();
-  }, [align, pinBottom, ref]);
+    verifyAnchor();
+  }, [align, pinBottom, ref, verifyAnchor]);
+
+  useEffect(() => cancelVerify, [cancelVerify]);
 
   useEffect(() => {
     const element = ref.current;

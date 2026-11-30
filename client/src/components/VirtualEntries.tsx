@@ -24,7 +24,7 @@ export interface VirtualEntriesProps {
   /** 外层按行 id 请求挂载时使用。 */
   controllerRef?: RefObject<VirtualEntriesController | null>;
   onOpenPath?: (path: string) => void;
-  /** 实测行高改变总高度、或渲染区间变化时通知调用方做贴底/锚点校正。 */
+  /** 实测行高、位置或渲染区间变化时通知调用方做贴底/锚点校正。 */
   onContentResize?: () => void;
 }
 
@@ -47,8 +47,8 @@ export function VirtualEntries({
 
   const totalSize = virtualizer.getTotalSize();
   const items = virtualizer.getVirtualItems();
-  // 渲染区间（而不是整个 items 数组）变化才需要重新校正：滚动或测高都会改变它。
-  const range = `${items[0]?.key ?? ""}~${items[items.length - 1]?.key ?? ""}#${items.length}`;
+  // 等量增减也会改变中间行的位置，即使总高度和挂载区间都没变。
+  const geometry = JSON.stringify(items.map(({ key, start, size }) => [key, start, size]));
 
   const controller = useMemo<VirtualEntriesController>(() => ({
     scrollToIndex: (index: number) => virtualizer.scrollToIndex(index, { align: "start" }),
@@ -70,7 +70,7 @@ export function VirtualEntries({
 
   useEffect(() => {
     onContentResize?.();
-  }, [totalSize, range, onContentResize]);
+  }, [totalSize, geometry, onContentResize]);
 
   return (
     <div
