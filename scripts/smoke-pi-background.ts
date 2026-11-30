@@ -45,6 +45,7 @@ async function runScenario(pi: string, bundle: string, scenario: Scenario): Prom
   const helper = join(dir, "probe.mjs"), launchFile = join(dir, "launch.json"), proofFile = join(dir, "proof.json");
   const calls: number[] = [];
   let releaseChildren = false;
+  let workflowRunId: string | undefined;
   const upstream = createServer(async (request, reply) => {
     let body = "";
     for await (const chunk of request) body += String(chunk);
@@ -59,7 +60,9 @@ async function runScenario(pi: string, bundle: string, scenario: Scenario): Prom
     })}\n\n`;
     reply.writeHead(200, { "Content-Type": "text/event-stream" });
     reply.write(chunk({ role: "assistant" }, null));
-    reply.write(chunk({ content: body.includes("Background task completed") ? deliveryMarker : "smoke-ok" }, null));
+    const delivered = workflowRunId !== undefined && body.includes("Background task completed")
+      && body.includes(`Workflow run: ${workflowRunId}`);
+    reply.write(chunk({ content: delivered ? deliveryMarker : "smoke-ok" }, null));
     reply.end(chunk({}, "stop") + "data: [DONE]\n\n");
   });
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
@@ -136,6 +139,7 @@ export default function(pi) {
     assert.equal(launch.reply.success, true);
     assert.equal(launch.active, true);
     const runId: string = launch.reply.data.details.runId;
+    workflowRunId = runId;
     const runs = join(runDir, "async-subagent-runs");
     const statusPath = join(runs, runId, "status.json");
     const persisted = await waitFor("主轮次结束且第一步在假模型等待", () => {
@@ -163,7 +167,12 @@ export default function(pi) {
       assert(process.kill(launch.pid, 0));
       releaseChildren = true;
       const receipt = await waitFor("两步回执", () => readJson(join(runs, runId, "workflow-receipt.json")));
-      assert.deepEqual(Object.keys(receipt.entries), ["first", "second"]);
+      assert.equal(receipt.workflowRunId, runId);
+      assert.equal(receipt.state, "complete");
+      assert.deepEqual(receipt.workflowChildren.children.map(({ childId, state }: { childId: string; state: string }) => ({ childId, state })), [
+        { childId: "first", state: "completed" },
+        { childId: "second", state: "completed" },
+      ]);
       assert.deepEqual(calls, [1, 2]);
       await waitFor("父会话收到结果", () => readFileSync(persisted.sessionFile!, "utf8").includes(deliveryMarker) ? true : undefined);
       const { snapshot } = await connect();

@@ -123,6 +123,7 @@ interface RpcSession {
   pendingOps: PatchOp[];
   proc?: PiProcess;
   opening?: Promise<unknown>;
+  openingCancelled?: boolean;
   closingProcess?: Promise<void>;
   closing: boolean;
   evictOnExit?: boolean;
@@ -408,6 +409,11 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
   };
 
+  const assertOpeningAvailable = (session: RpcSession): void => {
+    assertAvailable(session.id, session.projectPath);
+    if (session.openingCancelled) throw new Error("pi 会话启动已取消");
+  };
+
   const requireSession = (id: string): RpcSession => {
     const existing = sessions.get(id);
     if (existing !== undefined) return existing;
@@ -634,6 +640,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       let proc: PiProcess | undefined;
       try {
         await version();
+        assertOpeningAvailable(session);
         proc = startProcess(session, [
           "--mode", "rpc", "--session", sessionFile,
           ...helperArgs(),
@@ -680,8 +687,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     session.opening = opening;
     try {
       await opening;
+      assertOpeningAvailable(session);
     } finally {
       session.opening = undefined;
+      session.openingCancelled = undefined;
     }
     touch(session);
     return snapshot(session);
@@ -813,15 +822,25 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   };
 
   const closeAfterOpening = async (session: RpcSession, request: CloseRequest): Promise<void> => {
-    if (session.opening !== undefined) await session.opening.catch(() => {});
-    await closeProcess(session, request);
+    const opening = session.opening;
+    if (opening !== undefined) {
+      session.openingCancelled = true;
+      if (session.proc !== undefined) {
+        // 已启动的 Pi 可能正在等待首条 RPC。先发关闭，再等启动收尾。
+        const [closed] = await Promise.allSettled([closeProcess(session, request), opening]);
+        if (closed.status === "rejected") throw closed.reason;
+        return;
+      }
+      await opening.catch(() => {});
+    }
+    if (session.proc !== undefined) await closeProcess(session, request);
   };
 
   const maxOpenProcesses = options.maxOpenProcesses ?? 8;
   const idleCloseMs = options.idleCloseMs ?? 30 * 60 * 1000;
   const sweepIntervalMs = options.sweepIntervalMs ?? 60 * 1000;
 
-  const sweepIdleSessions = async (): Promise<void> => {
+  const sweepOnce = async (): Promise<void> => {
     if (config.protectBackgroundWork) return;
     const isRunning = (session: RpcSession): boolean =>
       session.view.sawAgentStart && !session.view.sawAgentSettled;
@@ -843,6 +862,12 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         idleMs, idleCloseMs, openProcessCount, maxOpenProcesses, idleExpired, processLimitExceeded,
       });
     }
+  };
+
+  let currentSweep: Promise<void> | undefined;
+  const sweepIdleSessions = (): Promise<void> => {
+    currentSweep ??= sweepOnce().finally(() => { currentSweep = undefined; });
+    return currentSweep;
   };
 
   let sweeperTimer: ReturnType<typeof setInterval> | undefined;
@@ -889,7 +914,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       let fellBack = false;
       const opening = (async () => {
         await version();
-        assertAvailable(id, input.projectPath);
+        assertOpeningAvailable(session);
         const baseArgs = [
           "--mode", "rpc", "--session-id", id,
           ...helperArgs(),
@@ -900,11 +925,12 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           const proc = startProcess(session, [...baseArgs, ...defaultArgs]);
           session.sessionFile = (await readState(proc.client)).sessionFile;
         } catch (error) {
+          assertOpeningAvailable(session);
           if (defaults === null) throw error;
           // 保留 session 对象：默认模型被 pi 拒绝时，先关掉失败的进程，
           // 再不带默认参数重试一次；只有重试也失败才删除会话。
           await closeProcess(session, { reason: "startup_failed" });
-          assertAvailable(id, input.projectPath);
+          assertOpeningAvailable(session);
           const proc = startProcess(session, baseArgs);
           session.sessionFile = (await readState(proc.client)).sessionFile;
           fellBack = true;
@@ -915,13 +941,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       session.opening = opening;
       try {
         await opening;
-        assertAvailable(id, input.projectPath);
+        assertOpeningAvailable(session);
       } catch (error) {
         if (!session.closing) await closeProcess(session, { reason: "startup_failed" });
         if (session.proc === undefined) sessions.delete(id);
         throw error;
       } finally {
         session.opening = undefined;
+        session.openingCancelled = undefined;
       }
       if (fellBack) session.view.error = DEFAULT_MODEL_FALLBACK;
       emitSessionsChanged();
@@ -1037,8 +1064,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
     async abort(sessionId) {
       const session = sessions.get(sessionId);
-      if (session === undefined || session.proc === undefined) return;
-      await closeProcess(session, { reason: "user_stop" });
+      if (session === undefined) return;
+      await closeAfterOpening(session, { reason: "user_stop" });
     },
 
     async rename(sessionId, title) {
@@ -1065,6 +1092,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         const temporary = (async () => {
           try {
             await version();
+            assertOpeningAvailable(session);
             const proc = startProcess(session, [
               "--mode", "rpc", "--session", sessionFile,
               ...helperArgs(),
@@ -1084,9 +1112,15 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         } catch {
           synced = false;
         } finally {
-          session.opening = undefined;
+          try {
+            assertOpeningAvailable(session);
+          } finally {
+            session.opening = undefined;
+            session.openingCancelled = undefined;
+          }
         }
       }
+      assertAvailable(sessionId, session.projectPath);
       const updated = updateSession(db, sessionId, {
         title, titleSyncPending: !synced, lastActivityAt: timestamp(),
       });
@@ -1285,10 +1319,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         closeAfterOpening(session, { reason: "service_shutdown" }),
       ));
       const failure = results.find((result) => result.status === "rejected");
-      if (failure) throw failure.reason;
       for (const id of interrupted) {
         if (getSession(db, id) !== null) updateSession(db, id, { running: true });
       }
+      if (failure) throw failure.reason;
       sessions.clear();
     },
   };

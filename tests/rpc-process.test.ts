@@ -95,6 +95,13 @@ it("版本检查接受 1.6.0，并解析版本号前缀", async () => {
   expect(await assertPiVersion({ path: process.execPath, args: [prefixed] })).toBe("1.7.2");
 });
 
+it("版本检查在探测进程卡住且忽略 SIGTERM 时有界返回", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-ver-"));
+  const script = join(dir, "stalled.mjs");
+  writeFileSync(script, `process.on("SIGTERM", () => {}); setTimeout(() => process.exit(0), 6000);`);
+  await expect(assertPiVersion({ path: process.execPath, args: [script] })).rejects.toThrow("pi 版本检查超时");
+}, 8000);
+
 it("版本检查拒绝 1.4.0，并报告实际版本", async () => {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-ver-"));
   const scenario = join(dir, "scenario.json");

@@ -1,14 +1,13 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { PiLauncher } from "./rpc/process.js";
+import { DEFAULT_PI_CHECK_TIMEOUT_MS, type PiLauncher } from "./rpc/process.js";
+
+export { DEFAULT_PI_CHECK_TIMEOUT_MS };
 
 const execFileAsync = promisify(execFile);
 
 const MIN_PI_MAJOR = 1;
 const MIN_PI_MINOR = 6;
-
-/** 版本探测上限：卡死的 piPath 不能阻塞服务启动。 */
-export const DEFAULT_PI_CHECK_TIMEOUT_MS = 5000;
 
 export interface PiStatus {
   ok: boolean;

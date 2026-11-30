@@ -198,7 +198,7 @@
 | 真实注册和两步工作流 | helper 在扩展入口初始化注册表，pi-subagents 在 `session_start` 注册 `isActive`。同一个 Pi 进程在主会话 `isIdle() === true` 时报告后台工作活动。采样覆盖排队、第一步完成到第二步运行之间、两步已完成但仍待交付的阶段。随后观测到 `isActive === false` 且主会话唤醒轮次仍在运行。两个状态都回到空闲后探测结束。 |
 | 空闲报告后工作流启动，再发送 stdin EOF | 注册表已变为 active 时，EOF 仍触发 `session_shutdown`，回执记为 `runtime-replaced`。 |
 | 调用 `ctx.shutdown()` 后有新工作 | 提交关闭前以微任务注册一个活动来源。注册表显示该来源 active，Pi 仍触发 `session_shutdown`。该入口只等待 Pi 自身的空闲条件。两个关闭实验都以进入 shutdown 为观察点，等待窗口内未观察到自然退出，探针随后负责清理。 |
-| 单个子代理超时 | `runs.all()` 的子步骤 `timeoutMs: 3000` 返回 `terminalOutcome: {state: "partial", reason: "timeout"}`。同一次运行中 `runs.status(runId)` 的结构化输出没有退出证明，扩展事件 `subagent:process-terminal`、目标 RPC `status` 的 `details.lifecycleStatus.processTerminal` 和该运行的 `process-terminal.json` 记录了相同的 `runId`、`runnerProcessInstanceId` 和 `state: "observed"`。该证明记录 runner 的 `close` 事件。 |
+| 单个子代理超时 | `runs.all()` 的子步骤 `timeoutMs: 3000` 返回 `terminalOutcome: {state: "partial", reason: "timeout"}`。脚本在收到超时结果后立即查询 `runs.status(runId)`，该次结构化输出缺少退出证明，扩展事件 `subagent:process-terminal`、目标 RPC `status` 的 `details.lifecycleStatus.processTerminal` 和该运行的 `process-terminal.json` 记录了相同的 `runId`、`runnerProcessInstanceId` 和 `state: "observed"`。该证明记录 runner 的 `close` 事件。 |
 | 整个工作流截止 | 扩展 RPC `spawn` 的 `params.timeoutMs: 3000` 产生 `workflow.failureKind: "timeout"`。假模型记录一次子代理请求，第二步未启动。 |
 
 这组测试直接运行 Pi RPC。当前两个已验证的关闭入口均无法把活跃判断和实际关闭合在一起。工作流沙箱没有经验证的退出证明读取入口，暂按手动接续处理。注册表在扩展 `/reload` 后的重新注册留给有条件关闭接口的验收。
@@ -209,7 +209,7 @@
 
 - 开启保护后，从已认证的 WebSocket 发起主轮次。主轮次结束后断开连接并触发空闲阈值及进程上限。两个子步骤在同一父 Pi 下完成，结果写入父 JSONL，重连后通过 V2 Snapshot 读到；显式关闭使父 Pi 退出。
 - 默认配置的对照组触发 `idle_timeout`，日志同时记录进程数超限。父 Pi 退出，工作流回执标记 `runtime-replaced`。
-- 子代理超时与工作流截止复测均通过。单步超时保留结构化结果和扩展侧退出证明，工作流侧仍缺证明。工作流截止时只启动了第一步。
+- 子代理超时与工作流截止复测均通过。单步超时保留结构化结果。脚本在收到超时结果后立即查询时，返回值缺少退出证明。扩展侧单独确认了对应 runner 的退出。本次冒烟未验证宿主观察退出之后的脚本查询。工作流截止时只启动了第一步。
 
 ## 后续选项（历史记录，已执行）
 

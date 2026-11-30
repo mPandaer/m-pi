@@ -8,6 +8,7 @@ import { createJsonlDecoder } from "./jsonl.js";
 
 const EXIT_GRACE_MS = 5000;
 const LOG_FLUSH_TIMEOUT_MS = 1000;
+export const DEFAULT_PI_CHECK_TIMEOUT_MS = 5000;
 const execFileAsync = promisify(execFile);
 
 export interface PiLauncher {
@@ -206,7 +207,18 @@ function firstVersion(text: string): string | null {
 }
 
 export async function assertPiVersion(launcher: PiLauncher): Promise<string> {
-  const { stdout } = await execFileAsync(launcher.path, [...launcher.args, "--version"]);
+  let stdout: string;
+  try {
+    ({ stdout } = await execFileAsync(launcher.path, [...launcher.args, "--version"], {
+      timeout: DEFAULT_PI_CHECK_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    }));
+  } catch (error) {
+    if ((error as { killed?: boolean }).killed === true) {
+      throw new Error(`pi 版本检查超时：${launcher.path}`, { cause: error });
+    }
+    throw error;
+  }
   const found = firstVersion(stdout);
   if (found === null) throw new Error(`无法解析 pi 版本：${stdout.trim()}`);
   const [major, minor] = found.split(".").map(Number);

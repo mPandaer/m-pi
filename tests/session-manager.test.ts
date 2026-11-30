@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
 import { openDatabase } from "../src/server/db.js";
 import { insertProject } from "../src/server/repositories/projects.js";
-import { getSession, insertSession } from "../src/server/repositories/sessions.js";
+import { getSession, insertSession, updateSession } from "../src/server/repositories/sessions.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
 import { helperExtensionPath } from "../src/server/rpc/process.js";
 
@@ -812,6 +812,136 @@ it.each(["idle", "capacity", "both"] as const)("后台保活跳过 %s 回收，�
       ? ["session_close", "session_close", "service_shutdown", "service_shutdown"]
       : ["session_close", "session_close"]);
   } finally {
+    await ctx.cleanup();
+    lifecycle.restore();
+  }
+});
+
+function seedColdSession(ctx: ReturnType<typeof context>, id = "cold") {
+  const at = new Date(NOW).toISOString();
+  insertSession(ctx.db, { id, sessionFile: join(ctx.dir, `${id}.jsonl`), projectPath: ctx.projectPath,
+    title: "原名", createdAt: at, lastActivityAt: at, running: false });
+}
+
+it.each(["shutdown-open", "delete-rename", "stop-open"] as const)("关闭动作 %s 阻止等待版本检查的操作启动 Pi", async (mode) => {
+  const scratch = mkdtempSync(join(tmpdir(), "m-pi-version-gate-"));
+  const scriptPath = join(scratch, "pi.mjs");
+  const events = join(scratch, "events");
+  const release = join(scratch, "release");
+  writeFileSync(scriptPath, `
+    import { appendFileSync, existsSync } from 'node:fs';
+    import { setTimeout } from 'node:timers/promises';
+    const events = ${JSON.stringify(events)};
+    if (process.argv.includes('--version')) {
+      appendFileSync(events, 'version\\n');
+      while (!existsSync(${JSON.stringify(release)})) await setTimeout(10);
+    } else appendFileSync(events, 'spawn\\n');
+    await import(${JSON.stringify(pathToFileURL(fakePi).href)});
+  `);
+  const ctx = context({ scriptPath, managerOptions: { sweepIntervalMs: 0 } });
+  try {
+    seedColdSession(ctx);
+    const opening = (mode === "delete-rename" ? ctx.manager.rename("cold", "新名") : ctx.manager.open("cold"))
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(readFileSync(events, "utf8")).toBe("version\n"));
+    const closing = mode === "shutdown-open" ? ctx.manager.shutdown()
+      : mode === "delete-rename" ? ctx.manager.removeSession("cold") : ctx.manager.abort("cold");
+    writeFileSync(release, "");
+    await closing;
+    expect(readFileSync(events, "utf8")).toBe("version\n");
+    expect(await opening).toBeInstanceOf(Error);
+  } finally {
+    writeFileSync(release, "");
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+it("启动中的首个 RPC 被停止后不启动默认模型回退", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "m-pi-stop-startup-"));
+  const scriptPath = join(scratch, "pi.mjs");
+  const launches = join(scratch, "launches.jsonl");
+  writeFileSync(scriptPath, `
+    import { appendFileSync } from 'node:fs';
+    const idAt = process.argv.indexOf('--session-id');
+    if (idAt !== -1) appendFileSync(${JSON.stringify(launches)}, JSON.stringify(process.argv[idAt + 1]) + '\\n');
+    if (process.argv.includes('--provider')) {
+      process.stdin.on('data', bytes => {
+        const command = JSON.parse(bytes.toString());
+        if (command.type === 'abort') process.stdout.write(JSON.stringify({ id:command.id, type:'response', command:'abort', success:true }) + '\\n');
+      });
+    } else await import(${JSON.stringify(pathToFileURL(fakePi).href)});
+  `);
+  const ctx = context({ scriptPath, managerOptions: { sweepIntervalMs: 0 } });
+  try {
+    const outcome = ctx.manager.create({ projectPath: ctx.projectPath, defaults: { provider: "probe", modelId: "test" } })
+      .catch((error: unknown) => error);
+    const ids = () => readFileSync(launches, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string);
+    await vi.waitFor(() => expect(ids()).toHaveLength(1));
+    await ctx.manager.abort(ids()[0]!);
+    expect(await outcome).toBeInstanceOf(Error);
+    expect(ids()).toHaveLength(1);
+  } finally {
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+it("容量回收重叠时只关闭一个超额进程", async () => {
+  const ctx = delayedExitContext({ maxOpenProcesses: 1 });
+  const closed: string[] = [];
+  ctx.manager.subscribe((event) => { if (event.type === "process-closed") closed.push(event.sessionId); });
+  try {
+    const first = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.create({ projectPath: ctx.projectPath });
+    const sweep = ctx.manager.sweepIdleSessions();
+    await vi.waitFor(() => expect(ctx.log()).toBe("start\nstart\neof\n"));
+    const overlapping = ctx.manager.sweepIdleSessions();
+    ctx.release();
+    await Promise.all([sweep, overlapping]);
+    expect(closed).toEqual([first.id]);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+it("关停部分失败时已退出的会话在重启后仍标记中断", async () => {
+  const ctx = delayedExitContext();
+  const lifecycle = captureLifecycleLogs();
+  const realKill = process.kill.bind(process);
+  let blockedPid = 0;
+  const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) =>
+    pid === -blockedPid ? true : realKill(pid, signal),
+  );
+  try {
+    const running = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const blocked = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(running.id, "运行中");
+    updateSession(ctx.db, running.id, { running: true });
+    vi.useFakeTimers();
+    const closing = ctx.manager.shutdown().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    const logs = lifecycle.read();
+    blockedPid = logs.find((entry) => entry.sessionId === blocked.id).pid;
+    const runningPid = logs.find((entry) => entry.sessionId === running.id).pid;
+    realKill(runningPid, "SIGKILL");
+    await vi.waitFor(() => expect(lifecycle.read().some((entry) => entry.event === "pi.exited" && entry.pid === runningPid)).toBe(true));
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(await closing).toMatchObject({ name: "PiExitTimeoutError" });
+    const restartedDb = openDatabase(join(ctx.dir, "m.db"));
+    try {
+      createSessionManager({ config: {} as never, db: restartedDb, now: () => NOW, sweepIntervalMs: 0 }).markInterruptedOnStartup();
+      expect(getSession(restartedDb, running.id)).toMatchObject({ running: false, lastError: "上次运行被中断" });
+    } finally {
+      restartedDb.close();
+    }
+  } finally {
+    vi.useRealTimers();
+    kill.mockRestore();
     await ctx.cleanup();
     lifecycle.restore();
   }
