@@ -160,7 +160,7 @@ const scenario = {
           toolName: "bash",
           result: { command: "git status", stdout: "工作区干净", exitCode: 0 },
         },
-        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "部署检查完成" }] } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "部署命令已收到" }] } },
         { type: "agent_settled" },
       ],
     },

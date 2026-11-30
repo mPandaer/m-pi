@@ -135,7 +135,7 @@ test("扩展独立运行的回答留在主对话，并带自己的执行过程",
   // 扩展返回 handled 后在同一进程里独立启动运行：没有用户气泡，但要有自己的过程。
   await page.getByLabel("输入消息").fill("/deploy ");
   await page.keyboard.press("Enter");
-  await expect(feed.getByText("部署检查完成")).toBeVisible({ timeout: 10_000 });
+  await expect(feed.getByText("部署命令已收到")).toBeVisible({ timeout: 10_000 });
 
   const processButtons = feed.getByRole("button", { name: /执行过程/ });
   await expect(processButtons).toHaveCount(2);
@@ -145,7 +145,7 @@ test("扩展独立运行的回答留在主对话，并带自己的执行过程",
 
   const deployProcessId = (await rows(page)).filter((row) => row.id.startsWith("process-")
     && row.id !== firstTurnProcessId)[0]!.id;
-  const deployTextId = await rowIdOfText(page, "部署检查完成");
+  const deployTextId = await rowIdOfText(page, "部署命令已收到");
   const order = (await rows(page)).map((row) => row.id);
   expect(order.indexOf(deployProcessId)).toBeGreaterThan(order.indexOf(firstTurnProcessId));
   // 正文留在主对话，不作为任何过程的子行。
