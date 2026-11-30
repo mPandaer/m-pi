@@ -15,6 +15,7 @@ export interface AutoScrollOptions {
    * 返回 false 表示行模型里已经没有这一行。
    */
   revealRow?(id: string): boolean;
+  cancelReveal?(): void;
 }
 
 export interface AutoScrollResult {
@@ -35,8 +36,6 @@ interface ScrollAnchor {
   /** 行顶相对滚动容器顶部的距离，可为负（被顶部裁掉一部分）。 */
   offset: number;
   parentId: string | null;
-  /** 记录锚点时的 scrollTop：位置被别处改过，这个锚点就作废。 */
-  scrollTop: number;
 }
 
 function distanceFromBottom(element: HTMLElement): number {
@@ -80,7 +79,6 @@ function captureAnchor(container: HTMLElement): ScrollAnchor | null {
       id: row.dataset.chatRowId ?? "",
       offset: offsetWithin(container, row),
       parentId: row.dataset.chatParentId ?? null,
-      scrollTop: container.scrollTop,
     };
   }
   return null;
@@ -109,10 +107,10 @@ function alignAnchor(
   const parent = findRow(container, anchor.parentId);
   if (parent !== null) {
     scrollBy(container, offsetWithin(container, parent));
-    return { id: anchor.parentId, offset: 0, parentId: null, scrollTop: container.scrollTop };
+    return { id: anchor.parentId, offset: 0, parentId: null };
   }
   if (revealRow?.(anchor.parentId) === true) {
-    return { id: anchor.parentId, offset: 0, parentId: null, scrollTop: container.scrollTop };
+    return { id: anchor.parentId, offset: 0, parentId: null };
   }
   return null;
 }
@@ -166,7 +164,7 @@ export function useAutoScroll<T extends HTMLElement>(
   const update = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
-    if (revealPendingRef.current !== null) return;
+    if (revealPendingRef.current !== null || verifyRef.current !== null) return;
     if (alignedTopRef.current === element.scrollTop) {
       alignedTopRef.current = null;
       return;
@@ -180,24 +178,30 @@ export function useAutoScroll<T extends HTMLElement>(
     if (next) heightRef.current = element.scrollHeight;
   }, [cancelVerify, ref]);
 
+  const cancelCorrection = useCallback(() => {
+    optionsRef.current.cancelReveal?.();
+    revealPendingRef.current = null;
+    cancelVerify();
+  }, [cancelVerify]);
+
   const scrollToBottom = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
-    revealPendingRef.current = null;
-    cancelVerify();
+    cancelCorrection();
     pinBottom();
     anchorRef.current = null;
     atBottomRef.current = true;
     setAtBottom(true);
-  }, [cancelVerify, pinBottom, ref]);
+  }, [cancelCorrection, pinBottom, ref]);
 
   const align = useCallback(() => {
     const element = ref.current;
     const anchor = anchorRef.current;
     if (element === null || anchor === null) return;
-    const { hasRow, revealRow } = optionsRef.current;
+    const { hasRow, revealRow, cancelReveal } = optionsRef.current;
     const pending = revealPendingRef.current;
     if (pending !== null && hasRow?.(pending) !== false && findRow(element, pending) === null) return;
+    if (pending !== null) cancelReveal?.();
     const before = element.scrollTop;
     const next = alignAnchor(element, anchor, (id) => hasRow?.(id) !== false && revealRow?.(id) === true);
     revealPendingRef.current = next !== null && findRow(element, next.id) === null ? next.id : null;
@@ -215,10 +219,21 @@ export function useAutoScroll<T extends HTMLElement>(
       align();
       if (--verifyBudgetRef.current > 0 && anchorRef.current !== null) {
         verifyRef.current = requestAnimationFrame(verify);
+        return;
+      }
+      const element = ref.current;
+      const anchor = anchorRef.current;
+      if (element === null || anchor === null || findRow(element, anchor.id) === null) return;
+      if (distanceFromBottom(element) < BOTTOM_THRESHOLD) {
+        cancelCorrection();
+        anchorRef.current = null;
+        atBottomRef.current = true;
+        setAtBottom(true);
+        pinBottom();
       }
     };
     verifyRef.current = requestAnimationFrame(verify);
-  }, [align]);
+  }, [align, cancelCorrection, pinBottom, ref]);
 
   const contentResized = useCallback(() => {
     const element = ref.current;
@@ -231,27 +246,43 @@ export function useAutoScroll<T extends HTMLElement>(
     verifyAnchor();
   }, [align, pinBottom, ref, verifyAnchor]);
 
-  useEffect(() => cancelVerify, [cancelVerify]);
+  useEffect(() => cancelCorrection, [cancelCorrection]);
+
+  // 用户手势可立即打断正在复核的程序化滚动。
+  const interruptForKey = useCallback((event: Event) => {
+    if (event instanceof KeyboardEvent && ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
+      cancelCorrection();
+    }
+  }, [cancelCorrection]);
+  const listen = useCallback((element: T, attach: boolean) => {
+    const method = attach ? "addEventListener" : "removeEventListener";
+    element[method]("scroll", update, { passive: true });
+    element[method]("wheel", cancelCorrection, { passive: true });
+    element[method]("pointerdown", cancelCorrection, { passive: true });
+    element[method]("touchstart", cancelCorrection, { passive: true });
+    element[method]("keydown", interruptForKey);
+  }, [cancelCorrection, interruptForKey, update]);
 
   useEffect(() => {
     const element = ref.current;
     // 元素可能晚于首次渲染出现（例如会话门控解除），每次渲染对齐监听器。
     if (attachedRef.current === element) return;
     if (attachedRef.current !== null) {
-      attachedRef.current.removeEventListener("scroll", update);
+      listen(attachedRef.current, false);
+      cancelCorrection();
     }
     attachedRef.current = element;
     if (element === null) return;
-    element.addEventListener("scroll", update, { passive: true });
+    listen(element, true);
     if (atBottomRef.current) scrollToBottom();
   });
 
   useEffect(
     () => () => {
-      attachedRef.current?.removeEventListener("scroll", update);
+      if (attachedRef.current !== null) listen(attachedRef.current, false);
       attachedRef.current = null;
     },
-    [update],
+    [listen],
   );
 
   // 视口高度变化（窗口缩放、软键盘、输入区变高）不会触发重渲染，单独监听。
@@ -264,7 +295,7 @@ export function useAutoScroll<T extends HTMLElement>(
     if (element === null || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (atBottomRef.current) scrollToBottom();
-      else align();
+      else contentResized();
     });
     observer.observe(element);
     resizeRef.current = { node: element, observer };
@@ -294,7 +325,7 @@ export function useAutoScroll<T extends HTMLElement>(
     heightRef.current = element.scrollHeight;
     // 首个可见行按需现捕：内容变了但用户没滚动时锚点可能还没建立。
     anchorRef.current ??= captureAnchor(element);
-    align();
+    contentResized();
   });
 
   // deps 由调用方保证稳定，仅在新内容到达时触发。

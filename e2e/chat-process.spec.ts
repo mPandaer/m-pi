@@ -48,18 +48,28 @@ async function rowIdOfText(page: Page, text: string): Promise<string> {
 }
 
 async function scrollTo(page: Page, top: number): Promise<void> {
-  await page.getByTestId("chat-scroll").evaluate((feed, value) => { feed.scrollTop = value; }, top);
+  const feed = page.getByTestId("chat-scroll");
+  await feed.evaluate((element, value) => {
+    element.dispatchEvent(new WheelEvent("wheel"));
+    element.scrollTop = value;
+  }, top);
   await page.waitForTimeout(60);
 }
 
 async function scrollToBottom(page: Page): Promise<void> {
-  await page.getByTestId("chat-scroll").evaluate((feed) => { feed.scrollTop = feed.scrollHeight; });
+  const feed = page.getByTestId("chat-scroll");
+  await feed.evaluate((element) => {
+    element.dispatchEvent(new WheelEvent("wheel"));
+    element.scrollTop = element.scrollHeight;
+  });
   await page.waitForTimeout(60);
 }
 
 async function send(page: Page, text: string): Promise<void> {
   await page.getByLabel("输入消息").fill(text);
-  await page.getByTestId("composer").getByRole("button", { name: "发送" }).click();
+  const composer = page.getByTestId("composer");
+  await expect(composer.getByRole("button", { name: "发送" })).toBeEnabled();
+  await composer.getByRole("button", { name: "发送" }).click();
 }
 
 function captureServerFrames(page: Page): ServerMessage[] {
@@ -448,6 +458,50 @@ test("虚拟列表：折叠后锚点回落到摘要，摘要挂在视口内", as
   const summary = await rowById(page, processId);
   expect(summary).not.toBeNull();
   expect(summary!.intersects).toBe(true);
+});
+
+test("虚拟列表：折叠回落、迟到测高与底部夹位后继续跟随正文", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await login(page);
+  await ensureProject(page);
+  const sessionId = await newTrackedSession(page);
+  const feed = page.getByTestId("chat-scroll");
+  await send(page, "底部夹位样例");
+  await expect(feed.getByText("夹位前末行")).toBeVisible();
+  const process = feed.getByRole("button", { name: /执行过程/ });
+  const processId = await process.evaluate((button) => button.closest("[data-chat-row-id]")!.getAttribute("data-chat-row-id")!);
+  // 追加子行前先进入阅读态，避免贴底跟随立即卸载摘要。
+  const summaryTop = Math.round((await rowById(page, processId))!.top);
+  await feed.hover();
+  await page.mouse.wheel(0, -Math.max(40, 40 - summaryTop));
+  await expect(page.getByRole("button", { name: "回到底部" })).toBeVisible();
+  await process.dispatchEvent("click");
+  await expect(process).toHaveAttribute("aria-expanded", "true");
+  const child = feed.locator(`[data-chat-parent-id="${processId}"]`).nth(2);
+  const childId = (await child.getAttribute("data-chat-row-id"))!;
+  await page.mouse.wheel(0, Math.round((await rowById(page, childId))!.top) + 4);
+  const children = feed.locator(`[data-chat-parent-id="${processId}"]`);
+  await expect.poll(async () => (await rows(page)).find((row) => row.intersects)?.parentId).toBe(processId);
+  await expect(page.getByRole("button", { name: "回到底部" })).toBeVisible();
+  // 点击已挂载的摘要，避免 Playwright 先把按钮滚进视口。
+  await process.dispatchEvent("click");
+  await expect(process).toHaveAttribute("aria-expanded", "false");
+  await expect(children).toHaveCount(0);
+  expect((await rowById(page, processId))?.intersects).toBe(true);
+  const summary = feed.locator(`[data-chat-row-id="${processId}"]`);
+  const before = await summary.evaluate((element) => element.getBoundingClientRect().height);
+  await summary.evaluate((element, height) => { element.style.height = `${height + 45}px`; }, before);
+  await expect.poll(() => summary.evaluate((element) => element.getBoundingClientRect().height)).toBe(before + 45);
+  await expect(page.getByRole("button", { name: "回到底部" })).toHaveCount(0);
+  const distance = () => feed.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop);
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  expect((await rowById(page, processId))?.intersects).toBe(true);
+  const released = await page.evaluate(async (id) => (await fetch(`/api/_e2e/release/${id}/scroll`, { method: "POST" })).ok, sessionId);
+  expect(released).toBe(true);
+  await expect(feed.getByText("夹位后新增末行")).toBeVisible();
+  expect((await rowById(page, await rowIdOfText(page, "夹位后新增末行")))?.intersects).toBe(true);
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  await expect(page.getByRole("button", { name: "回到底部" })).toHaveCount(0);
 });
 
 test("虚拟列表：贴底时展开执行过程，末尾正文仍在视口内", async ({ page }) => {

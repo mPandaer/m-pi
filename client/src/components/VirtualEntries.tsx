@@ -11,7 +11,8 @@ const ESTIMATED_ROW_HEIGHT = 96;
 
 /** 让外层按稳定行 id 把未挂载的行滚进视口。 */
 export interface VirtualEntriesController {
-  scrollToIndex(index: number): void;
+  revealIndex(index: number): void;
+  cancelScroll(): void;
 }
 
 export interface VirtualEntriesProps {
@@ -45,19 +46,30 @@ export function VirtualEntries({
     getItemKey: (index) => rows[index]?.id ?? index,
   });
 
+  // 测高只更新布局。滚动位置统一由 useAutoScroll 校正。
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+
   const totalSize = virtualizer.getTotalSize();
   const items = virtualizer.getVirtualItems();
   // 等量增减也会改变中间行的位置，即使总高度和挂载区间都没变。
   const geometry = JSON.stringify(items.map(({ key, start, size }) => [key, start, size]));
 
   const controller = useMemo<VirtualEntriesController>(() => ({
-    scrollToIndex: (index: number) => virtualizer.scrollToIndex(index, { align: "start" }),
-  }), [virtualizer]);
+    revealIndex(index: number) {
+      virtualizer.cancelScroll();
+      const offset = virtualizer.getOffsetForIndex(index, "start")?.[0];
+      const element = scrollRef.current;
+      // 单次定位只是为了把行挂载。后续校正由 hook 依据真实行位置完成。
+      if (element !== null && offset !== undefined) element.scrollTop = offset;
+    },
+    cancelScroll: virtualizer.cancelScroll,
+  }), [scrollRef, virtualizer]);
 
   useEffect(() => {
     if (controllerRef === undefined) return;
     controllerRef.current = controller;
     return () => {
+      controller.cancelScroll();
       if (controllerRef.current === controller) controllerRef.current = null;
     };
   }, [controller, controllerRef]);

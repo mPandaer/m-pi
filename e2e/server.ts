@@ -196,6 +196,27 @@ const scenario = {
     },
     {
       match: "prompt",
+      matchMessage: "底部夹位样例",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        ...LONG_HISTORY,
+        { type: "agent_settled" },
+        { type: "agent_start" },
+        ...Array.from({ length: 24 }, (_, i) => ({
+          type: "message_end",
+          message: { role: "assistant", content: [{ type: "thinking", thinking: `夹位步骤 ${i + 1}` }] },
+        })),
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "夹位前末行" }] } },
+      ],
+      releaseEvents: "scroll",
+      delayedEvents: [
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "夹位后新增末行" }] } },
+        { type: "agent_settled" },
+      ],
+    },
+    {
+      match: "prompt",
       matchMessage: "滚动样式样例",
       response: { disposition: "accepted" },
       events: [
@@ -449,6 +470,13 @@ app.get("/api/_e2e/drop-sockets", async () => {
     closed += 1;
   }
   return { closed };
+});
+
+app.post<{ Params: { id: string; gate: string } }>("/api/_e2e/release/:id/:gate", async (request, reply) => {
+  const { id, gate } = request.params;
+  if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume"].includes(gate)) return reply.code(400).send();
+  writeFileSync(join(fakeSessionDir, `${id}.jsonl.${gate}.release`), "");
+  return { released: true };
 });
 
 const upstream = createServer((request, response) => {

@@ -497,6 +497,7 @@ it.each(["模型移除目标", "回到底部"])("虚拟锚点等待挂载时%s�
       model.delete("child");
       rerender();
       expect(Math.abs(offsetOf(summary))).toBe(0);
+      fireEvent.wheel(container, { deltaY: 600 });
       scroll(600);
       expect(result.current.atBottom).toBe(true);
     } else {
@@ -530,4 +531,53 @@ it("ChatView 重挂后执行过程与工具卡都保持展开", () => {
   render(view);
   expect(summary()).toHaveAttribute("aria-expanded", "true");
   expect(tool()).toHaveAttribute("open");
+});
+
+it("虚拟摘要回落后的迟到滚动保留锚点，夹到底部后继续跟随", () => {
+  vi.useFakeTimers();
+  const container = document.createElement("div");
+  container.dataset.testid = "chat-scroll";
+  document.body.append(container);
+  const row = (id: string, height: number, parent?: string) => {
+    const element = document.createElement("div");
+    element.dataset.chatRowId = id;
+    if (parent !== undefined) element.dataset.chatParentId = parent;
+    layout.heights.set(id, height);
+    return element;
+  };
+  const head = row("head", 700);
+  const summary = row("summary", 100);
+  const child = row("child", 600, "summary");
+  const tail = row("tail", 500);
+  container.append(head, child, tail);
+  const hasRow = (id: string) => id !== "child";
+  const revealRow = vi.fn((id: string) => id === "summary");
+  try {
+    const { result } = renderHook(() => useAutoScroll({ current: container }, [], { hasRow, revealRow }));
+    container.scrollTop = 720;
+    act(() => { fireEvent.scroll(container); });
+    child.remove();
+    act(() => result.current.contentResized());
+    expect(revealRow).toHaveBeenCalledWith("summary");
+    container.insertBefore(summary, tail);
+    act(() => result.current.contentResized());
+    expect(offsetOf(summary)).toBe(0);
+    // 摘要刚挂载，测高与旧位置的 scroll 事件接踵而来。
+    layout.heights.set("head", 740);
+    container.scrollTop = 500;
+    act(() => { fireEvent.scroll(container); vi.advanceTimersByTime(80); });
+    expect(offsetOf(summary)).toBe(0);
+    expect(result.current.atBottom).toBe(false);
+    layout.heights.set("tail", 200);
+    act(() => { result.current.contentResized(); vi.advanceTimersByTime(80); });
+    expect(offsetOf(summary)).toBe(100);
+    expect(rowIntersectsViewport(summary)).toBe(true);
+    expect(result.current.atBottom).toBe(true);
+    layout.heights.set("tail", 600);
+    act(() => result.current.contentResized());
+    expect(container.scrollHeight - container.clientHeight - container.scrollTop).toBe(0);
+  } finally {
+    container.remove();
+    vi.useRealTimers();
+  }
 });

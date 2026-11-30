@@ -80,14 +80,18 @@ export function ChatView({
   const revealRow = useCallback((id: string): boolean => {
     const index = rows.findIndex((row) => row.id === id);
     if (index < 0) return false;
-    virtualRef.current?.scrollToIndex(index);
+    virtualRef.current?.revealIndex(index);
     return virtualRef.current !== null;
   }, [rows]);
   const last = all[all.length - 1];
   const { atBottom, scrollToBottom, contentResized } = useAutoScroll(
     scrollRef,
     [sessionId, all.length, last?.id, last?.text, last?.thinking],
-    { revealRow, hasRow: (id) => rows.some((row) => row.id === id) },
+    {
+      revealRow,
+      hasRow: (id) => rows.some((row) => row.id === id),
+      cancelReveal: () => virtualRef.current?.cancelScroll(),
+    },
   );
 
   // 切换会话时无论之前是否上滚，都回到新会话的底部。

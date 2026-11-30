@@ -287,18 +287,28 @@ function handleCommand(command) {
     timer.unref?.();
   }
 
-  // 可选延迟事件：用于「会话在后台继续运行后完成」这类端到端场景。
+  // 可选延迟事件：测试可以用该会话专属的文件明确放行。
   const delayed = step?.delayedEvents ?? [];
   if (delayed.length > 0) {
-    const delayMs = typeof step.delayMs === "number" ? step.delayMs : 0;
-    // 不因这个延时器阻止进程退出：停止时 stdin 收尾后应当立刻退出。
-    setTimeout(() => {
+    const emitDelayed = () => {
       for (const event of delayed) {
         writeLine(event);
         if (fixtureHistory === undefined) recordEvent(event);
       }
       if (exitAfterEvents) process.stdout.write("", () => process.exit(exitCodeAfterEvents));
-    }, delayMs).unref?.();
+    };
+    if (typeof step.releaseEvents === "string" && sessionFilePath !== undefined) {
+      const gate = `${sessionFilePath}.${step.releaseEvents}.release`;
+      const poll = setInterval(() => {
+        if (!existsSync(gate)) return;
+        clearInterval(poll);
+        emitDelayed();
+      }, 10);
+      poll.unref();
+    } else {
+      const delayMs = typeof step.delayMs === "number" ? step.delayMs : 0;
+      setTimeout(emitDelayed, delayMs).unref();
+    }
   }
 }
 
