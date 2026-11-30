@@ -10,6 +10,7 @@ import type {
 } from "@shared/session.js";
 import type { PatchFrame, ServerMessage } from "@shared/ws.js";
 import { fetchModelState } from "../lib/api.js";
+import { migrateChatRebuild } from "../lib/chat-rebuild.js";
 import {
   createSessionSocket,
   type ConnectionStatus,
@@ -24,6 +25,7 @@ export interface SessionView {
   state: SessionState;
   entries: ChatEntry[];
   entriesById: Map<string, ChatEntry>;
+  rebuiltRowIds?: ReadonlyMap<string, string>;
   commands: CommandInfo[];
   pendingExtensions: ExtensionRequest[];
   status: "synced" | "stale" | "loading";
@@ -491,6 +493,11 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             const view = viewFromSnapshot(snapshotOf(message));
             clearPendingPrompt();
             const views = new Map(get().views);
+            const previous = views.get(view.sessionId);
+            if (previous !== undefined) {
+              view.rebuiltRowIds = migrateChatRebuild(view.sessionId, previous.entries, view.entries)
+                ?? previous.rebuiltRowIds;
+            }
             views.set(view.sessionId, view);
             startTransition(() => set({ views, visibleId: get().visibleId ?? view.sessionId }));
             useAppStore.getState().setNeedsAction(view.sessionId, view.state.needsAction);

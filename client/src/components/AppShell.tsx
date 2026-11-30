@@ -647,6 +647,7 @@ export function AppShell() {
               sessionId={view.sessionId}
               expectedSessionId={selectedSessionId}
               entries={view.entries}
+              rebuiltRowIds={view.rebuiltRowIds}
               status={view.state.status}
               error={view.state.error}
               commands={view.commands}

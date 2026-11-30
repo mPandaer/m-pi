@@ -3,6 +3,7 @@ import type { ChatEntry, SessionSnapshot, TurnState } from "@shared/session.js";
 import type { SessionSummary } from "@shared/types.js";
 import type { ClientMessage } from "@shared/ws.js";
 import { useAppStore } from "../../client/src/store/app.js";
+import { chatDisclosureFor, resetChatDisclosure, setChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
 import { createSessionStore, useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
 import type { ConnectionStatus, SessionSocket, SocketHandlers } from "../../client/src/lib/socket.js";
 
@@ -617,4 +618,31 @@ it("停止请求收到同会话错误时定向重同步，恢复视图允许手�
   expect(sent.filter((message) => message.type === "abort")).toHaveLength(1);
   expect(store.getState().abort()).toBe(true);
   expect(sent.filter((message) => message.type === "abort")).toHaveLength(2);
+});
+
+it.each([false, true])("权威快照使用同会话唯一调用证据迁移展开与行键，歧义=%s", (ambiguous) => {
+  const store = createStore();
+  const turn = (id: string, messageId: string, toolId: string): ChatEntry[] => [
+    { id, type: "turn", text: "", turnState: "completed" },
+    { id: messageId, type: "assistant", text: "先查看", thinking: "思考", assistantEnd: "tool", turnId: id },
+    { id: toolId, type: "tool", toolCallId: "stable-call", text: "bash", turnId: id, toolPhase: "finished" },
+  ];
+  const old = { ...makeSnapshot(1), sessionId: "disclosure-test", entries: turn("live", "live-message", "live-tool") };
+  setStoreView(store, old);
+  setChatDisclosure(old.sessionId, "process-live", true);
+  setChatDisclosure(old.sessionId, "live-tool", true);
+  const entries = turn("saved", "saved-message", "saved-tool");
+  if (ambiguous) entries.push(...turn("other", "other-message", "other-tool"));
+  try {
+    store.getState().handleMessage({ ...old, type: "snapshot", protocolVersion: 2, revision: 2, entries });
+    const expanded = chatDisclosureFor(old.sessionId);
+    expect(expanded.has("process-saved")).toBe(!ambiguous);
+    expect(expanded.has("saved-tool")).toBe(!ambiguous);
+    expect(expanded.has("process-other")).toBe(false);
+    const rows = store.getState().views.get(old.sessionId)!.rebuiltRowIds;
+    expect(rows?.get("process-live:live-message")).toBe(ambiguous ? undefined : "process-saved:saved-message");
+    expect(rows?.get("process-live:live-tool")).toBe(ambiguous ? undefined : "process-saved:saved-tool");
+  } finally {
+    resetChatDisclosure();
+  }
 });

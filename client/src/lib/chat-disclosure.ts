@@ -30,6 +30,12 @@ export function setChatDisclosure(sessionId: string, id: string, open: boolean):
   const next = new Set(current);
   if (open) next.add(id);
   else next.delete(id);
+  replaceChatDisclosure(sessionId, next);
+}
+
+export function replaceChatDisclosure(sessionId: string, next: ChatDisclosure): void {
+  const current = chatDisclosureFor(sessionId);
+  if (next.size === current.size && [...next].every((id) => current.has(id))) return;
   bySession.set(sessionId, next);
   for (const listener of listeners) listener();
 }

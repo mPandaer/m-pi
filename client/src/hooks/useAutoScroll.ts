@@ -16,6 +16,7 @@ export interface AutoScrollOptions {
    */
   revealRow?(id: string): boolean;
   cancelReveal?(): void;
+  rebuiltRowIds?: ReadonlyMap<string, string>;
 }
 
 export interface AutoScrollResult {
@@ -198,12 +199,14 @@ export function useAutoScroll<T extends HTMLElement>(
     const element = ref.current;
     const anchor = anchorRef.current;
     if (element === null || anchor === null) return;
-    const { hasRow, revealRow, cancelReveal } = optionsRef.current;
+    const { hasRow, revealRow, cancelReveal, rebuiltRowIds } = optionsRef.current;
+    const resolveId = (id: string) => hasRow?.(id) === false ? rebuiltRowIds?.get(id) ?? id : id;
+    const target = { ...anchor, id: resolveId(anchor.id), parentId: anchor.parentId === null ? null : resolveId(anchor.parentId) };
     const pending = revealPendingRef.current;
-    if (pending !== null && hasRow?.(pending) !== false && findRow(element, pending) === null) return;
+    if (pending === target.id && hasRow?.(pending) !== false && findRow(element, pending) === null) return;
     if (pending !== null) cancelReveal?.();
     const before = element.scrollTop;
-    const next = alignAnchor(element, anchor, (id) => hasRow?.(id) !== false && revealRow?.(id) === true);
+    const next = alignAnchor(element, target, (id) => hasRow?.(id) !== false && revealRow?.(id) === true);
     revealPendingRef.current = next !== null && findRow(element, next.id) === null ? next.id : null;
     anchorRef.current = next;
     if (element.scrollTop !== before) alignedTopRef.current = element.scrollTop;

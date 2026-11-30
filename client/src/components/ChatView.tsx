@@ -22,6 +22,7 @@ export interface ChatViewProps {
   /** 期望显示的会话 id（通常来自选中会话）；不一致时拒绝渲染旧快照。 */
   expectedSessionId: string | null;
   entries: ChatEntry[];
+  rebuiltRowIds?: ReadonlyMap<string, string>;
   error?: string | null;
   onReconnect?: () => void;
   onOpenPath?: (path: string) => void;
@@ -45,6 +46,7 @@ export function ChatView({
   sessionId,
   expectedSessionId,
   entries,
+  rebuiltRowIds,
   error = null,
   onReconnect,
   onOpenPath,
@@ -89,6 +91,7 @@ export function ChatView({
     [sessionId, all.length, last?.id, last?.text, last?.thinking],
     {
       revealRow,
+      rebuiltRowIds,
       hasRow: (id) => rows.some((row) => row.id === id),
       cancelReveal: () => virtualRef.current?.cancelScroll(),
     },

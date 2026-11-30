@@ -4,7 +4,7 @@ import type { RefObject } from "react";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry } from "@shared/session.js";
 import { ChatView } from "../../client/src/components/ChatView.js";
-import { resetChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
+import { resetChatDisclosure, setChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
 import { useAutoScroll } from "../../client/src/hooks/useAutoScroll.js";
 
 function makeEntries(count: number): ChatEntry[] {
@@ -580,4 +580,29 @@ it("虚拟摘要回落后的迟到滚动保留锚点，夹到底部后继续跟�
     container.remove();
     vi.useRealTimers();
   }
+});
+
+it("重建替换过程子行的 id 后，继续以可识别的新子行为阅读锚点", () => {
+  const original = conversation(8);
+  const rebuilt = original.map((entry) => entry.turnId === "turn0" || entry.id === "turn0"
+    ? { ...entry, id: `saved-${entry.id}`, ...(entry.turnId ? { turnId: `saved-${entry.turnId}` } : {}) }
+    : entry);
+  const view = (entries: ChatEntry[], rebuiltRowIds?: ReadonlyMap<string, string>) => (
+    <ChatView sessionId="rebuild" expectedSessionId="rebuild" entries={entries} rebuiltRowIds={rebuiltRowIds} />
+  );
+  const { rerender } = render(view(original));
+  fireEvent.click(screen.getAllByRole("button", { name: /执行过程/ })[0]!);
+  scrollTo(120);
+  expect(firstVisibleRow()).toHaveAttribute("data-chat-row-id", "process-turn0:tool0");
+  const before = offsetOf(firstVisibleRow());
+  act(() => {
+    setChatDisclosure("rebuild", "process-saved-turn0", true);
+    layout.heights.set("saved-u0", 150);
+    rerender(view(rebuilt, new Map([
+      ["process-turn0", "process-saved-turn0"],
+      ["process-turn0:tool0", "process-saved-turn0:saved-tool0"],
+    ])));
+  });
+  expect(firstVisibleRow()).toHaveAttribute("data-chat-row-id", "process-saved-turn0:saved-tool0");
+  expect(offsetOf(firstVisibleRow())).toBe(before);
 });

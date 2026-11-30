@@ -248,7 +248,8 @@ test("扩展独立运行的回答留在主对话，并带自己的执行过程",
   const rebuiltProcess = feed.locator(`[data-chat-row-id="${rebuiltProcessId}"]`).getByRole("button", { name: /执行过程/ });
   await expect(rebuiltProcess).toContainText("1 次工具调用");
   await expect(rebuiltProcess).not.toContainText("次失败");
-  await rebuiltProcess.click();
+  await expect(rebuiltProcess).toHaveAttribute("aria-expanded", "true");
+  await expect(feed.locator(`[data-chat-parent-id="${rebuiltProcessId}"] details`)).toHaveJSProperty("open", true);
   await expectDeployTool(rebuiltProcessId);
   await expect(feed.locator(`[data-chat-parent-id="${rebuiltProcessId}"] summary`)).toHaveText(/exit 0/);
 });
@@ -630,26 +631,31 @@ for (const snapshotContainsReply of [false, true]) {
     const composer = page.getByTestId("composer");
 
     // 断言一轮同源对话的完整内容：最终正文在主对话，过程里是思考、进度文字与两张工具卡。
-    async function expectChatProcess(): Promise<void> {
+    async function expectChatProcess(rebuilt = false): Promise<string> {
       const process = feed.getByRole("button", { name: /执行过程/ }).first();
       await expect(process).toContainText("2 次工具调用");
       await expect(process).toContainText("1 次失败");
-      await process.click();
-      const children = feed.locator('[data-chat-row-id^="process-"]').first()
-        .locator("xpath=following-sibling::div[@data-chat-parent-id]");
+      if (!rebuilt) await process.click();
+      await expect(process).toHaveAttribute("aria-expanded", "true");
+      const processId = await process.evaluate((button) => button.closest("[data-chat-row-id]")!.getAttribute("data-chat-row-id")!);
+      const children = feed.locator(`[data-chat-parent-id="${processId}"]`);
       await expect(children.first()).toBeVisible({ timeout: 10_000 });
       const childText = await children.allInnerTexts();
       expect(childText.join("\n")).toContain(CHAT_PROCESS_EXPECTED.text);
       expect(childText.join("\n")).toContain(CHAT_PROCESS_EXPECTED.thinking);
       expect(childText.join("\n")).toContain("npm test");
       expect(childText.join("\n")).toContain("src/login.ts");
-      await process.click();
+      const bash = children.locator("details").filter({ hasText: "npm test" });
+      if (!rebuilt) await bash.locator("summary").click();
+      await expect(bash).toHaveJSProperty("open", true);
+      await expect(bash.getByText("tests failed")).toBeVisible();
+      return processId;
     }
 
     // 第一轮用同源夹具：实时事件与 pi 落盘条目来自同一份定义。
     await send(page, "同源对话样例");
     await expect(feed.getByText(CHAT_PROCESS.finalText)).toBeVisible({ timeout: 15_000 });
-    await expectChatProcess();
+    const liveProcessId = await expectChatProcess();
 
     // 停止一轮，让 RPC 进程关闭。
     await send(page, "等待首字");
@@ -686,7 +692,7 @@ for (const snapshotContainsReply of [false, true]) {
     await expect(feed.getByText("等待首字", { exact: true })).toHaveCount(1);
     // 同源夹具的内容在重建后仍然成立。
     await expect(feed.getByText(CHAT_PROCESS.finalText)).toHaveCount(1);
-    await expectChatProcess();
+    expect(await expectChatProcess(true)).not.toBe(liveProcessId);
 
     const replyId = await rowIdOfText(page, "流式回复");
     expect(replyId).not.toBe("");
