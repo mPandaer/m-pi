@@ -565,12 +565,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       emitSessionsChanged();
     } else if (!session.closing && session.closeAbandoned === true) {
       // 关闭尝试当时没有等到退出；进程现在自己正常退出了，确认过的停止仍要收束。
+      // 完成时间不重写：这一轮在确认停止时就已结束，重写会把已读会话又标成未读。
       session.closeAbandoned = false;
       session.view.sawAgentSettled = true;
       session.pendingOps.push(...settleTurnAfterClose(session.view));
-      if (getSession(db, session.id) !== null) {
-        updateSession(db, session.id, { lastCompletedAt: timestamp(), running: false });
-      }
       emitOps(session, true);
       emitSessionsChanged();
     }

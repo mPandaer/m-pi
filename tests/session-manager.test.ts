@@ -1352,6 +1352,66 @@ it("停止确认后 pi 在后续数据块拒绝 abort 时仍然上报错误", as
   }
 }, 15_000);
 
+it("abort 在 stdin EOF 之后才被 pi 拒绝时仍然上报错误", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-eof-reply-"));
+  const projectPath = join(dir, "project");
+  mkdirSync(projectPath);
+  const sessionFile = join(dir, "s.jsonl");
+  const scriptPath = join(dir, "eof-reply.mjs");
+  writeFileSync(scriptPath, `
+    if (process.argv.includes("--version")) {
+      process.stdout.write("1.7.0\\n");
+      process.exit(0);
+    }
+    const write = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+    let abortId;
+    process.stdin.on("data", (chunk) => {
+      for (const line of String(chunk).split("\\n")) {
+        if (line === "") continue;
+        let command;
+        try { command = JSON.parse(line); } catch { continue; }
+        if (command.type === "prompt") {
+          write({ type: "agent_start" });
+          write({ id: command.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+        } else if (command.type === "abort") {
+          // 先确认中止，失败回执等 stdin EOF 之后才写。
+          abortId = command.id;
+          write({ type: "agent_settled", aborted: true });
+        } else if (command.type === "get_state") {
+          write({ id: command.id, type: "response", command: "get_state", success: true, data: {
+            sessionFile: ${JSON.stringify(sessionFile)}, leafId: null,
+          } });
+        } else if (command.type === "get_entries") {
+          write({ id: command.id, type: "response", command: "get_entries", success: true, data: { entries: [], leafId: null } });
+        } else {
+          write({ id: command.id, type: "response", command: command.type, success: true, data: {} });
+        }
+      }
+    });
+    process.stdin.on("end", () => {
+      if (abortId === undefined) return;
+      write({ id: abortId, type: "response", command: "abort", success: false, error: "abort 不受支持" });
+    });
+  `);
+  const db = openDatabase(join(dir, "m.db"));
+  insertProject(db, { path: projectPath, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const manager = createSessionManager({
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    launcher: { path: process.execPath, args: [scriptPath] },
+  });
+  try {
+    const session = await manager.create({ projectPath });
+    await manager.prompt(session.id, "开始");
+    await expect(manager.abort(session.id)).rejects.toThrow("abort 不受支持");
+    const snapshot = manager.getSnapshot(session.id)!;
+    // 回执只用于上报：轮次仍按 pi 的中止确认收束。
+    expect(snapshot.entries.find((entry) => entry.type === "turn")?.turnState).toBe("stopped");
+    expect(snapshot.state.status).toMatch(/^completed-/);
+  } finally {
+    await manager.shutdown();
+  }
+}, 15_000);
+
 it("关闭尝试放弃后进程自行正常退出，已确认的停止仍然收束", async () => {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-stop-late-exit-"));
   const projectPath = join(dir, "project");
@@ -1399,8 +1459,9 @@ it("关闭尝试放弃后进程自行正常退出，已确认的停止仍然收�
   `);
   const db = openDatabase(join(dir, "m.db"));
   insertProject(db, { path: projectPath, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  let nowMs = NOW;
   const manager = createSessionManager({
-    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => nowMs,
     launcher: { path: process.execPath, args: [scriptPath, gatePath] },
     // 关闭尝试在进程仍存活时放弃（真实环境是信号送不到）：用短宽限期覆盖。
     exitGraceMs: 20,
@@ -1416,7 +1477,14 @@ it("关闭尝试放弃后进程自行正常退出，已确认的停止仍然收�
       manager.getSnapshot(session.id)!.entries.find((entry) => entry.type === "turn")?.turnState;
     expect(turnState()).toBe("stopping");
 
+    // 用户在进程真正退出之前已经读过这一轮。
+    nowMs += 1000;
+    manager.markRead(session.id);
+    const readSummary = manager.listSummaries()[0]!;
+    expect(readSummary.lastReadAt).not.toBeNull();
+
     kill.mockRestore();
+    nowMs += 1000;
     writeFileSync(gatePath, "exit");
     // 进程随后正常退出（code 0）：确认过的停止仍要有终态。
     for (let i = 0; i < 200; i += 1) {
@@ -1425,7 +1493,9 @@ it("关闭尝试放弃后进程自行正常退出，已确认的停止仍然收�
     }
     expect(turnState()).toBe("stopped");
     const snapshot = manager.getSnapshot(session.id)!;
-    expect(snapshot.state.status).not.toBe("running");
+    // 迟到的退出不能把这轮重新标成未读：完成时间仍是确认停止的时刻。
+    expect(manager.listSummaries()[0]!.lastCompletedAt).toBe(readSummary.lastCompletedAt);
+    expect(snapshot.state.status).toBe("completed-read");
     expect(snapshot.state.error).toBeNull();
   } finally {
     kill.mockRestore();

@@ -8,7 +8,7 @@ import { createJsonlDecoder } from "./jsonl.js";
 
 /** 关闭进程时等待退出的宽限期；停止请求也复用它等 pi 的 `agent_settled`。 */
 export const EXIT_GRACE_MS = 5000;
-/** 关闭客户端前等待在途命令回执的窗口：`abort` 的失败回执可能晚于事件到达。 */
+/** 进程退出后等待在途命令回执的窗口：`abort` 的失败回执可能还缓冲在管道里。 */
 const REPLY_DRAIN_MS = 250;
 const LOG_FLUSH_TIMEOUT_MS = 1000;
 const execFileAsync = promisify(execFile);
@@ -177,8 +177,9 @@ export async function closePi(
   }
 
   try {
-    // 先给在途命令（`abort`）一个有界接收窗口：pi 可能把失败回执写在事件之后的数据块里。
-    await proc.client.close(REPLY_DRAIN_MS);
+    // 不再接受新命令，但开始优雅关闭后仍继续解析在途回执：
+    // pi 可能在 stdin EOF（而不是 abort 命令）之后才写下 `abort` 的失败回执。
+    proc.client.beginClose();
     if (!proc.exited) {
       if (proc.child.stdin.writable) proc.child.stdin.end();
       await waitForExit(proc, exitGraceMs);
@@ -191,7 +192,10 @@ export async function closePi(
         }
       }
     }
+    // 退出后管道里可能还有缓冲的回执：有界等它到达再收尾。
+    await proc.client.drainPending(REPLY_DRAIN_MS);
   } finally {
+    proc.client.finishClose();
     const logStream = logs.get(proc);
     try {
       if (logStream !== undefined) await closeLog(logStream);

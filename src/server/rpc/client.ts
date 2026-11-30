@@ -142,20 +142,29 @@ export class RpcClient {
     await once(this.stdin, "drain");
   }
 
-  /**
-   * 关闭客户端。`drainMs` 内继续接收在途命令的回执再收尾：pi 的 `abort` 失败回执
-   * 可能写在事件之后的数据块里，提前摘掉 stdout 会让调用方只看到本地取消。
-   */
-  async close(drainMs = 0): Promise<void> {
+  /** 关闭客户端：不再接收，并立即把在途命令按本地取消收尾。 */
+  async close(): Promise<void> {
     if (this.closed) return;
+    this.beginClose();
+    this.finishClose();
+  }
+
+  /**
+   * 停止接受新命令，但继续解析已发出命令的回执。关闭流程分段关闭用：
+   * pi 的 `abort` 失败回执可能响应 stdin EOF 才写，提前摘掉 stdout 会只剩本地取消。
+   */
+  beginClose(): void {
     this.closed = true;
-    if (drainMs > 0) await this.drainPending(drainMs);
+  }
+
+  /** 结束接收：摘掉 stdout，并把仍未回执的命令按本地取消收尾。 */
+  finishClose(): void {
     this.stdout.off("data", this.onData);
     this.rejectAll(new RpcClientClosedError());
   }
 
   /** 等在途命令回执；`timeoutMs` 到点就放弃，关闭流程照常继续。 */
-  private async drainPending(timeoutMs: number): Promise<void> {
+  async drainPending(timeoutMs: number): Promise<void> {
     if (this.pending.size === 0) return;
     await new Promise<void>((resolve) => {
       let timer: NodeJS.Timeout | undefined;
