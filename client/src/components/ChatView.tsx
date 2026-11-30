@@ -132,7 +132,11 @@ export function ChatView({
             ) : (
               <div data-testid="chat-entries" className="space-y-3">
                 {rows.map((row) => (
-                  <div key={row.id}>
+                  <div
+                    key={row.id}
+                    data-chat-row-id={row.id}
+                    data-chat-parent-id={row.kind === "entry" ? row.processId : undefined}
+                  >
                     <ChatRowView
                       row={row}
                       expanded={expanded}

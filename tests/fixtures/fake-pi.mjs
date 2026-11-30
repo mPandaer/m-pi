@@ -1,7 +1,7 @@
 // 仅用于测试的假 pi RPC 进程：按真实 pi 1.7.0 协议输出事件和响应，不参与运行时代码。
 // 输入：{ id, type, ...fields }
 // 输出：{ id, type: "response", command, success: true, data } 或 success: false + error
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 
 const args = process.argv.slice(2);
@@ -47,6 +47,48 @@ if (args.includes("--version")) {
 
 const state = scenario.state ?? { sessionFile: "/tmp/fake.jsonl", leafId: null };
 const entries = scenario.entries ?? [];
+
+// 场景显式开启时，把用户消息与助手消息追加到 `<--session 文件>.history.jsonl`，
+// 重启进程后读回：模拟 pi 自己的 JSONL 会话文件，用来测试停止、重开后的历史重建。
+const persistHistory = scenario.persistHistory === true;
+const sessionIndex = args.indexOf("--session");
+const sessionFileArg = sessionIndex >= 0 ? args[sessionIndex + 1] : undefined;
+const sessionIdIndex = args.indexOf("--session-id");
+const sessionIdArg = sessionIdIndex >= 0 ? args[sessionIdIndex + 1] : undefined;
+// 每个会话一个会话文件：创建时按 --session-id 命名，重开时沿用 --session 路径。
+const sessionFilePath = persistHistory
+  ? sessionFileArg
+    ?? (sessionIdArg !== undefined ? `/tmp/m-pi-fake-sessions/${sessionIdArg}.jsonl` : undefined)
+  : undefined;
+const historyFile = sessionFilePath !== undefined ? `${sessionFilePath}.history.jsonl` : null;
+if (historyFile !== null) mkdirSync(dirname(historyFile), { recursive: true });
+if (historyFile !== null && existsSync(historyFile)) {
+  for (const line of readFileSync(historyFile, "utf8").split("\n")) {
+    if (line.trim() === "") continue;
+    try {
+      entries.push(JSON.parse(line));
+    } catch {
+      // 损坏行按协议错误忽略。
+    }
+  }
+}
+
+// 只有 persistHistory 场景才把消息累计进 entries：其他场景的 entries 由测试预置，
+// 写入会改变 get_entries 的返回并破坏既有断言。
+function appendHistory(entry) {
+  if (historyFile === null) return;
+  entries.push(entry);
+  appendFileSync(historyFile, `${JSON.stringify(entry)}\n`);
+}
+
+/** pi 落盘的条目：用户消息在 prompt 时写入，助手消息在 message_end 时写入。 */
+function recordEvent(event) {
+  if (event.type !== "message_end") return;
+  const message = event.message;
+  if (message === null || typeof message !== "object") return;
+  if (message.role !== "assistant" && message.role !== "user") return;
+  appendHistory({ id: `history-${entries.length + 1}`, type: "message", message });
+}
 const steps = (Array.isArray(scenario.steps) ? scenario.steps : []).map((step) => ({
   ...step,
   consumed: false,
@@ -62,7 +104,8 @@ function writeLine(value) {
 function defaultData(type) {
   switch (type) {
     case "prompt": return { disposition: "handled" };
-    case "get_state": return state;
+    case "get_state":
+      return sessionFilePath === undefined ? state : { ...state, sessionFile: sessionFilePath };
     case "get_entries": return { entries, leafId: state.leafId ?? null };
     case "get_commands": return { commands: [] };
     case "get_available_models": return { models: [] };
@@ -91,10 +134,25 @@ function matchesStep(step, command) {
   return typeof message === "string" && message.includes(step.matchMessage);
 }
 
+// 步骤可用 abortSettles 指定：收到 abort 就立刻发出确认，模拟 pi 完成中止。
+let activePromptStep = null;
+
 function handleCommand(command) {
   recordCall(command);
+  if (command.type === "abort" && activePromptStep?.abortSettles === true) {
+    writeLine({ type: "agent_settled", aborted: true });
+    activePromptStep = null;
+  }
+  if (command.type === "prompt" && typeof command.message === "string" && command.message !== "") {
+    appendHistory({
+      id: `history-${entries.length + 1}`,
+      type: "message",
+      message: { role: "user", content: [{ type: "text", text: command.message }] },
+    });
+  }
   const step = steps.find((candidate) => matchesStep(candidate, command));
   if (step !== undefined && step.repeat !== true) step.consumed = true;
+  if (command.type === "prompt") activePromptStep = step ?? null;
   // 真实 pi 的 prompt 在事件之前就返回 disposition；默认仍按「事件先、响应后」输出。
   const responseFirst = step?.responseFirst === true;
   const response = responseLine(command, step);
@@ -104,7 +162,10 @@ function handleCommand(command) {
   const lines = [];
   if (!deferredResponse && responseFirst && response !== null) lines.push(response);
   for (const raw of step?.rawLines ?? []) lines.push(raw);
-  for (const event of step?.events ?? []) lines.push(JSON.stringify(event));
+  for (const event of step?.events ?? []) {
+    lines.push(JSON.stringify(event));
+    recordEvent(event);
+  }
   if (!deferredResponse && !responseFirst && response !== null) lines.push(response);
   if (deferredResponse) {
     setTimeout(() => { process.stdout.write(`${response}\n`); }, responseDelayMs);
@@ -135,10 +196,9 @@ function handleCommand(command) {
     const timer = setInterval(() => {
       if (index >= count) {
         clearInterval(timer);
-        writeLine({
-          type: "message_end",
-          message: { role: "assistant", content: [{ type: "text", text: streamed }] },
-        });
+        const end = { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: streamed }] } };
+        writeLine(end);
+        recordEvent(end);
         writeLine({ type: "agent_settled" });
         return;
       }
@@ -157,10 +217,14 @@ function handleCommand(command) {
   const delayed = step?.delayedEvents ?? [];
   if (delayed.length > 0) {
     const delayMs = typeof step.delayMs === "number" ? step.delayMs : 0;
+    // 不因这个延时器阻止进程退出：停止时 stdin 收尾后应当立刻退出。
     setTimeout(() => {
-      for (const event of delayed) writeLine(event);
+      for (const event of delayed) {
+        writeLine(event);
+        recordEvent(event);
+      }
       if (exitAfterEvents) process.stdout.write("", () => process.exit(exitCodeAfterEvents));
-    }, delayMs);
+    }, delayMs).unref?.();
   }
 }
 

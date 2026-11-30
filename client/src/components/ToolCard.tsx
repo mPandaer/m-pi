@@ -1,4 +1,4 @@
-import type { SyntheticEvent } from "react";
+import type { MouseEvent, SyntheticEvent } from "react";
 import { DisclosureIcon } from "./DisclosureIcon.js";
 import type { ChatEntry } from "@shared/session.js";
 import { CopyButton } from "./CopyButton.js";
@@ -108,6 +108,14 @@ export interface ToolCardProps {
  * edit 优先展示 details.diff/patch，write 显示写入内容，bash 保留退出码与耗时。
  */
 export function ToolCard({ entry, onOpenPath, expanded, onExpandedChange }: ToolCardProps) {
+  // 受控时点击摘要就同步切换：details 的 toggle 事件是异步派发的，虚拟列表在这
+  // 之间重渲染会把 open 覆盖回旧值，展开动作就丢了。状态改由外层驱动渲染。
+  const onSummaryClick = expanded === undefined || onExpandedChange === undefined
+    ? undefined
+    : (event: MouseEvent<HTMLElement>) => {
+        event.preventDefault();
+        onExpandedChange(!expanded);
+      };
   const toolName = entry.toolName ?? (entry.text !== "" ? entry.text : "工具");
   const { data, args } = toolDetail(entry);
 
@@ -131,7 +139,10 @@ export function ToolCard({ entry, onOpenPath, expanded, onExpandedChange }: Tool
         : { onToggle: (event: SyntheticEvent<HTMLDetailsElement>) => onExpandedChange(event.currentTarget.open) })}
       className="group my-1 overflow-hidden rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)]"
     >
-      <summary className="mpi-disclosure-summary flex cursor-pointer items-center gap-2 px-3 py-2 text-sm hover:bg-[var(--mpi-raised)]">
+      <summary
+        onClick={onSummaryClick}
+        className="mpi-disclosure-summary flex cursor-pointer items-center gap-2 px-3 py-2 text-sm hover:bg-[var(--mpi-raised)]"
+      >
         <DisclosureIcon />
         <span className="font-mono text-xs font-medium text-[var(--mpi-strong)]">{toolName}</span>
         {summary !== "" ? (

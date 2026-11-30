@@ -39,6 +39,12 @@ export function VirtualEntries({
 
   const totalSize = virtualizer.getTotalSize();
 
+  // 首帧挂载时滚动容器的 ref 还没挂上（React 先跑子组件的 layout effect），
+  // 虚拟列表会按 0 高度算出空区间；主动测量一次触发重渲染，长会话直接打开也能出首批行。
+  useEffect(() => {
+    virtualizer.measure();
+  }, [virtualizer]);
+
   useEffect(() => {
     onContentResize?.();
   }, [totalSize, onContentResize]);
@@ -56,6 +62,8 @@ export function VirtualEntries({
           <div
             key={item.key}
             data-index={item.index}
+            data-chat-row-id={row.id}
+            data-chat-parent-id={row.kind === "entry" ? row.processId : undefined}
             ref={virtualizer.measureElement}
             className="absolute left-0 top-0 w-full pb-3"
             style={{ transform: `translateY(${item.start}px)` }}

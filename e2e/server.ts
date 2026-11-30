@@ -43,6 +43,8 @@ const PROCESS_BASH_CALL_ID = "process-bash";
  */
 const scenario = {
   version: "1.6.0",
+  // 让假 pi 像真实 pi 一样把用户/助手消息落进会话文件：停止后重开能重建历史。
+  persistHistory: true,
   state: {
     sessionFile: join(tmpdir(), "m-pi-e2e-session.jsonl"),
     leafId: null,
@@ -142,6 +144,13 @@ const scenario = {
       response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
+        // 长会话的首轮带一个工具：虚拟列表里也能验证两层展开与折叠。
+        {
+          type: "tool_execution_end",
+          toolCallId: "long-bash",
+          toolName: "bash",
+          result: { command: "history", stdout: "长会话工具输出", exitCode: 0 },
+        },
         ...Array.from({ length: 205 }, (_, i) => ({
           type: "message_end",
           message: { role: "assistant", content: [{ type: "text", text: `历史消息 ${i + 1}` }] },
@@ -168,6 +177,8 @@ const scenario = {
       match: "prompt",
       matchMessage: "执行过程样例",
       response: { disposition: "accepted" },
+      // 同一个会话里可以重复运行，用来堆出可滚动的普通列表。
+      repeat: true,
       events: [
         { type: "agent_start" },
         { type: "message_start", message: { role: "assistant", content: [] } },
@@ -223,6 +234,37 @@ const scenario = {
     },
     {
       match: "prompt",
+      matchMessage: "等待首字",
+      response: { disposition: "accepted" },
+      abortSettles: true,
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+      ],
+      delayMs: 8000,
+      delayedEvents: [
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "迟到的回复" }] } },
+        { type: "agent_settled", aborted: false },
+      ],
+    },
+    {
+      match: "prompt",
+      matchMessage: "工具挂起",
+      response: { disposition: "accepted" },
+      abortSettles: true,
+      events: [
+        { type: "agent_start" },
+        { type: "tool_execution_start", toolCallId: "hang-tool", toolName: "bash", args: { command: "sleep 60" } },
+      ],
+      delayMs: 8000,
+      delayedEvents: [
+        { type: "tool_execution_end", toolCallId: "hang-tool", toolName: "bash", result: { command: "sleep 60", exitCode: 0 } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "挂起结束" }] } },
+        { type: "agent_settled", aborted: false },
+      ],
+    },
+    {
+      match: "prompt",
       response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
@@ -264,6 +306,8 @@ if (!existsSync(STATIC_ROOT)) {
 }
 
 rmSync(PROJECT_PATH, { recursive: true, force: true });
+// 假 pi 的每会话历史文件目录（persistHistory）；启动与退出时清空。
+rmSync(join(tmpdir(), "m-pi-fake-sessions"), { recursive: true, force: true });
 mkdirSync(PROJECT_PATH, { recursive: true });
 
 const tempDir = mkdtempSync(join(tmpdir(), "m-pi-e2e-"));
@@ -384,6 +428,9 @@ function shutdown(): Promise<void> {
         db.close();
         rmSync(tempDir, { recursive: true, force: true });
         rmSync(PROJECT_PATH, { recursive: true, force: true });
+        rmSync(join(tmpdir(), "m-pi-fake-sessions"), { recursive: true, force: true });
+// 假 pi 的每会话历史文件目录（persistHistory）；启动与退出时清空。
+rmSync(join(tmpdir(), "m-pi-fake-sessions"), { recursive: true, force: true });
       }
     }
   })();

@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 
 /** 距底小于该值视为“贴底”。 */
 export const BOTTOM_THRESHOLD = 24;
+
+/** 小于该值的偏移差不再回写滚动位置，避免亚像素抖动。 */
+const ANCHOR_EPSILON = 0.5;
 
 export interface AutoScrollResult {
   /** 当前视口是否贴底。 */
@@ -11,15 +14,76 @@ export interface AutoScrollResult {
   scrollToBottom(): void;
 }
 
+/**
+ * 阅读锚点：用户上滚后以首个可见行为锚点，记录它在视口里的偏移。
+ * 行被展开或收起时子行带 `data-chat-parent-id`，锚点丢失后回落到所属摘要。
+ */
+interface ScrollAnchor {
+  id: string;
+  /** 行顶相对滚动容器顶部的距离，可为负（被顶部裁掉一部分）。 */
+  offset: number;
+  parentId: string | null;
+}
+
 function distanceFromBottom(element: HTMLElement): number {
   return element.scrollHeight - element.scrollTop - element.clientHeight;
+}
+
+function rowElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>("[data-chat-row-id]"));
+}
+
+function findRow(container: HTMLElement, id: string): HTMLElement | null {
+  for (const row of rowElements(container)) {
+    if (row.dataset.chatRowId === id) return row;
+  }
+  return null;
+}
+
+function offsetWithin(container: HTMLElement, row: HTMLElement): number {
+  return row.getBoundingClientRect().top - container.getBoundingClientRect().top;
+}
+
+/** 首个可见行：包含被视口顶端裁掉一部分的那一行。 */
+function captureAnchor(container: HTMLElement): ScrollAnchor | null {
+  for (const row of rowElements(container)) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom <= container.getBoundingClientRect().top) continue;
+    return {
+      id: row.dataset.chatRowId ?? "",
+      offset: offsetWithin(container, row),
+      parentId: row.dataset.chatParentId ?? null,
+    };
+  }
+  return null;
+}
+
+/**
+ * 把锚点行放回记录时的视口偏移。
+ *
+ * 行还在时按几何差补偿：上方行高变化、列表测高、视口高度变化都走这一条。
+ * 行被收起时回落到所属摘要并对齐到视口顶端，避免视口停在被删掉的内容上。
+ */
+function alignAnchor(container: HTMLElement, anchor: ScrollAnchor): ScrollAnchor | null {
+  const row = findRow(container, anchor.id);
+  if (row !== null) {
+    const delta = offsetWithin(container, row) - anchor.offset;
+    if (Math.abs(delta) > ANCHOR_EPSILON) container.scrollTop += delta;
+    return anchor;
+  }
+  if (anchor.parentId === null) return null;
+  const parent = findRow(container, anchor.parentId);
+  if (parent === null) return null;
+  const delta = offsetWithin(container, parent);
+  if (Math.abs(delta) > ANCHOR_EPSILON) container.scrollTop += delta;
+  return { id: anchor.parentId, offset: 0, parentId: null };
 }
 
 /**
  * 会话滚动区跟随逻辑。
  *
  * - 初始与内容变化时，如果用户仍在底部则自动贴底；
- * - 用户上滚后停止自动滚动，直到调用 `scrollToBottom()`；
+ * - 用户上滚后停止自动滚动，改为保持首个可见行及其视口偏移；
  * - `deps` 变化代表新内容到达（长度/文本/会话切换）。
  */
 export function useAutoScroll<T extends HTMLElement>(
@@ -29,6 +93,8 @@ export function useAutoScroll<T extends HTMLElement>(
   const [atBottom, setAtBottom] = useState(true);
   const atBottomRef = useRef(true);
   const attachedRef = useRef<T | null>(null);
+  const anchorRef = useRef<ScrollAnchor | null>(null);
+  const resizeRef = useRef<{ node: T; observer: ResizeObserver } | null>(null);
 
   const update = useCallback(() => {
     const element = ref.current;
@@ -36,14 +102,23 @@ export function useAutoScroll<T extends HTMLElement>(
     const next = distanceFromBottom(element) < BOTTOM_THRESHOLD;
     atBottomRef.current = next;
     setAtBottom(next);
+    anchorRef.current = next ? null : captureAnchor(element);
   }, [ref]);
 
   const scrollToBottom = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
     element.scrollTop = element.scrollHeight;
+    anchorRef.current = null;
     atBottomRef.current = true;
     setAtBottom(true);
+  }, [ref]);
+
+  const align = useCallback(() => {
+    const element = ref.current;
+    const anchor = anchorRef.current;
+    if (element === null || anchor === null) return;
+    anchorRef.current = alignAnchor(element, anchor);
   }, [ref]);
 
   useEffect(() => {
@@ -66,6 +141,44 @@ export function useAutoScroll<T extends HTMLElement>(
     },
     [update],
   );
+
+  // 视口高度变化（窗口缩放、软键盘、输入区变高）不会触发重渲染，单独监听。
+  useEffect(() => {
+    const element = ref.current;
+    const current = resizeRef.current;
+    if (current?.node === element) return;
+    current?.observer.disconnect();
+    resizeRef.current = null;
+    if (element === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (atBottomRef.current) scrollToBottom();
+      else align();
+    });
+    observer.observe(element);
+    resizeRef.current = { node: element, observer };
+  });
+
+  useEffect(
+    () => () => {
+      resizeRef.current?.observer.disconnect();
+      resizeRef.current = null;
+    },
+    [],
+  );
+
+  // 每次渲染后按几何差补偿锚点：展开收起、列表测高、流式追加都经过这里。
+  // React 的 layout effect 在 DOM 更新之后同步执行，不会闪出跳变。
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element === null) return;
+    if (atBottomRef.current) {
+      anchorRef.current = null;
+      return;
+    }
+    const anchor = anchorRef.current ?? captureAnchor(element);
+    if (anchor === null) return;
+    anchorRef.current = alignAnchor(element, anchor);
+  });
 
   // deps 由调用方保证稳定，仅在新内容到达时触发。
   useEffect(() => {
