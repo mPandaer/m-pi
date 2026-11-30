@@ -54,6 +54,14 @@ export function classifyRpcLine(value: unknown): PiLine {
   return { kind: "parse-error", raw: rawLine(value) };
 }
 
+/** 本端关闭客户端：挂在命令上的拒绝都带这个类型，可与 pi 的 `success:false` 区分。 */
+export class RpcClientClosedError extends Error {
+  constructor() {
+    super("RPC 客户端已关闭");
+    this.name = "RpcClientClosedError";
+  }
+}
+
 export interface RpcTransport {
   stdin: NodeJS.WritableStream;
   stdout: NodeJS.ReadableStream;
@@ -79,6 +87,7 @@ export class RpcClient {
   private readonly onRequest?: (id: number, type: string) => void;
   private readonly onData: (chunk: Buffer | string) => void;
   private readonly pending = new Map<number, PendingCommand>();
+  private readonly pendingDrained: Array<() => void> = [];
   private nextId = 1;
   private closed = false;
 
@@ -99,7 +108,7 @@ export class RpcClient {
    * `prompt` 接受后事件仍会继续流式到达，因此不设命令超时。
    */
   async send<T>(type: string, params?: Record<string, unknown>): Promise<T> {
-    if (this.closed) throw new Error("RPC 客户端已关闭");
+    if (this.closed) throw new RpcClientClosedError();
     const id = this.nextId++;
     this.onRequest?.(id, type);
     const payload = encodeJsonl({ id, type, ...(params ?? {}) });
@@ -110,6 +119,7 @@ export class RpcClient {
         entry.timer = setTimeout(() => {
           this.pending.delete(id);
           reject(new Error(`命令 ${type} 超时（${this.commandTimeoutMs}ms）`));
+          this.notifyDrained();
         }, this.commandTimeoutMs);
       }
       this.pending.set(id, entry);
@@ -127,16 +137,43 @@ export class RpcClient {
    * 真实 pi 对扩展 UI 回答只更新挂起的请求，不产生 `response`。
    */
   async sendNoReply(payload: Record<string, unknown>): Promise<void> {
-    if (this.closed) throw new Error("RPC 客户端已关闭");
+    if (this.closed) throw new RpcClientClosedError();
     if (this.stdin.write(encodeJsonl(payload))) return;
     await once(this.stdin, "drain");
   }
 
-  async close(): Promise<void> {
+  /**
+   * 关闭客户端。`drainMs` 内继续接收在途命令的回执再收尾：pi 的 `abort` 失败回执
+   * 可能写在事件之后的数据块里，提前摘掉 stdout 会让调用方只看到本地取消。
+   */
+  async close(drainMs = 0): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    if (drainMs > 0) await this.drainPending(drainMs);
     this.stdout.off("data", this.onData);
-    this.rejectAll(new Error("RPC 客户端已关闭"));
+    this.rejectAll(new RpcClientClosedError());
+  }
+
+  /** 等在途命令回执；`timeoutMs` 到点就放弃，关闭流程照常继续。 */
+  private async drainPending(timeoutMs: number): Promise<void> {
+    if (this.pending.size === 0) return;
+    await new Promise<void>((resolve) => {
+      let timer: NodeJS.Timeout | undefined;
+      const done = (): void => {
+        if (timer !== undefined) clearTimeout(timer);
+        const index = this.pendingDrained.indexOf(done);
+        if (index !== -1) this.pendingDrained.splice(index, 1);
+        resolve();
+      };
+      timer = setTimeout(done, timeoutMs);
+      this.pendingDrained.push(done);
+    });
+  }
+
+  /** 在途命令全部收到回执时唤醒 drainPending。 */
+  private notifyDrained(): void {
+    if (this.pending.size > 0) return;
+    for (const notify of [...this.pendingDrained]) notify();
   }
 
   private consumeLine(line: string): void {
@@ -170,6 +207,7 @@ export class RpcClient {
     } else {
       entry.resolve(decoded.data);
     }
+    this.notifyDrained();
   }
 
   private failPending(id: number, error: Error): void {
@@ -178,6 +216,7 @@ export class RpcClient {
     this.pending.delete(id);
     if (entry.timer !== undefined) clearTimeout(entry.timer);
     entry.reject(error);
+    this.notifyDrained();
   }
 
   private rejectAll(error: Error): void {

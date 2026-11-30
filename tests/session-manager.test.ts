@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { openDatabase } from "../src/server/db.js";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { getSession, insertSession } from "../src/server/repositories/sessions.js";
@@ -1271,6 +1271,167 @@ it("pi 拒绝 abort 时仍完成清理，并在清理后上报错误", async () 
     await ctx.manager.shutdown();
   }
 });
+
+it("pi 用客户端关闭的文案拒绝 abort 时仍然上报错误", async () => {
+  const ctx = context({
+    scenario: {
+      version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+      steps: [
+        { match: "prompt", response: { disposition: "started" }, events: [{ type: "agent_start" }] },
+        // pi 的 error 文案可以恰好和本地取消一样，不能因此被当成预期结果吞掉。
+        { match: "abort", error: "RPC 客户端已关闭" },
+      ],
+    },
+    managerOptions: { stopSettleMs: 50 },
+  });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.prompt(session.id, "开始");
+    await expect(ctx.manager.abort(session.id)).rejects.toThrow("RPC 客户端已关闭");
+    expect(ctx.manager.getSnapshot(session.id)!.entries.find((entry) => entry.type === "turn")?.turnState)
+      .toBe("interrupted");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("停止确认后 pi 在后续数据块拒绝 abort 时仍然上报错误", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-late-reply-"));
+  const projectPath = join(dir, "project");
+  mkdirSync(projectPath);
+  const sessionFile = join(dir, "s.jsonl");
+  const scriptPath = join(dir, "late-reply.mjs");
+  writeFileSync(scriptPath, `
+    if (process.argv.includes("--version")) {
+      process.stdout.write("1.7.0\\n");
+      process.exit(0);
+    }
+    const write = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+    process.stdin.on("data", (chunk) => {
+      for (const line of String(chunk).split("\\n")) {
+        if (line === "") continue;
+        let command;
+        try { command = JSON.parse(line); } catch { continue; }
+        if (command.type === "prompt") {
+          write({ type: "agent_start" });
+          write({ id: command.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+        } else if (command.type === "abort") {
+          // 先确认中止，失败回执写在后面的数据块里。
+          write({ type: "agent_settled", aborted: true });
+          setTimeout(() => {
+            write({ id: command.id, type: "response", command: "abort", success: false, error: "abort 不受支持" });
+          }, 40);
+        } else if (command.type === "get_state") {
+          write({ id: command.id, type: "response", command: "get_state", success: true, data: {
+            sessionFile: ${JSON.stringify(sessionFile)}, leafId: null,
+          } });
+        } else if (command.type === "get_entries") {
+          write({ id: command.id, type: "response", command: "get_entries", success: true, data: { entries: [], leafId: null } });
+        } else {
+          write({ id: command.id, type: "response", command: command.type, success: true, data: {} });
+        }
+      }
+    });
+  `);
+  const db = openDatabase(join(dir, "m.db"));
+  insertProject(db, { path: projectPath, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const manager = createSessionManager({
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    launcher: { path: process.execPath, args: [scriptPath] },
+  });
+  try {
+    const session = await manager.create({ projectPath });
+    await manager.prompt(session.id, "开始");
+    await expect(manager.abort(session.id)).rejects.toThrow("abort 不受支持");
+    const snapshot = manager.getSnapshot(session.id)!;
+    // 回复只用于上报，轮次仍按 pi 的中止确认收束。
+    expect(snapshot.entries.find((entry) => entry.type === "turn")?.turnState).toBe("stopped");
+    expect(snapshot.state.status).toMatch(/^completed-/);
+  } finally {
+    await manager.shutdown();
+  }
+}, 15_000);
+
+it("关闭尝试放弃后进程自行正常退出，已确认的停止仍然收束", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-stop-late-exit-"));
+  const projectPath = join(dir, "project");
+  mkdirSync(projectPath);
+  const gatePath = join(dir, "exit-gate");
+  const sessionFile = join(dir, "s.jsonl");
+  const scriptPath = join(dir, "gate.mjs");
+  writeFileSync(scriptPath, `
+    import { existsSync } from "node:fs";
+    if (process.argv.includes("--version")) {
+      process.stdout.write("1.7.0\\n");
+      process.exit(0);
+    }
+    const gatePath = process.argv[2];
+    const write = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+    process.stdin.on("data", (chunk) => {
+      for (const line of String(chunk).split("\\n")) {
+        if (line === "") continue;
+        let command;
+        try { command = JSON.parse(line); } catch { continue; }
+        if (command.type === "prompt") {
+          write({ type: "agent_start" });
+          write({ id: command.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+        } else if (command.type === "abort") {
+          write({ type: "agent_settled", aborted: true });
+          write({ id: command.id, type: "response", command: "abort", success: true, data: {} });
+        } else if (command.type === "get_state") {
+          write({ id: command.id, type: "response", command: "get_state", success: true, data: {
+            sessionFile: ${JSON.stringify(sessionFile)}, leafId: null,
+          } });
+        } else if (command.type === "get_entries") {
+          write({ id: command.id, type: "response", command: "get_entries", success: true, data: { entries: [], leafId: null } });
+        } else {
+          write({ id: command.id, type: "response", command: command.type, success: true, data: {} });
+        }
+      }
+    });
+    // 关闭尝试期间进程仍然存活，之后由测试写入 gate 文件让它正常退出。
+    const timer = setInterval(() => {
+      if (!existsSync(gatePath)) return;
+      clearInterval(timer);
+      process.exit(0);
+    }, 5);
+    process.stdin.on("end", () => {});
+  `);
+  const db = openDatabase(join(dir, "m.db"));
+  insertProject(db, { path: projectPath, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
+  const manager = createSessionManager({
+    config: { piPath: "pi", logDir: join(dir, "logs") } as any, db, now: () => NOW,
+    launcher: { path: process.execPath, args: [scriptPath, gatePath] },
+    // 关闭尝试在进程仍存活时放弃（真实环境是信号送不到）：用短宽限期覆盖。
+    exitGraceMs: 20,
+  });
+  // 让关闭流程的 SIGTERM/SIGKILL 送不到子进程，从而真的走到「进程仍在」的分支。
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+  try {
+    const session = await manager.create({ projectPath });
+    await manager.prompt(session.id, "开始");
+    const abortError = await manager.abort(session.id).then(() => null, (error: unknown) => error);
+    expect(abortError).toMatchObject({ message: expect.stringContaining("未能退出") });
+    const turnState = (): string | undefined =>
+      manager.getSnapshot(session.id)!.entries.find((entry) => entry.type === "turn")?.turnState;
+    expect(turnState()).toBe("stopping");
+
+    kill.mockRestore();
+    writeFileSync(gatePath, "exit");
+    // 进程随后正常退出（code 0）：确认过的停止仍要有终态。
+    for (let i = 0; i < 200; i += 1) {
+      if (turnState() === "stopped") break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(turnState()).toBe("stopped");
+    const snapshot = manager.getSnapshot(session.id)!;
+    expect(snapshot.state.status).not.toBe("running");
+    expect(snapshot.state.error).toBeNull();
+  } finally {
+    kill.mockRestore();
+    await manager.shutdown();
+  }
+}, 40_000);
 
 it("prompt 尚未返回时 abort 不把客户端关闭写成对话错误", async () => {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-abort-"));

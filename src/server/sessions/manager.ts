@@ -20,7 +20,7 @@ import type { Config, NewSessionDefaults } from "../config.js";
 import type { Db } from "../db.js";
 import { getProject } from "../repositories/projects.js";
 import { getSession, insertSession, listSessions, markSessionRead, updateSession } from "../repositories/sessions.js";
-import { classifyRpcLine } from "../rpc/client.js";
+import { classifyRpcLine, RpcClientClosedError } from "../rpc/client.js";
 import {
   assertPiVersion,
   closePi,
@@ -79,6 +79,8 @@ export interface ManagerOptions {
   sweepIntervalMs?: number;
   /** 停止请求等待 pi 确认（`agent_settled`）的窗口；默认复用进程关闭宽限期。 */
   stopSettleMs?: number;
+  /** 关闭进程等待退出的宽限期；默认 `EXIT_GRACE_MS`（仅供测试调小）。 */
+  exitGraceMs?: number;
 }
 
 export interface SessionManager {
@@ -145,6 +147,8 @@ interface RpcSession {
   stopWait?: () => void;
   /** `abort` 发往 pi 的结果；清理完成后由关闭流程决定是否上报。 */
   stopAbort?: Promise<unknown>;
+  /** 关闭尝试在进程仍存活时放弃；进程之后自行退出时要补收束。 */
+  closeAbandoned?: boolean;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -165,7 +169,8 @@ async function sendAbort(proc: PiProcess): Promise<unknown> {
   try {
     await proc.client.send("abort");
   } catch (error) {
-    if (errorMessage(error) === "RPC 客户端已关闭") return undefined;
+    // 只有本端关闭是可预期结果：pi 的 `success:false` 即使文案相同也要上报。
+    if (error instanceof RpcClientClosedError) return undefined;
     return error;
   }
   return undefined;
@@ -542,9 +547,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
     // 异常退出看两类信号：非零/信号退出，或 agent_start 后缺少 agent_settled 的提前结束。
     // 后者即使退出码为 0 也要写成「已完成（未读）+ 错误」（spec 4.3 / 5.4）。
-    if (!session.closing && (
-      (code !== 0 || signal !== null) || (session.view.sawAgentStart && !session.view.sawAgentSettled)
-    )) {
+    const abnormal = (code !== 0 || signal !== null)
+      || (session.view.sawAgentStart && !session.view.sawAgentSettled);
+    if (!session.closing && abnormal) {
+      session.closeAbandoned = false;
       session.view.sawAgentSettled = true;
       session.view.error = "pi 进程异常退出";
       // 没有 pi 的收尾事件：轮次只能按已中断处理。
@@ -556,6 +562,16 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       }
       emitOps(session, true);
       // 后台会话异常退出同样要驱动列表状态刷新。
+      emitSessionsChanged();
+    } else if (!session.closing && session.closeAbandoned === true) {
+      // 关闭尝试当时没有等到退出；进程现在自己正常退出了，确认过的停止仍要收束。
+      session.closeAbandoned = false;
+      session.view.sawAgentSettled = true;
+      session.pendingOps.push(...settleTurnAfterClose(session.view));
+      if (getSession(db, session.id) !== null) {
+        updateSession(db, session.id, { lastCompletedAt: timestamp(), running: false });
+      }
+      emitOps(session, true);
       emitSessionsChanged();
     }
     if (session.pendingOps.length > 0) emitOps(session, true);
@@ -801,7 +817,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           // 同一运行的停止请求合并到这一次关闭里，pi 只会收到一次 abort。
           if (abortFirst && !proc.exited) await requestStop(session, proc);
           settleRunningState(session);
-          await closePi(proc);
+          await closePi(proc, undefined, { exitGraceMs });
         }
       } catch (error) {
         // closePi 自己出错也要照常收束视图，错误留到清理之后上报。
@@ -814,9 +830,12 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       try {
         if (proc !== undefined && !proc.exited) {
           // 没有观察到退出：保留进程引用（不能另起写入者），轮次停在 stopping。
+          // 进程之后若自行退出，由 handleExit 补收束。
+          session.closeAbandoned = true;
           emitOps(session, true);
           throw failure ?? new Error(`pi 进程未能退出：${session.id}`);
         }
+        session.closeAbandoned = false;
         session.proc = undefined;
         stopFlusher(session);
         // 关闭窗口里仍可能收到事件（例如扩展独立启动的运行）：收束运行态再发布轮次结果。
@@ -843,6 +862,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   };
 
   const stopSettleMs = options.stopSettleMs ?? EXIT_GRACE_MS;
+  const exitGraceMs = options.exitGraceMs ?? EXIT_GRACE_MS;
   const maxOpenProcesses = options.maxOpenProcesses ?? 8;
   const idleCloseMs = options.idleCloseMs ?? 30 * 60 * 1000;
   const sweepIntervalMs = options.sweepIntervalMs ?? 60 * 1000;
@@ -1013,7 +1033,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           // 这次 prompt 没有启动运行：乐观气泡不归属任何轮次。
           dropTurnCandidate(session.view);
           // 主动 abort/关闭会关掉 RPC 客户端；这次拒绝不是 pi 返回的错误。
-          if (session.closing && errorMessage(error) === "RPC 客户端已关闭") return;
+          if (session.closing && error instanceof RpcClientClosedError) return;
           session.view.error = errorMessage(error);
           emitOps(session, true);
           throw error;

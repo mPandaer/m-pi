@@ -8,6 +8,8 @@ import { createJsonlDecoder } from "./jsonl.js";
 
 /** 关闭进程时等待退出的宽限期；停止请求也复用它等 pi 的 `agent_settled`。 */
 export const EXIT_GRACE_MS = 5000;
+/** 关闭客户端前等待在途命令回执的窗口：`abort` 的失败回执可能晚于事件到达。 */
+const REPLY_DRAIN_MS = 250;
 const LOG_FLUSH_TIMEOUT_MS = 1000;
 const execFileAsync = promisify(execFile);
 
@@ -154,7 +156,17 @@ async function closeLog(logStream: ReturnType<typeof createWriteStream>): Promis
   }
 }
 
-export async function closePi(proc: PiProcess, abortCommand?: () => Promise<void>): Promise<void> {
+export interface ClosePiOptions {
+  /** 等待退出的宽限期；默认 `EXIT_GRACE_MS`（仅供测试调小）。 */
+  exitGraceMs?: number;
+}
+
+export async function closePi(
+  proc: PiProcess,
+  abortCommand?: () => Promise<void>,
+  options: ClosePiOptions = {},
+): Promise<void> {
+  const exitGraceMs = options.exitGraceMs ?? EXIT_GRACE_MS;
   let abortError: unknown;
   if (abortCommand !== undefined) {
     try {
@@ -165,16 +177,17 @@ export async function closePi(proc: PiProcess, abortCommand?: () => Promise<void
   }
 
   try {
-    await proc.client.close();
+    // 先给在途命令（`abort`）一个有界接收窗口：pi 可能把失败回执写在事件之后的数据块里。
+    await proc.client.close(REPLY_DRAIN_MS);
     if (!proc.exited) {
       if (proc.child.stdin.writable) proc.child.stdin.end();
-      await waitForExit(proc, EXIT_GRACE_MS);
+      await waitForExit(proc, exitGraceMs);
       if (!proc.exited) {
         killProcessGroup(proc.child.pid, "SIGTERM");
-        await waitForExit(proc, EXIT_GRACE_MS);
+        await waitForExit(proc, exitGraceMs);
         if (!proc.exited) {
           killProcessGroup(proc.child.pid, "SIGKILL");
-          await waitForExit(proc, EXIT_GRACE_MS);
+          await waitForExit(proc, exitGraceMs);
         }
       }
     }
