@@ -500,3 +500,19 @@ it("工具进度与最终结果分开，停止后保留进度但显示结果未�
   expect(screen.getByRole("region", { name: "工具进度" })).toHaveTextContent("已读取一半");
   expect(projectChatRows(view.entries, new Set()).find((row) => row.kind === "process")).toMatchObject({ failedCount: 0 });
 });
+
+it.each([
+  [{ status: 200 }, 0],
+  [{ code: 42 }, 0],
+  [{ exitCode: 1 }, 1],
+  [{ exit_code: 1 }, 1],
+  [{ isError: true }, 1],
+] as const)("执行过程只统计明确的工具失败（%j）", (details, failedCount) => {
+  const view = createViewState();
+  const event = (name: string, data: Record<string, unknown> = {}) => reducePiLine(view, { kind: "event", name, data });
+  event("agent_start");
+  event("tool_execution_end", { toolCallId: "result", toolName: "request", result: { details } });
+  event("agent_settled");
+  expect(projectChatRows(view.entries, new Set()).find((row) => row.kind === "process"))
+    .toMatchObject({ toolCount: 1, failedCount });
+});
