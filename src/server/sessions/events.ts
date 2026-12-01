@@ -227,10 +227,12 @@ function startTurn(state: SessionViewState, persistedTurn?: ChatEntry): PatchOp[
     text: "",
     turnState: "running",
   };
-  turn.turnState = "running";
-  if (persistedTurn === undefined) state.entries.push(turn);
   state.currentTurnId = turn.id;
-  ops.push({ op: "entry.begin", entry: { ...turn } });
+  // 用历史 id 归属回放事件，历史轮次状态仍是权威。
+  if (persistedTurn === undefined) {
+    state.entries.push(turn);
+    ops.push({ op: "entry.begin", entry: { ...turn } });
+  }
   const candidate = state.turnCandidate;
   if (candidate === null) return ops;
   state.candidateTurnIds.push(turn.id);
@@ -246,10 +248,7 @@ function closeTurn(state: SessionViewState, turnState: TurnState = "completed"):
   const id = state.currentTurnId;
   if (id === null) return [];
   state.currentTurnId = null;
-  const turn = findEntry(state, id);
-  if (turn === undefined) return [];
-  turn.turnState = turnState;
-  return [{ op: "entry.upsert", entry: { ...turn } }];
+  return settleTurn(state, id, turnState);
 }
 
 /**
@@ -556,14 +555,28 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
     case "tool_execution_end": {
       const toolCallId = text(data.toolCallId ?? data.id);
       if (toolCallId === "") return [];
-      const existing = state.entries.find((entry) => entry.toolCallId === toolCallId);
+      let existing = state.entries.find((entry) => entry.toolCallId === toolCallId);
+      let id = existing?.id ?? `tool-${toolCallId}`;
+      if (startup !== undefined && existing !== undefined && (
+        existing.turnId !== (state.currentTurnId ?? undefined)
+        || state.entries.filter((entry) => entry.toolCallId === toolCallId).length > 1
+      )) {
+        // 有冲突时保留回放卡片，不覆盖历史里同 ID 的调用。
+        id = `startup-tool-${state.currentTurnId ?? "unassigned"}-${toolCallId}`;
+        existing = findEntry(state, id);
+        if (existing === undefined) console.warn(`[m-pi] 启动工具归属不唯一，保留独立回放卡片 ${id}`);
+      }
+      if (startup !== undefined && existing?.toolPhase === "finished") return [];
+      // 启动期间只有实际执行事件能证明历史中结果未知的调用还在运行。
       const phase: ToolPhase = name === "tool_execution_end" ? "finished" : "running";
+      const resumeUnknown = startup !== undefined && phase === "running" && existing?.toolPhase === "unknown"
+        && state.currentTurnId !== null && existing.turnId === state.currentTurnId;
       const tool: ChatEntry = {
-        id: existing?.id ?? `tool-${toolCallId}`,
+        id,
         type: "tool",
         text: existing?.text ?? "",
         toolCallId,
-        toolPhase: mergeToolPhase(existing?.toolPhase, phase),
+        toolPhase: resumeUnknown ? "running" : mergeToolPhase(existing?.toolPhase, phase),
       };
       const turnId = existing?.turnId ?? state.currentTurnId;
       if (turnId !== null) tool.turnId = turnId;

@@ -2059,3 +2059,44 @@ it("启动回放保留无可归属的用户消息并记诊断", async () => {
     await ctx.manager.shutdown();
   }
 });
+
+it.each([
+  ["error", "error"], ["aborted", "stopped"], ["stop", "completed"],
+])("启动回放保留已持久化的 %s 轮次终态", async (stopReason, turnState) => {
+  const message = { role: "assistant", content: "已落盘", stopReason, timestamp: 1767225601000 };
+  const ctx = startupReplayContext([{ id: "saved", type: "message", message }], [
+    { type: "agent_start" }, { type: "message_end", message }, { type: "agent_settled" },
+  ]);
+  try {
+    const opened = await ctx.manager.open("startup");
+    expect(opened.entries.filter(({ type }) => type === "turn")).toEqual([
+      expect.objectContaining({ id: "turn-saved", turnState }),
+    ]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it.each([
+  ["tool_execution_start", true], ["tool_execution_update", true],
+  ["tool_execution_start", false], ["agent_settled", true],
+] as const)(
+  "历史未知工具按启动窗口中的实际证据恢复（%s，消息回放=%s）", async (type, hasMessage) => {
+    const message = {
+      role: "assistant", stopReason: "toolUse", timestamp: 1767225601000,
+      content: [{ type: "toolCall", id: "startup-call", name: "read", arguments: {} }],
+    };
+    const ctx = startupReplayContext([{ id: "saved", type: "message", message }], [
+      { type: "agent_start" }, ...(hasMessage ? [{ type: "message_end", message }] : []),
+      { type, toolCallId: "startup-call", toolName: "read" },
+    ]);
+    try {
+      const opened = await ctx.manager.open("startup");
+      expect(opened.entries.filter(({ toolCallId }) => toolCallId === "startup-call")).toEqual([
+        expect.objectContaining({ turnId: "turn-saved", toolPhase: type === "agent_settled" ? "unknown" : "running" }),
+      ]);
+    } finally {
+      await ctx.manager.shutdown();
+    }
+  },
+);

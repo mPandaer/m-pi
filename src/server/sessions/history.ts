@@ -266,7 +266,7 @@ export async function readHistory(
  * 但 message_end 没有持久 ID。同文、缺失或有歧义的时间戳都不足以去重。
  */
 export function matchStartupMessages(
-  lines: readonly PiLine[], history: readonly PiEntry[], rebuilt: readonly ChatEntry[],
+  lines: readonly PiLine[], historyBoundary: number, history: readonly PiEntry[], rebuilt: readonly ChatEntry[],
 ): { messages: Map<PiLine, ChatEntry>; turns: Map<PiLine, ChatEntry> } {
   const comparable = (message: UnknownRecord | null) => {
     if (message?.role !== "user" && message?.role !== "assistant") return null;
@@ -285,32 +285,47 @@ export function matchStartupMessages(
   }
   type ObservedMessage = { line: PiLine; message: NonNullable<ReturnType<typeof comparable>> };
   const observed = new Map<string, number>();
-  const groups = new Map<PiLine, ObservedMessage[]>();
-  let group: ObservedMessage[] | undefined;
-  for (const line of lines) {
+  type StartupGroup = { messages: ObservedMessage[]; toolCallIds: Set<string> };
+  const groups = new Map<PiLine, StartupGroup>();
+  let group: StartupGroup | undefined;
+  for (const [index, line] of lines.entries()) {
     if (line.kind !== "event") continue;
     if (line.name === "agent_start") {
-      group = [];
+      group = { messages: [], toolCallIds: new Set() };
       groups.set(line, group);
     } else if (line.name === "agent_settled") {
       group = undefined;
-    } else if (line.name === "message_end") {
+    } else if (line.name === "tool_execution_start" || line.name === "tool_execution_update"
+        || line.name === "tool_execution_end") {
+      const id = line.data.toolCallId ?? line.data.id;
+      if (typeof id === "string") group?.toolCallIds.add(id);
+    } else if (line.name === "message_end" && index < historyBoundary) {
       const message = comparable(record(line.data.message) ?? record(line.data.entry));
       if (message === null) continue;
       observed.set(message.key, (observed.get(message.key) ?? 0) + 1);
-      group?.push({ line, message });
+      group?.messages.push({ line, message });
     }
   }
 
   const byId = new Map(rebuilt.map((entry) => [entry.id, entry]));
+  const tools = new Map<string, ChatEntry | null>();
+  for (const entry of rebuilt) {
+    if (entry.toolCallId !== undefined) {
+      tools.set(entry.toolCallId, tools.has(entry.toolCallId) ? null : entry);
+    }
+  }
   const candidates = [...groups].map(([start, group]) => {
-    const matches = group.flatMap(({ line, message }) => {
+    const matches = group.messages.flatMap(({ line, message }) => {
       const saved = persisted.get(message.key);
       if (observed.get(message.key) !== 1 || saved == null || !isDeepStrictEqual(saved.message, message)) return [];
       const entry = byId.get(saved.id);
       return entry?.turnId === undefined ? [] : [{ line, entry }];
     });
     const turnIds = new Set(matches.map(({ entry }) => entry.turnId!));
+    for (const id of group.toolCallIds) {
+      const turnId = tools.get(id)?.turnId;
+      if (turnId !== undefined) turnIds.add(turnId);
+    }
     return { start, matches, turnIds };
   });
   // 同一启动边界只对应一条历史轮次，历史轮次也不能被两个启动边界认领。
@@ -322,7 +337,8 @@ export function matchStartupMessages(
   const turns = new Map<PiLine, ChatEntry>();
   for (const { start, matches, turnIds } of candidates) {
     if (turnIds.size !== 1) continue;
-    const id = matches[0]!.entry.turnId!;
+    const [id] = turnIds;
+    if (id === undefined) continue;
     const turn = byId.get(id);
     if (claims.get(id) !== 1 || turn === undefined) continue;
     turns.set(start, turn);

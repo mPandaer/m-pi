@@ -670,7 +670,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         // 从这里到 view-rebuilt 没有 await。按线上顺序合并启动事件，整个新视图只由快照发布。
         const staged = startup;
         startup = undefined;
-        const { messages, turns } = matchStartupMessages(staged.slice(0, historyBoundary), history.entries, rebuilt);
+        const { messages, turns } = matchStartupMessages(staged, historyBoundary, history.entries, rebuilt);
 
         session.pendingOps = [];
         session.view = createViewState();
