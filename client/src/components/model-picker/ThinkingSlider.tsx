@@ -114,7 +114,7 @@ export function ThinkingSlider({ ref, levels, current, pending, onCommit }: Thin
           pointerId.current = null;
           setDraftIndex(null);
         }}
-        className="h-6 w-full cursor-pointer accent-[var(--mpi-focus)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)] aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+        className="h-6 w-full cursor-pointer accent-[var(--mpi-focus)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)] aria-disabled:cursor-not-allowed aria-disabled:opacity-40 [touch-action:pan-y]"
       />
       <div className="flex flex-wrap items-center justify-between">
         {levels.map((level, position) => (

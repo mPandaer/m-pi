@@ -276,6 +276,13 @@ it("滑杆按当前模型的服务端级别生成档位，拖动后只在松手�
   }
 });
 
+it("思考强度滑杆把纵向手势让给面板滚动", async () => {
+  seed();
+  renderPicker();
+  const slider = await screen.findByRole("slider", { name: "思考强度" });
+  expect(slider.className).toContain("[touch-action:pan-y]");
+});
+
 it("键盘方向键调级别并按 150ms 去抖合并提交", async () => {
   vi.useFakeTimers();
   try {
