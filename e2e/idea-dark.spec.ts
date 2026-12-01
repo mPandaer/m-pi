@@ -249,7 +249,8 @@ test("发送与停止在同一位置切换图标，停止确认后记录已中�
   const composer = page.getByTestId("composer");
   await expect(composer.getByRole("button", { name: "发送" }).locator("svg")).toBeVisible();
 
-  await page.getByLabel("输入消息").fill("限速流式");
+  await page.getByLabel("输入消息").fill("等待强制中断");
+  await expect(composer.getByRole("button", { name: "发送" })).toBeEnabled();
   await page.keyboard.press("Enter");
   const stop = composer.getByRole("button", { name: "停止" });
   await expect(stop.locator("svg")).toBeVisible({ timeout: 10_000 });

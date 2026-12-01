@@ -128,6 +128,12 @@ const scenario = {
     },
     {
       match: "prompt",
+      matchMessage: "等待强制中断",
+      response: { disposition: "accepted" },
+      events: [{ type: "agent_start" }],
+    },
+    {
+      match: "prompt",
       matchMessage: "限速流式",
       response: { disposition: "accepted" },
       stream: { count: 200, intervalMs: 25, prefix: "限速流式" },
