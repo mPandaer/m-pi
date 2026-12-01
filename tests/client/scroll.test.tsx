@@ -569,12 +569,18 @@ it("虚拟摘要回落后的迟到滚动保留锚点，夹到底部后继续跟�
     expect(offsetOf(summary)).toBe(0);
     expect(result.current.atBottom).toBe(false);
     layout.heights.set("tail", 200);
-    act(() => { result.current.contentResized(); vi.advanceTimersByTime(80); });
+    container.scrollTop = 620;
+    act(() => result.current.contentResized());
     expect(offsetOf(summary)).toBe(100);
     expect(rowIntersectsViewport(summary)).toBe(true);
-    expect(result.current.atBottom).toBe(true);
+    // 正文在下一次复核帧前增长，且程序化滚动的 scroll 事件也可能刚刚送达。
+    act(() => { fireEvent.scroll(container); });
     layout.heights.set("tail", 600);
+    const final = row("final", 80);
+    container.append(final);
     act(() => result.current.contentResized());
+    expect(rowIntersectsViewport(final)).toBe(true);
+    expect(result.current.atBottom).toBe(true);
     expect(container.scrollHeight - container.clientHeight - container.scrollTop).toBe(0);
   } finally {
     container.remove();

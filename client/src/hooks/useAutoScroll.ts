@@ -153,6 +153,9 @@ export function useAutoScroll<T extends HTMLElement>(
     if (element === null) return;
     element.scrollTop = element.scrollHeight;
     heightRef.current = element.scrollHeight;
+    const next = distanceFromBottom(element) < BOTTOM_THRESHOLD;
+    atBottomRef.current = next;
+    setAtBottom(next);
   }, [ref]);
 
   const cancelVerify = useCallback(() => {
@@ -189,10 +192,8 @@ export function useAutoScroll<T extends HTMLElement>(
     const element = ref.current;
     if (element === null) return;
     cancelCorrection();
-    pinBottom();
     anchorRef.current = null;
-    atBottomRef.current = true;
-    setAtBottom(true);
+    pinBottom();
   }, [cancelCorrection, pinBottom, ref]);
 
   const align = useCallback(() => {
@@ -209,8 +210,14 @@ export function useAutoScroll<T extends HTMLElement>(
     const next = alignAnchor(element, target, (id) => hasRow?.(id) !== false && revealRow?.(id) === true);
     revealPendingRef.current = next !== null && findRow(element, next.id) === null ? next.id : null;
     anchorRef.current = next;
+    // 写入可能被滚动范围夹住。下一次几何变化前就确认是否已经回到底部。
+    if (distanceFromBottom(element) < BOTTOM_THRESHOLD) {
+      cancelCorrection();
+      anchorRef.current = null;
+      pinBottom();
+    }
     if (element.scrollTop !== before) alignedTopRef.current = element.scrollTop;
-  }, [ref]);
+  }, [cancelCorrection, pinBottom, ref]);
 
   // 固定预算复核，防止测高之后延迟提交的滚动补偿覆盖第一次对齐。
   const verifyAnchor = useCallback(() => {
@@ -222,21 +229,10 @@ export function useAutoScroll<T extends HTMLElement>(
       align();
       if (--verifyBudgetRef.current > 0 && anchorRef.current !== null) {
         verifyRef.current = requestAnimationFrame(verify);
-        return;
-      }
-      const element = ref.current;
-      const anchor = anchorRef.current;
-      if (element === null || anchor === null || findRow(element, anchor.id) === null) return;
-      if (distanceFromBottom(element) < BOTTOM_THRESHOLD) {
-        cancelCorrection();
-        anchorRef.current = null;
-        atBottomRef.current = true;
-        setAtBottom(true);
-        pinBottom();
       }
     };
     verifyRef.current = requestAnimationFrame(verify);
-  }, [align, cancelCorrection, pinBottom, ref]);
+  }, [align]);
 
   const contentResized = useCallback(() => {
     const element = ref.current;
