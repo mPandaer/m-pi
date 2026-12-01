@@ -461,6 +461,22 @@ it.each([
   }
 });
 
+it("桌面 300px 高视口中面板限高并允许滚动到默认按钮", () => {
+  vi.stubGlobal("innerWidth", 1024);
+  vi.stubGlobal("innerHeight", 300);
+  try {
+    installMocks();
+    seed();
+    renderPicker(vi.fn(), { top: 155, left: 320, width: 120, height: 20 });
+    const panel = screen.getByTestId("model-panel");
+    expect(panel.style.maxHeight).toBe("147px");
+    expect(panel).toHaveClass("overflow-y-auto");
+    expect(within(panel).getByRole("button", { name: "设为新会话默认" })).toBeInTheDocument();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("窄屏面板随软键盘改变的 visualViewport 缩放和移动", () => {
   const visualViewport = Object.assign(new EventTarget(), { height: 800, offsetTop: 0 });
   vi.stubGlobal("innerWidth", 390);
@@ -486,6 +502,17 @@ it("窄屏面板随软键盘改变的 visualViewport 缩放和移动", () => {
     });
     expect(dialog.style.bottom).toBe("350px");
     expect(dialog.style.maxHeight).toBe("340px");
+
+    act(() => {
+      visualViewport.height = 150;
+      visualViewport.dispatchEvent(new Event("resize"));
+    });
+    const panel = screen.getByTestId("model-panel");
+    expect(panel.style.bottom).toBe("600px");
+    expect(panel.style.maxHeight).toBe("127.5px");
+    expect(panel).toHaveClass("overflow-y-auto");
+    expect(within(panel).getByRole("slider", { name: "思考强度" })).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "设为新会话默认" })).toBeInTheDocument();
 
     act(() => {
       visualViewport.height = 800;

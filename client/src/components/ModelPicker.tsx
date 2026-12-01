@@ -354,11 +354,12 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
       <div
         ref={rootRef}
         role="dialog"
+        data-testid="model-panel"
         aria-label="模型与思考级别"
         aria-busy={pending || undefined}
         style={style}
         onKeyDown={handleKeyDown}
-        className={`flex flex-col overflow-hidden border border-[var(--mpi-border)] bg-[var(--mpi-surface)] text-[var(--mpi-strong)] shadow-2xl ${
+        className={`flex flex-col overflow-x-hidden overflow-y-auto border border-[var(--mpi-border)] bg-[var(--mpi-surface)] text-[var(--mpi-strong)] shadow-2xl ${
           narrow ? "rounded-t-2xl rounded-b-none border-x-0 border-b-0 pb-[env(safe-area-inset-bottom)]" : "rounded-xl"
         }`}
       >
