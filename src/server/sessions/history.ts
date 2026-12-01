@@ -288,14 +288,12 @@ export function matchStartupMessages(
   });
   const claims = new Map<string, number>();
   for (const { group, turnIds } of candidates) {
-    // 工具证据只能补充一个尚无消息证据的轮次认领，且要先在该轮内唯一命中。
-    if (turnIds.size === 0) {
-      const toolTurns = new Set(rebuilt.filter((entry) => entry.type === "tool" && entry.turnId !== undefined
-        && entry.toolCallId !== undefined && group.toolCallIds.has(entry.toolCallId)).map((entry) => entry.turnId!));
-      for (const id of toolTurns) {
-        if ([...group.toolCallIds].some((callId) => findToolEntry(rebuilt, id, callId).entry !== undefined)) turnIds.add(id);
-      }
-    }
+    // 调用 ID 本身不证明轮次。没有消息证据时，只能延续未收尾的历史末轮，
+    // 且必须排除同轮多卡和跨轮复用 ID 的歧义。
+    if (turnIds.size === 0 && openTurnId !== null && [...group.toolCallIds].some((callId) => {
+      const matchingId = rebuilt.filter((entry) => entry.type === "tool" && entry.toolCallId === callId);
+      return matchingId.length === 1 && findToolEntry(matchingId, openTurnId, callId).entry !== undefined;
+    })) turnIds.add(openTurnId);
     for (const id of turnIds) claims.set(id, (claims.get(id) ?? 0) + 1);
   }
   const turns = new Map<PiLine, ChatEntry>();
@@ -319,13 +317,6 @@ interface RebuiltTurn {
   results: Array<{ entry: ChatEntry; message: UnknownRecord }>;
 }
 
-/**
- * 用 pi 已保存的条目重建聊天视图，并按可核实的证据把同一轮运行归到一起。
- *
- * 用户条目开启新的轮次边界；助手终止原因说明这条消息是继续调用工具还是结束回答；
- * 工具按 `toolCallId` 跟随发起它的调用块。终止原因缺失的旧条目与没有调用块的工具
- * 结果都无法证明归属，保持独立展示。
- */
 interface RebuiltHistory {
   entries: ChatEntry[];
   openTurnId: string | null;
@@ -335,6 +326,10 @@ export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
   return rebuildHistory(entries).entries;
 }
 
+/**
+ * 用户条目开启边界，助手终止原因决定该轮能否继续。工具结果只与同轮唯一调用关联，
+ * 证据不足的旧条目保持独立展示。尾部尚无终态证据的轮次交给启动回放确认。
+ */
 export function rebuildHistory(entries: PiEntry[]): RebuiltHistory {
   const toolIds = new Set(entries.map((entry) => entry.id));
   const chat: ChatEntry[] = [];

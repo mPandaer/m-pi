@@ -2184,3 +2184,33 @@ it("历史只到 toolUse 的运行跨过重建提交后可正常停止", async (
     await ctx.manager.shutdown();
   }
 });
+
+it("没有消息证据的启动工具不能凭同 ID 认领已结束的历史轮次", async () => {
+  const id = "reused";
+  const ctx = startupReplayContext([
+    { id: "call", type: "message", message: { role: "assistant", stopReason: "toolUse",
+      content: [{ type: "toolCall", id, name: "read" }] } },
+    { id: "result", type: "message", message: { role: "toolResult", toolCallId: id, details: { output: "历史" } } },
+    { id: "final", type: "message", message: { role: "assistant", stopReason: "stop", content: "旧回复" } },
+  ], [
+    { type: "agent_start" }, { type: "tool_execution_start", toolCallId: id },
+  ], [{ match: "abort", events: [
+    { type: "tool_execution_end", toolCallId: id, result: { output: "本轮" } },
+    { type: "agent_settled", aborted: true },
+  ] }]);
+  try {
+    const opened = await ctx.manager.open("startup");
+    const turn = opened.entries.find(({ turnState }) => turnState === "running");
+    expect(turn?.id).toBeDefined();
+    const active = opened.entries.find(({ toolCallId, toolPhase }) => toolCallId === id && toolPhase === "running");
+    expect(active).toMatchObject({ turnId: turn!.id });
+    await ctx.manager.abort("startup");
+    const snapshot = ctx.manager.getSnapshot("startup")!;
+    expect(snapshot.entries.filter(({ toolCallId }) => toolCallId === id)).toEqual([
+      expect.objectContaining({ turnId: "turn-call", toolPhase: "finished", details: expect.objectContaining({ output: "历史" }) }),
+      expect.objectContaining({ id: active!.id, turnId: turn!.id, toolPhase: "finished", details: { output: "本轮" } }),
+    ]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
