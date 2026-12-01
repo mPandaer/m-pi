@@ -649,6 +649,7 @@ export function AppShell() {
               entries={view.entries}
               rebuiltRowIds={view.rebuiltRowIds}
               status={view.state.status}
+              {...(view.state.contextUsage === undefined ? {} : { contextUsage: view.state.contextUsage })}
               error={view.state.error}
               commands={view.commands}
               onReconnect={() => reconnectSession(selectedSession.id)}
