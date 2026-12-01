@@ -387,7 +387,8 @@ export function Composer({
             {notice}
           </div>
         )}
-        <div className="flex items-center justify-between gap-2 px-2 pb-2">
+        {/* 上下文提示以整行定位，模型 chip 再宽也不会把提示推到屏幕左侧之外。 */}
+        <div className="relative flex items-center justify-between gap-2 px-2 pb-2">
           <span className="truncate text-xs text-[var(--mpi-muted)]">Enter 发送 · Shift+Enter 换行</span>
           <div className="flex shrink-0 items-center gap-2">
             <ContextRing {...(contextUsage === undefined ? {} : { usage: contextUsage })} />

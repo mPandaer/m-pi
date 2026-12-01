@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { JSX } from "react";
 import type { ContextUsage } from "@shared/session.js";
 
@@ -27,33 +27,65 @@ export interface ContextRingProps {
   usage?: ContextUsage | null;
 }
 
+function nonNegativeFinite(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 export function ContextRing({ usage }: ContextRingProps): JSX.Element | null {
-  const [open, setOpen] = useState(false);
+  const tooltipId = useId();
+  const touch = useRef(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [clickedOpen, setClickedOpen] = useState(false);
+  const expanded = hovered || focused || clickedOpen;
   if (usage === undefined || usage === null) return null;
-  const { tokens, contextWindow } = usage;
+  const { contextWindow } = usage;
   if (!Number.isFinite(contextWindow) || contextWindow <= 0) return null;
 
-  const rawPercent = usage.percent ?? (tokens === null ? null : (tokens / contextWindow) * 100);
-  const percent = rawPercent === null ? null : Math.max(0, rawPercent);
+  const tokens = nonNegativeFinite(usage.tokens);
+  const percent = nonNegativeFinite(usage.percent) ?? (
+    tokens === null ? null : nonNegativeFinite((tokens / contextWindow) * 100)
+  );
   const waiting = tokens === null || percent === null;
-  const shown = percent === null ? 0 : Math.min(100, percent);
-  const tone: Tone = waiting ? "normal" : toneOf(shown);
+  const arcPercent = percent === null ? 0 : Math.min(100, percent);
+  const tone: Tone = waiting ? "normal" : toneOf(percent);
   const label = waiting
     ? "上下文用量待更新"
-    : `上下文 ${formatTokens(tokens)} / ${formatTokens(contextWindow)} · ${Math.round(shown)}%`;
+    : `上下文 ${formatTokens(tokens)} / ${formatTokens(contextWindow)} · ${Math.round(percent)}%`;
 
   const radius = 8;
   const circumference = 2 * Math.PI * radius;
 
   return (
-    <div className="group relative">
+    <>
       <button
         type="button"
         data-testid="context-ring"
         data-tone={tone}
         aria-label={label}
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        aria-expanded={expanded}
+        aria-describedby={expanded ? tooltipId : undefined}
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "touch") setHovered(true);
+        }}
+        onPointerLeave={() => setHovered(false)}
+        onPointerDown={(event) => {
+          touch.current = event.pointerType === "touch";
+          if (touch.current) {
+            setHovered(false);
+            setFocused(false);
+          }
+        }}
+        onFocus={() => {
+          // 触屏点击可能保留焦点，提示的开合由点击状态决定。
+          if (!touch.current) setFocused(true);
+        }}
+        onBlur={() => {
+          touch.current = false;
+          setFocused(false);
+          setClickedOpen(false);
+        }}
+        onClick={() => setClickedOpen((value) => !value)}
         className="inline-flex size-[22px] items-center justify-center rounded-full text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--mpi-focus)]"
       >
         <svg aria-hidden="true" viewBox="0 0 22 22" className={`size-[18px] ${waiting ? "opacity-40" : ""}`}>
@@ -62,29 +94,30 @@ export function ContextRing({ usage }: ContextRingProps): JSX.Element | null {
             <circle
               cx="11" cy="11" r={radius} fill="none"
               stroke={TONE_STROKE[tone]} strokeWidth="2" strokeLinecap="round"
-              strokeDasharray={`${(shown / 100) * circumference} ${circumference}`}
+              data-arc-percent={arcPercent}
+              strokeDasharray={`${(arcPercent / 100) * circumference} ${circumference}`}
               transform="rotate(-90 11 11)"
               className="transition-[stroke-dasharray] duration-200 motion-reduce:transition-none"
             />
           )}
         </svg>
       </button>
-      <div
-        role="tooltip"
-        className={`pointer-events-none absolute bottom-full right-0 z-30 mb-1 w-48 rounded-md border border-[var(--mpi-border)] bg-[var(--mpi-surface)] px-2 py-1.5 text-[11px] leading-snug text-[var(--mpi-strong)] shadow-xl ${
-          open ? "block" : "hidden group-hover:block group-focus-within:block"
-        }`}
-        data-open={open ? "true" : undefined}
-      >
-        {waiting ? (
-          <p className="text-[var(--mpi-muted)]">上下文将在下一轮更新</p>
-        ) : (
-          <>
-            <p>上下文 {formatTokens(tokens)} / {formatTokens(contextWindow)} · {Math.round(shown)}%</p>
-            <p className="text-[var(--mpi-muted)]">剩余 {formatTokens(Math.max(0, contextWindow - tokens))}</p>
-          </>
-        )}
-      </div>
-    </div>
+      {expanded ? (
+        <div
+          id={tooltipId}
+          role="tooltip"
+          className="pointer-events-none absolute right-2 bottom-full z-30 mb-1 w-48 max-w-[calc(100%-1rem)] rounded-md border border-[var(--mpi-border)] bg-[var(--mpi-surface)] px-2 py-1.5 text-[11px] wrap-anywhere leading-snug text-[var(--mpi-strong)] shadow-xl"
+        >
+          {waiting ? (
+            <p className="text-[var(--mpi-muted)]">上下文将在下一轮更新</p>
+          ) : (
+            <>
+              <p>{label}</p>
+              <p className="text-[var(--mpi-muted)]">剩余 {formatTokens(Math.max(0, contextWindow - tokens))}</p>
+            </>
+          )}
+        </div>
+      ) : null}
+    </>
   );
 }
