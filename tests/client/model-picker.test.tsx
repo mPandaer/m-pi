@@ -99,14 +99,8 @@ function modelsList() {
   return within(screen.getByRole("listbox", { name: "模型" }));
 }
 
-function renderPicker(onClose = vi.fn()) {
-  const view = render(
-    <ModelPicker
-      sessionId="s1"
-      anchor={{ top: 600, left: 320, width: 120, height: 20 }}
-      onClose={onClose}
-    />,
-  );
+function renderPicker(onClose = vi.fn(), anchor = { top: 600, left: 320, width: 120, height: 20 }) {
+  const view = render(<ModelPicker sessionId="s1" anchor={anchor} onClose={onClose} />);
   return { onClose, ...view };
 }
 
@@ -267,6 +261,8 @@ it("滑杆按当前模型的服务端级别生成档位，拖动后只在松手�
     expect(slider).toHaveAttribute("aria-valuetext", "high");
     await act(async () => vi.advanceTimersByTime(300));
     expect(setThinkingLevel).not.toHaveBeenCalled();
+    await act(async () => fireEvent.pointerUp(slider, { pointerId: 2 }));
+    expect(setThinkingLevel).not.toHaveBeenCalled();
     await act(async () => fireEvent.pointerUp(slider, { pointerId: 1 }));
     await act(async () => vi.advanceTimersByTime(150));
     expect(setThinkingLevel).toHaveBeenCalledTimes(1);
@@ -292,6 +288,8 @@ it("键盘方向键调级别并按 150ms 去抖合并提交", async () => {
     expect(fireEvent.keyDown(slider, { key: "End" })).toBe(true);
     fireEvent.change(slider, { target: { value: "2" } });
     fireEvent.keyUp(slider, { key: "End" });
+    // 没有对应的拖动起点，右键释放不得提前提交键盘改动。
+    await act(async () => fireEvent.pointerUp(slider, { button: 2, pointerId: 1 }));
     await act(async () => vi.advanceTimersByTime(149));
     expect(setThinkingLevel).not.toHaveBeenCalled();
     await act(async () => vi.advanceTimersByTime(1));
@@ -349,6 +347,29 @@ it("提交思考级别失败时恢复服务端级别并显示错误", async () =
 
   expect(await screen.findByRole("alert")).toHaveTextContent("级别不可用");
   expect(screen.getByRole("slider", { name: "思考强度" })).toHaveAttribute("aria-valuetext", "low");
+});
+
+it("键盘去抖提交立即被拒绝时恢复服务端级别并显示错误", async () => {
+  vi.useFakeTimers();
+  try {
+    const { setThinkingLevel } = installMocks({ rejectLevel: new Error("连接已关闭") });
+    seed({ thinkingLevels: ["low", "medium", "high"] });
+    renderPicker();
+    const slider = screen.getByRole("slider", { name: "思考强度" });
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    fireEvent.change(slider, { target: { value: "1" } });
+    fireEvent.keyUp(slider, { key: "ArrowRight" });
+    expect(slider).toHaveAttribute("aria-valuetext", "medium");
+    expect(setThinkingLevel).not.toHaveBeenCalled();
+
+    await act(async () => vi.advanceTimersByTimeAsync(150));
+
+    expect(setThinkingLevel).toHaveBeenCalledWith("s1", "medium");
+    expect(screen.getByRole("alert")).toHaveTextContent("连接已关闭");
+    expect(slider).toHaveAttribute("aria-valuetext", "low");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("不支持思考的模型显示禁用滑杆", () => {
@@ -419,6 +440,63 @@ it("点击外部关闭浮层", async () => {
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "外部" }));
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { top: 355, edge: "bottom", offset: "53px", maxHeight: "347px" },
+  { top: 150, edge: "top", offset: "178px", maxHeight: "222px" },
+  { top: 205, edge: "bottom", offset: "203px", maxHeight: "197px" },
+] as const)("桌面按展开侧限制面板高度（锚点高度 $top）", ({ top, edge, offset, maxHeight }) => {
+  vi.stubGlobal("innerWidth", 1024);
+  vi.stubGlobal("innerHeight", 400);
+  try {
+    installMocks();
+    seed();
+    renderPicker(vi.fn(), { top, left: 320, width: 120, height: 20 });
+    const dialog = screen.getByRole("dialog", { name: "模型与思考级别" });
+    expect(dialog.style[edge]).toBe(offset);
+    expect(dialog.style.maxHeight).toBe(maxHeight);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("窄屏面板随软键盘改变的 visualViewport 缩放和移动", () => {
+  const visualViewport = Object.assign(new EventTarget(), { height: 800, offsetTop: 0 });
+  vi.stubGlobal("innerWidth", 390);
+  vi.stubGlobal("innerHeight", 800);
+  vi.stubGlobal("visualViewport", visualViewport);
+  try {
+    installMocks();
+    seed();
+    renderPicker();
+    const dialog = screen.getByRole("dialog", { name: "模型与思考级别" });
+    expect(dialog.style.bottom).toBe("0px");
+
+    act(() => {
+      visualViewport.height = 400;
+      visualViewport.dispatchEvent(new Event("resize"));
+    });
+    expect(dialog.style.bottom).toBe("400px");
+    expect(dialog.style.maxHeight).toBe("340px");
+
+    act(() => {
+      visualViewport.offsetTop = 50;
+      visualViewport.dispatchEvent(new Event("scroll"));
+    });
+    expect(dialog.style.bottom).toBe("350px");
+    expect(dialog.style.maxHeight).toBe("340px");
+
+    act(() => {
+      visualViewport.height = 800;
+      visualViewport.offsetTop = 0;
+      visualViewport.dispatchEvent(new Event("resize"));
+    });
+    expect(dialog.style.bottom).toBe("0px");
+    expect(dialog.style.maxHeight).toBe("680px");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("窄屏时面板渲染为底部面板，遮罩点击关闭", async () => {

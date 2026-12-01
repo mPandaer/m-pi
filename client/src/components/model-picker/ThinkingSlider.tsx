@@ -6,7 +6,7 @@ export interface ThinkingSliderProps {
   levels: string[];
   current: string | null;
   pending: boolean;
-  onCommit(level: string): void;
+  onCommit(level: string): Promise<void>;
 }
 
 export function ThinkingSlider({ levels, current, pending, onCommit }: ThinkingSliderProps) {
@@ -23,7 +23,7 @@ export function ThinkingSlider({ levels, current, pending, onCommit }: ThinkingS
     timer.current = null;
   }
 
-  // 回执（包括失败）和模型切换都使尚未提交的输入失效。
+  // 服务端状态改变或模型切换开始时，取消尚未提交的输入。
   useEffect(() => {
     setDraftIndex(null);
     pointerId.current = null;
@@ -34,17 +34,20 @@ export function ThinkingSlider({ levels, current, pending, onCommit }: ThinkingS
     return <p data-testid="thinking-unsupported" className="px-3 py-2 text-xs text-[var(--mpi-muted)]">该模型不支持思考</p>;
   }
 
-  function commit(position: number): void {
+  async function commit(position: number): Promise<void> {
     cancelTimer();
     const level = levels[position];
-    if (!pending && level !== undefined && level !== current) onCommit(level);
+    if (pending || level === undefined || level === current) return;
+    await onCommit(level);
+    // 立即失败时，pending 的两次更新可能被合并，仍须恢复最新的服务端值。
+    setDraftIndex(null);
   }
 
   function moveTo(position: number): void {
     setDraftIndex(position);
     if (pointerId.current !== null) return;
     cancelTimer();
-    timer.current = setTimeout(() => commit(position), COMMIT_DEBOUNCE_MS);
+    timer.current = setTimeout(() => void commit(position), COMMIT_DEBOUNCE_MS);
   }
 
   return (
@@ -66,15 +69,15 @@ export function ThinkingSlider({ levels, current, pending, onCommit }: ThinkingS
         disabled={pending}
         onChange={(event) => moveTo(event.currentTarget.valueAsNumber)}
         onPointerDown={(event) => {
-          if (event.button !== 0) return;
+          if (event.button !== 0 || pointerId.current !== null) return;
           cancelTimer();
           pointerId.current = event.pointerId;
           event.currentTarget.setPointerCapture?.(event.pointerId);
         }}
         onPointerUp={(event) => {
-          if (pointerId.current !== null && pointerId.current !== event.pointerId) return;
+          if (pointerId.current !== event.pointerId) return;
           pointerId.current = null;
-          commit(event.currentTarget.valueAsNumber);
+          void commit(event.currentTarget.valueAsNumber);
         }}
         onLostPointerCapture={(event) => {
           if (pointerId.current !== event.pointerId) return;
@@ -93,7 +96,7 @@ export function ThinkingSlider({ levels, current, pending, onCommit }: ThinkingS
             disabled={pending}
             onClick={() => {
               setDraftIndex(position);
-              commit(position);
+              void commit(position);
             }}
             className={`rounded px-1 text-[11px] transition disabled:cursor-not-allowed ${
               position === index ? "text-[var(--mpi-strong)]" : "text-[var(--mpi-muted)] hover:text-[var(--mpi-strong)]"

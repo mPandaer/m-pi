@@ -28,6 +28,20 @@ export interface ModelPickerProps {
 }
 
 const NARROW_BREAKPOINT = 768;
+const POPOVER_GAP = 8;
+
+function readViewport() {
+  if (typeof window === "undefined") {
+    return { width: NARROW_BREAKPOINT, height: 800, visualHeight: null, visualBottom: 0 };
+  }
+  const { innerWidth: width, innerHeight: height, visualViewport } = window;
+  return {
+    width,
+    height,
+    visualHeight: visualViewport?.height ?? null,
+    visualBottom: visualViewport ? Math.max(0, height - visualViewport.height - visualViewport.offsetTop) : 0,
+  };
+}
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
@@ -95,10 +109,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   const [defaultPending, setDefaultPending] = useState(false);
   const [query, setQuery] = useState("");
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
-  const [viewport, setViewport] = useState(() => ({
-    width: typeof window === "undefined" ? NARROW_BREAKPOINT : window.innerWidth,
-    height: typeof window === "undefined" ? 800 : window.innerHeight,
-  }));
+  const [viewport, setViewport] = useState(readViewport);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -152,11 +163,16 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   }, [sessionId, loadModelState]);
 
   useEffect(() => {
-    const onResize = (): void => {
-      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    const visualViewport = window.visualViewport;
+    const updateViewport = (): void => setViewport(readViewport());
+    window.addEventListener("resize", updateViewport);
+    visualViewport?.addEventListener("resize", updateViewport);
+    visualViewport?.addEventListener("scroll", updateViewport);
+    return () => {
+      window.removeEventListener("resize", updateViewport);
+      visualViewport?.removeEventListener("resize", updateViewport);
+      visualViewport?.removeEventListener("scroll", updateViewport);
     };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
   }, []);
 
   // ModelList 首次挂载后补一次聚焦，加载态结束即可使用键盘导航。
@@ -228,9 +244,9 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     });
   }
 
-  function selectLevel(level: string): void {
+  function selectLevel(level: string): Promise<void> {
     setError(null);
-    void enqueue(async () => {
+    return enqueue(async () => {
       const latest = currentState();
       if (latest === null || !sameModel(latest.current, currentModel) || latest.currentThinkingLevel === level) return;
       await setThinkingLevel(sessionId, level);
@@ -310,12 +326,20 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     Math.max(8, anchor.left),
     Math.max(8, viewport.width - popoverWidth - 8),
   );
-  const vertical = anchor.top > viewport.height / 2
-    ? { bottom: Math.max(8, viewport.height - anchor.top + 8) }
-    : { top: anchor.top + anchor.height + 8 };
+  const opensUp = anchor.top > viewport.height / 2;
+  const edgeOffset = opensUp
+    ? Math.max(POPOVER_GAP, viewport.height - anchor.top + POPOVER_GAP)
+    : anchor.top + anchor.height + POPOVER_GAP;
   const style: CSSProperties = narrow
-    ? { position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 50, maxHeight: "85vh" }
-    : { position: "fixed", left, width: popoverWidth, maxHeight: Math.max(200, viewport.height - 24), zIndex: 50, ...vertical };
+    ? {
+        position: "fixed", left: 0, right: 0, bottom: viewport.visualBottom, zIndex: 50,
+        maxHeight: viewport.visualHeight === null ? "85vh" : viewport.visualHeight * 0.85,
+      }
+    : {
+        position: "fixed", left, width: popoverWidth, zIndex: 50,
+        [opensUp ? "bottom" : "top"]: edgeOffset,
+        maxHeight: Math.max(0, viewport.height - edgeOffset),
+      };
 
   return (
     <>
@@ -338,7 +362,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
           narrow ? "rounded-t-2xl rounded-b-none border-x-0 border-b-0 pb-[env(safe-area-inset-bottom)]" : "rounded-xl"
         }`}
       >
-        <div className="flex items-start gap-2 border-b border-[var(--mpi-border)] px-3 py-2">
+        <div className="flex shrink-0 items-start gap-2 border-b border-[var(--mpi-border)] px-3 py-2">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold tracking-tight">模型与思考级别</h2>
             <p className="truncate text-[11px] text-[var(--mpi-muted)]">
@@ -393,7 +417,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
           </>
         )}
 
-        <div className="flex items-center gap-2 border-t border-[var(--mpi-border)] px-3 py-2">
+        <div className="flex shrink-0 items-center gap-2 border-t border-[var(--mpi-border)] px-3 py-2">
           <button
             type="button"
             onClick={saveAsNewDefault}
