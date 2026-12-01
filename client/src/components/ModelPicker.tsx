@@ -11,7 +11,7 @@ import {
 } from "../lib/api.js";
 import { useSessionStore } from "../store/session.js";
 import { ModelList, modelKey } from "./model-picker/ModelList.js";
-import { ThinkingSlider } from "./model-picker/ThinkingSlider.js";
+import { ThinkingSlider, type ThinkingSliderHandle } from "./model-picker/ThinkingSlider.js";
 
 export interface ModelAnchor {
   top: number;
@@ -113,6 +113,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const sliderRef = useRef<ThinkingSliderHandle>(null);
   const highlightedRef = useRef<string | null>(null);
   const switchChain = useRef<Promise<unknown>>(Promise.resolve());
 
@@ -244,37 +245,43 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     });
   }
 
-  function selectLevel(level: string): Promise<void> {
+  function selectLevel(level: string): Promise<boolean> {
     setError(null);
     return enqueue(async () => {
       const latest = currentState();
-      if (latest === null || !sameModel(latest.current, currentModel) || latest.currentThinkingLevel === level) return;
-      await setThinkingLevel(sessionId, level);
-    }).catch((err: unknown) => setError(errorMessage(err)));
+      if (latest === null || !sameModel(latest.current, currentModel)) return false;
+      if (latest.currentThinkingLevel !== level) await setThinkingLevel(sessionId, level);
+      return true;
+    }).catch((err: unknown) => {
+      setError(errorMessage(err));
+      return false;
+    });
   }
 
-  function saveAsNewDefault(): void {
-    const current = currentState();
-    const model = current?.current ?? null;
-    if (model === null) return;
-    const level = current?.currentThinkingLevel ?? null;
-    const payload: NewSessionDefaults = {
-      provider: model.provider,
-      modelId: model.modelId,
-      ...(level === null ? {} : { thinkingLevel: level }),
-    };
+  async function saveAsNewDefault(): Promise<void> {
     setError(null);
     setDefaultPending(true);
-    setNewSessionDefault(payload).then(
-      (value) => {
+    // 先把去抖中的键盘草稿排进同一条队列，再等模型和级别回包后读取状态。
+    const levelCommit = sliderRef.current?.flushKeyboardDraft();
+    try {
+      await enqueue(async () => {
+        if (await levelCommit === false) return;
+        const current = currentState();
+        const model = current?.current ?? null;
+        if (model === null) return;
+        const level = current?.currentThinkingLevel ?? null;
+        const value = await setNewSessionDefault({
+          provider: model.provider,
+          modelId: model.modelId,
+          ...(level === null ? {} : { thinkingLevel: level }),
+        });
         setNewDefault(value);
-        setDefaultPending(false);
-      },
-      (err: unknown) => {
-        setError(errorMessage(err));
-        setDefaultPending(false);
-      },
-    );
+      });
+    } catch (err: unknown) {
+      setError(errorMessage(err));
+    } finally {
+      setDefaultPending(false);
+    }
   }
 
   function followPiDefault(): void {
@@ -409,6 +416,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
             </div>
             <div className="shrink-0 border-t border-[var(--mpi-border)]">
               <ThinkingSlider
+                ref={sliderRef}
                 key={currentModel === null ? null : modelKey(currentModel)}
                 levels={currentLevels}
                 current={currentLevel}

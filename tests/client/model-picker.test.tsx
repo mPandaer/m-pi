@@ -8,6 +8,7 @@ import type {
   ModelState,
 } from "../../src/shared/session.js";
 import { ModelPicker } from "../../client/src/components/ModelPicker.js";
+import * as api from "../../client/src/lib/api.js";
 import { useSessionStore } from "../../client/src/store/session.js";
 
 const ORIGINAL = useSessionStore.getState();
@@ -56,6 +57,7 @@ function seed(partial: Partial<ModelState> = {}): ModelState {
 interface MockOptions {
   rejectModel?: Error;
   rejectLevel?: Error;
+  levelResponse?: Promise<void>;
 }
 
 function installMocks(options: MockOptions = {}) {
@@ -80,6 +82,7 @@ function installMocks(options: MockOptions = {}) {
     level: string,
   ): Promise<ModelState> => {
     if (options.rejectLevel !== undefined) throw options.rejectLevel;
+    if (options.levelResponse !== undefined) await options.levelResponse;
     const state = useSessionStore.getState().modelStates.get("s1")!;
     const next: ModelState = { ...state, currentThinkingLevel: level };
     useSessionStore.setState({ modelStates: new Map([["s1", next]]) });
@@ -299,6 +302,60 @@ it("键盘方向键调级别并按 150ms 去抖合并提交", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([false, true])("保存新会话默认时等待键盘级别回包（已过防抖：%s）", async (debounced) => {
+  let resolveLevel!: () => void;
+  const levelResponse = new Promise<void>((resolve) => { resolveLevel = resolve; });
+  const { setThinkingLevel } = installMocks({ levelResponse });
+  vi.spyOn(api, "fetchNewSessionDefault").mockResolvedValue(null);
+  const saveDefault = vi.spyOn(api, "setNewSessionDefault").mockImplementation(async (value) => value);
+  seed({ thinkingLevels: ["low", "medium", "high"] });
+
+  vi.useFakeTimers();
+  try {
+    renderPicker();
+    const slider = screen.getByRole("slider", { name: "思考强度" });
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    fireEvent.change(slider, { target: { value: "1" } });
+    fireEvent.keyUp(slider, { key: "ArrowRight" });
+    expect(slider).toHaveAttribute("aria-valuetext", "medium");
+    expect(setThinkingLevel).not.toHaveBeenCalled();
+    if (debounced) await act(async () => vi.advanceTimersByTimeAsync(150));
+
+    const save = screen.getByRole("button", { name: "设为新会话默认" });
+    const clear = screen.getByRole("button", { name: "跟随 pi 默认" });
+    await act(async () => { fireEvent.click(save); });
+    expect(saveDefault).not.toHaveBeenCalled();
+    expect(setThinkingLevel).toHaveBeenCalledExactlyOnceWith("s1", "medium");
+    expect(save).toBeDisabled();
+    expect(clear).toBeDisabled();
+
+    await act(async () => { resolveLevel(); });
+    expect(saveDefault).toHaveBeenCalledExactlyOnceWith({ provider: "relay", modelId: "m0", thinkingLevel: "medium" });
+    expect(slider).toHaveAttribute("aria-valuetext", "medium");
+    expect(save).toBeEnabled();
+    expect(clear).toBeEnabled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("保存默认时级别提交失败，不写入旧档位", async () => {
+  installMocks({ rejectLevel: new Error("级别不可用") });
+  vi.spyOn(api, "fetchNewSessionDefault").mockResolvedValue(null);
+  const saveDefault = vi.spyOn(api, "setNewSessionDefault").mockResolvedValue(null);
+  seed({ thinkingLevels: ["low", "medium", "high"] });
+  renderPicker();
+
+  const slider = screen.getByRole("slider", { name: "思考强度" });
+  fireEvent.change(slider, { target: { value: "1" } });
+  const save = screen.getByRole("button", { name: "设为新会话默认" });
+  await act(async () => { fireEvent.click(save); });
+  expect(saveDefault).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toHaveTextContent("级别不可用");
+  expect(slider).toHaveAttribute("aria-valuetext", "low");
+  expect(save).toBeEnabled();
 });
 
 it("点击档位文字立即提交该档位", async () => {

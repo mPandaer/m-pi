@@ -1,19 +1,25 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useImperativeHandle, useRef, useState, type Ref } from "react";
 
 const COMMIT_DEBOUNCE_MS = 150;
 
+export interface ThinkingSliderHandle {
+  flushKeyboardDraft(): Promise<boolean>;
+}
+
 export interface ThinkingSliderProps {
+  ref?: Ref<ThinkingSliderHandle>;
   levels: string[];
   current: string | null;
   pending: boolean;
-  onCommit(level: string): Promise<void>;
+  onCommit(level: string): Promise<boolean>;
 }
 
-export function ThinkingSlider({ levels, current, pending, onCommit }: ThinkingSliderProps) {
+export function ThinkingSlider({ ref, levels, current, pending, onCommit }: ThinkingSliderProps) {
   const id = useId();
   const [draftIndex, setDraftIndex] = useState<number | null>(null);
   const pointerId = useRef<number | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlightCommit = useRef<Promise<boolean> | null>(null);
   const currentIndex = current === null ? -1 : levels.indexOf(current);
   const index = draftIndex ?? Math.max(0, currentIndex);
   const levelsSignature = levels.join("|");
@@ -30,17 +36,30 @@ export function ThinkingSlider({ levels, current, pending, onCommit }: ThinkingS
     return cancelTimer;
   }, [current, levelsSignature, pending]);
 
-  if (levels.length === 0) {
-    return <p data-testid="thinking-unsupported" className="px-3 py-2 text-xs text-[var(--mpi-muted)]">该模型不支持思考</p>;
+  useImperativeHandle(ref, () => ({
+    flushKeyboardDraft() {
+      if (inFlightCommit.current !== null) return inFlightCommit.current;
+      if (timer.current !== null && draftIndex !== null) return commit(draftIndex);
+      return Promise.resolve(true);
+    },
+  }));
+
+  function commit(position: number): Promise<boolean> {
+    cancelTimer();
+    if (inFlightCommit.current !== null) return inFlightCommit.current;
+    const level = levels[position];
+    if (pending || level === undefined || level === current) return Promise.resolve(true);
+    const result = onCommit(level).finally(() => {
+      inFlightCommit.current = null;
+      // 立即失败时，pending 的两次更新可能被合并，仍须恢复最新的服务端值。
+      setDraftIndex(null);
+    });
+    inFlightCommit.current = result;
+    return result;
   }
 
-  async function commit(position: number): Promise<void> {
-    cancelTimer();
-    const level = levels[position];
-    if (pending || level === undefined || level === current) return;
-    await onCommit(level);
-    // 立即失败时，pending 的两次更新可能被合并，仍须恢复最新的服务端值。
-    setDraftIndex(null);
+  if (levels.length === 0) {
+    return <p data-testid="thinking-unsupported" className="px-3 py-2 text-xs text-[var(--mpi-muted)]">该模型不支持思考</p>;
   }
 
   function moveTo(position: number): void {
