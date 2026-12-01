@@ -60,8 +60,9 @@ test("命令面板、模型选择器、终端命令提示与扩展确认", async
     modelList.getByRole("option", { name: /anthropic\/claude-sonnet-4/ }),
   ).toBeVisible();
   await expect(modelDialog.getByRole("slider", { name: "思考强度" })).toBeVisible();
-  // 三个假模型都是列表的直接选项，没有供应商分组容器。
+  // 平铺列表应恰好包含三个模型选项，不出现独立的供应商标题行。
   await expect(modelList.locator(':scope > [role="option"]')).toHaveCount(3);
+  await expect(modelList.locator(':scope > :not([role="option"])')).toHaveCount(0);
   await modelDialog.getByRole("button", { name: "关闭模型选择器" }).click();
   await expect(modelDialog).toBeHidden();
 
