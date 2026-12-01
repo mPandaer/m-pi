@@ -114,6 +114,36 @@ it("鼠标连点未获得焦点时，Tab 聚焦恢复上下文提示", async () 
   expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 });
 
+it("触摸连点关闭后，迟到的焦点不会重新打开提示", async () => {
+  render(<ContextRing usage={{ tokens: 50000, contextWindow: 200000, percent: 25 }} />);
+  const ring = screen.getByRole("button", { name: /上下文/ });
+  fireEvent.pointerDown(ring, { pointerType: "touch" });
+  fireEvent.click(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  fireEvent.pointerDown(ring, { pointerType: "touch" });
+  fireEvent.click(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+
+  // 模拟焦点在点按事件及其微任务结束后才到达。
+  await Promise.resolve();
+  fireEvent.focus(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+});
+
+it("ArrowDown 清除显式关闭，让鼠标悬停重新打开提示", async () => {
+  const user = userEvent.setup();
+  render(<ContextRing usage={{ tokens: 50000, contextWindow: 200000, percent: 25 }} />);
+  const ring = screen.getByRole("button", { name: /上下文/ });
+  await user.hover(ring);
+  fireEvent.click(ring);
+  fireEvent.click(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+
+  fireEvent.keyDown(document, { key: "ArrowDown" });
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("tooltip")).toBeVisible();
+});
+
 it("触控笔点按按点按语义开合并清除悬停/焦点接管", () => {
   render(<ContextRing usage={{ tokens: 50000, contextWindow: 200000, percent: 25 }} />);
   const ring = screen.getByRole("button", { name: /上下文/ });

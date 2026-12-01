@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { JSX } from "react";
 import type { ContextUsage } from "@shared/session.js";
 
@@ -33,11 +33,27 @@ function nonNegativeFinite(value: number | null): number | null {
 
 export function ContextRing({ usage }: ContextRingProps): JSX.Element | null {
   const tooltipId = useId();
-  const pointerFocusRef = useRef(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [explicit, setExplicit] = useState<boolean | null>(null);
   const expanded = explicit ?? (hovered || focused);
+
+  useEffect(() => {
+    function handleNavigationKey(event: KeyboardEvent) {
+      switch (event.key) {
+        case "Tab":
+        case "Escape":
+        case "ArrowUp":
+        case "ArrowDown":
+        case "ArrowLeft":
+        case "ArrowRight":
+          setExplicit(null);
+      }
+    }
+    document.addEventListener("keydown", handleNavigationKey, true);
+    return () => document.removeEventListener("keydown", handleNavigationKey, true);
+  }, []);
+
   if (usage === undefined || usage === null) return null;
   const { contextWindow } = usage;
   if (!Number.isFinite(contextWindow) || contextWindow <= 0) return null;
@@ -74,22 +90,12 @@ export function ContextRing({ usage }: ContextRingProps): JSX.Element | null {
           if (event.pointerType === "mouse") setExplicit(null);
         }}
         onPointerDown={(event) => {
-          pointerFocusRef.current = true;
-          queueMicrotask(() => { pointerFocusRef.current = false; });
           if (event.pointerType !== "mouse") {
             setHovered(false);
             setFocused(false);
           }
         }}
-        onFocus={() => {
-          if (pointerFocusRef.current) {
-            pointerFocusRef.current = false;
-            if (explicit === null) setFocused(true);
-            return;
-          }
-          setExplicit(null);
-          setFocused(true);
-        }}
+        onFocus={() => setFocused(true)}
         onBlur={() => {
           setFocused(false);
           setExplicit(null);
