@@ -103,8 +103,8 @@ export function ModelList({
                 ) : null}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm">
-                    <span className="text-neutral-500">{model.provider}/</span>
-                    <span className="text-neutral-100">{model.modelId}</span>
+                    <span className="text-[var(--mpi-muted)]">{model.provider}/</span>
+                    <span className="text-[var(--mpi-strong)]">{model.modelId}</span>
                   </span>
                   {model.label === undefined ? null : (
                     <span className="block truncate text-xs text-neutral-500">{model.label}</span>
