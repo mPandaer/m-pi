@@ -2793,12 +2793,41 @@ it("agent_settled 后刷新 contextUsage，回包缺失时保留旧值", async (
   }
 });
 
+it("compaction_end 进入上下文等待态，下一轮结束后恢复数值", async () => {
+  const initialUsage = { tokens: 300, contextWindow: 1000, percent: 30 };
+  const waitingUsage = { tokens: null, contextWindow: 1000, percent: null };
+  const refreshedUsage = { tokens: 200, contextWindow: 1000, percent: 20 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [
+      { match: "get_session_stats", response: { contextUsage: initialUsage } },
+      { match: "get_session_stats", response: { contextUsage: waitingUsage } },
+      { match: "get_session_stats", response: { contextUsage: refreshedUsage } },
+      { match: "compact", events: [{ type: "compaction_end" }] },
+      { match: "prompt", response: { disposition: "started" }, events: [
+        { type: "agent_start" }, { type: "agent_settled" },
+      ] },
+    ],
+  } });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const usage = () => ctx.manager.getSnapshot(id)!.state.contextUsage;
+    await ctx.manager.open(id);
+    await vi.waitFor(() => expect(usage()).toEqual(initialUsage));
+
+    await ctx.manager.compact(id);
+    await vi.waitFor(() => expect(usage()).toEqual(waitingUsage));
+
+    await ctx.manager.prompt(id, "hi");
+    await vi.waitFor(() => expect(usage()).toEqual(refreshedUsage));
+  } finally {
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
 it.each([
-  {
-    trigger: "compaction_end",
-    steps: [{ match: "compact", events: [{ type: "compaction_end" }] }],
-    run: (manager: SessionManager, id: string) => manager.compact(id),
-  },
   {
     trigger: "set_model",
     steps: [{ match: "set_model", response: { model: { provider: "openai", id: "gpt-5" } } }],
