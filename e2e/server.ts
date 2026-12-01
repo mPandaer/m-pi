@@ -111,6 +111,11 @@ const scenario = {
       response: { levels: ["low", "medium", "high"] },
     },
     {
+      match: "get_session_stats",
+      repeat: true,
+      response: { contextUsage: { tokens: 4200, contextWindow: 200000, percent: 2.1 } },
+    },
+    {
       match: "prompt",
       matchMessage: "长时间任务",
       response: { disposition: "accepted" },

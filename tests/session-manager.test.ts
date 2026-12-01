@@ -7,7 +7,7 @@ import type { PatchOp } from "../src/shared/session.js";
 import { openDatabase } from "../src/server/db.js";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { getSession, insertSession, updateSession } from "../src/server/repositories/sessions.js";
-import { createSessionManager } from "../src/server/sessions/manager.js";
+import { createSessionManager, type SessionManager } from "../src/server/sessions/manager.js";
 import { helperExtensionPath } from "../src/server/rpc/process.js";
 import { RpcClient } from "../src/server/rpc/client.js";
 
@@ -2790,6 +2790,62 @@ it("agent_settled 后刷新 contextUsage，回包缺失时保留旧值", async (
     expect(ctx.manager.getSnapshot(session.id)!.state.error).toBeNull();
   } finally {
     await ctx.manager.shutdown();
+  }
+});
+
+it.each([
+  {
+    trigger: "compaction_end",
+    steps: [{ match: "compact", events: [{ type: "compaction_end" }] }],
+    run: (manager: SessionManager, id: string) => manager.compact(id),
+  },
+  {
+    trigger: "set_model",
+    steps: [{ match: "set_model", response: { model: { provider: "openai", id: "gpt-5" } } }],
+    run: (manager: SessionManager, id: string) => manager.setModel(id, "openai", "gpt-5"),
+  },
+  {
+    trigger: "reload",
+    steps: [
+      { match: "get_commands", repeat: true, response: { commands: [{ name: "m-pi:reload", source: "extension" }] } },
+      { match: "prompt", matchMessage: "/m-pi:reload", response: { disposition: "handled" } },
+    ],
+    run: (manager: SessionManager, id: string) => manager.reload(id),
+  },
+])("$trigger 后重新请求统计并更新 contextUsage", async ({ steps, run }) => {
+  const initialUsage = { tokens: 300, contextWindow: 1000, percent: 30 };
+  const refreshedUsage = { tokens: 200, contextWindow: 1000, percent: 20 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", response: { contextUsage: initialUsage } },
+      { match: "get_session_stats", response: { contextUsage: refreshedUsage } },
+      ...steps,
+    ],
+  } });
+  const statsCalls = () => readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
+    .trim().split("\n")
+    .map((line) => JSON.parse(line) as { method: string })
+    .filter((call) => call.method === "get_session_stats");
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.open(id);
+    await vi.waitFor(() => {
+      expect(ctx.manager.getSnapshot(id)!.state.contextUsage).toEqual(initialUsage);
+    });
+    expect(statsCalls()).toHaveLength(1);
+
+    // 不再 open 或主动拉取统计，第二次调用必须由本用例的触发点发起。
+    await run(ctx.manager, id);
+    await vi.waitFor(() => {
+      expect(statsCalls()).toHaveLength(2);
+      expect(ctx.manager.getSnapshot(id)!.state.contextUsage).toEqual(refreshedUsage);
+    });
+  } finally {
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
   }
 });
 

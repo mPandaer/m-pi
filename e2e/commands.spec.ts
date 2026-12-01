@@ -47,19 +47,25 @@ test("命令面板、模型选择器、终端命令提示与扩展确认", async
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
 
-  // `/model` 打开模型与思考级别选择器（锚定两栏浮层）。
+  // `/model` 打开模型与思考级别选择器：模型列表在上，思考滑杆在下。
   await composer.fill("/model");
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
   await page.keyboard.press("Enter");
   const modelDialog = page.getByRole("dialog", { name: "模型与思考级别" });
   await expect(modelDialog).toBeVisible();
-  await expect(modelDialog.getByRole("listbox", { name: "模型" })).toBeVisible();
+  const modelList = modelDialog.getByRole("listbox", { name: "模型" });
+  await expect(modelList).toBeVisible();
   await expect(
-    modelDialog.getByRole("option", { name: /anthropic\/claude-sonnet-4/ }),
+    modelList.getByRole("option", { name: /anthropic\/claude-sonnet-4/ }),
   ).toBeVisible();
+  await expect(modelDialog.getByRole("slider", { name: "思考强度" })).toBeVisible();
+  // 三个假模型都是列表的直接选项，没有供应商分组容器。
+  await expect(modelList.locator(':scope > [role="option"]')).toHaveCount(3);
   await modelDialog.getByRole("button", { name: "关闭模型选择器" }).click();
   await expect(modelDialog).toBeHidden();
+
+  await expect(page.getByRole("button", { name: /上下文/ })).toBeVisible();
 
   // 扩展命令从面板选中后插入 /deploy，Enter 作为 prompt 交给 pi 执行。
   await composer.fill("/dep");
