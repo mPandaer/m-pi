@@ -1,5 +1,5 @@
 import { elementScroll, useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { RefObject } from "react";
 import type { ChatRow } from "../lib/chat-rows.js";
 import { ChatRowView } from "./ChatEntryView.js";
@@ -46,8 +46,7 @@ export function VirtualEntries({
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    // 200 → 201 条可能在触屏滚动期间挂载。先读取现有偏移以渲染当前窗口，
-    // 并拦截 TanStack 挂载时的 scrollTo（即使写入同一个值也可能打断惯性）。
+    // 读取现有偏移以渲染初始窗口。所有虚拟化写入仍受触屏所有权约束。
     initialOffset: () => scrollRef.current?.scrollTop ?? 0,
     scrollToFn: (offset, options, instance) => {
       if (!isTouchScrolling?.()) elementScroll(offset, options, instance);
@@ -79,7 +78,8 @@ export function VirtualEntries({
     cancelScroll: virtualizer.cancelScroll,
   }), [scrollRef, virtualizer]);
 
-  useEffect(() => {
+  // 首次提交时父组件的布局校正就可能需要按 id 挂载锚点。
+  useLayoutEffect(() => {
     if (controllerRef === undefined) return;
     controllerRef.current = controller;
     return () => {

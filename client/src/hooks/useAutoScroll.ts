@@ -32,6 +32,8 @@ export interface AutoScrollResult {
   contentResized(): void;
   /** 窗口迁移只用于完成已经请求挂载的锚点。 */
   windowChanged(): void;
+  /** 触屏持有滚动时保留当前列表布局。 */
+  touchScrolling: boolean;
   /** 虚拟列表写入前同步检查触屏是否仍持有滚动。 */
   isTouchScrolling(): boolean;
 }
@@ -136,7 +138,7 @@ interface TouchGesture {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-function observeTouchOffset(gesture: TouchGesture, source: "geometry" | "scroll" | "touchmove"): void {
+function observeTouchOffset(gesture: TouchGesture, source: "geometry" | "scroll" | "touch"): void {
   const { node, lastTop } = gesture;
   const top = node.scrollTop;
   if (top === lastTop) return;
@@ -148,7 +150,7 @@ function observeTouchOffset(gesture: TouchGesture, source: "geometry" | "scroll"
   } else if (source === "geometry") {
     // 几何通知只确认夹位。
     return;
-  } else if (source === "touchmove") {
+  } else if (source === "touch") {
     // 先保留夹位可能覆盖的位移，偏移仍交给随后到达的 scroll 确认。
     if (gesture.scroll === "none" && top >= 0 && top <= maxTop) gesture.scroll = "observed";
     return;
@@ -171,6 +173,7 @@ export function useAutoScroll<T extends HTMLElement>(
   options: AutoScrollOptions = {},
 ): AutoScrollResult {
   const [atBottom, setAtBottom] = useState(true);
+  const [touchScrolling, setTouchScrolling] = useState(false);
   const atBottomRef = useRef(true);
   const attachedRef = useRef<T | null>(null);
   const touchRef = useRef<TouchGesture | null>(null);
@@ -235,6 +238,7 @@ export function useAutoScroll<T extends HTMLElement>(
     const element = ref.current;
     if (element === null) return;
     clearTouch();
+    setTouchScrolling(false);
     cancelCorrection();
     anchorRef.current = null;
     pinBottom();
@@ -312,6 +316,7 @@ export function useAutoScroll<T extends HTMLElement>(
     } else {
       capturePosition(element);
     }
+    setTouchScrolling(false);
   }, [capturePosition, clearTouch, contentResized, ref]);
 
   const waitForTouchQuiet = useCallback((gesture: TouchGesture) => {
@@ -343,7 +348,7 @@ export function useAutoScroll<T extends HTMLElement>(
     const gesture = touchRef.current;
     if (gesture === null || ref.current !== gesture.node) return;
     if (event.type === "touchmove") {
-      observeTouchOffset(gesture, "touchmove");
+      observeTouchOffset(gesture, "touch");
       for (const contact of Array.from(event.changedTouches)) {
         const start = gesture.contacts.get(contact.identifier);
         if (start && Math.hypot(contact.clientX - start.x, contact.clientY - start.y) >= TOUCH_MOVE_THRESHOLD) {
@@ -357,6 +362,8 @@ export function useAutoScroll<T extends HTMLElement>(
       ended = gesture.contacts.delete(contact.identifier) || ended;
     }
     if (!ended || gesture.contacts.size > 0) return;
+    // scroll 可能仍在排队，先保留随后可能被布局夹位覆盖的位移。
+    observeTouchOffset(gesture, "touch");
     if (event.type === "touchend" && !gesture.waitAfterRelease && gesture.scroll === "none") {
       finishTouch(gesture);
     } else {
@@ -386,6 +393,7 @@ export function useAutoScroll<T extends HTMLElement>(
         timer: null,
       };
       touchRef.current = gesture;
+      setTouchScrolling(true);
     }
     for (const contact of Array.from(event.changedTouches)) {
       gesture.contacts.set(contact.identifier, { x: contact.clientX, y: contact.clientY });
@@ -426,6 +434,7 @@ export function useAutoScroll<T extends HTMLElement>(
     if (attachedRef.current !== null) {
       listen(attachedRef.current, false);
       clearTouch();
+      setTouchScrolling(false);
       cancelCorrection();
     }
     attachedRef.current = element;
@@ -499,5 +508,5 @@ export function useAutoScroll<T extends HTMLElement>(
     if (atBottomRef.current && touchRef.current === null) scrollToBottom();
   }, deps);
 
-  return { atBottom, scrollToBottom, contentResized, windowChanged, isTouchScrolling };
+  return { atBottom, scrollToBottom, contentResized, windowChanged, touchScrolling, isTouchScrolling };
 }

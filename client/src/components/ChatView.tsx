@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatEntry, CommandInfo, SessionStatus } from "@shared/session.js";
 import { useScrollActivity } from "../hooks/useScrollActivity.js";
 import { useAutoScroll } from "../hooks/useAutoScroll.js";
@@ -100,7 +100,7 @@ export function ChatView({
     return virtualRef.current !== null;
   }, [rows]);
   const last = all[all.length - 1];
-  const { atBottom, scrollToBottom, contentResized, windowChanged, isTouchScrolling } = useAutoScroll(
+  const { atBottom, scrollToBottom, contentResized, windowChanged, touchScrolling, isTouchScrolling } = useAutoScroll(
     scrollRef,
     [sessionId, all.length, last?.id, last?.text, last?.thinking],
     {
@@ -110,6 +110,17 @@ export function ChatView({
       cancelReveal: () => virtualRef.current?.cancelScroll(),
     },
   );
+
+  const committedList = useRef<{ sessionId: string; virtual: boolean } | null>(null);
+  const snapshotMatches = expectedSessionId === null || sessionId === expectedSessionId;
+  // 普通列表和虚拟列表的相同像素偏移可能对应不同行。保留当前布局，
+  // 直到 hook 在旧布局上确定阅读锚点或贴底状态，再由新列表完成对齐。
+  const useVirtual = touchScrolling && committedList.current?.sessionId === sessionId
+    ? committedList.current.virtual
+    : all.length > VIRTUAL_THRESHOLD;
+  useLayoutEffect(() => {
+    committedList.current = snapshotMatches ? { sessionId, virtual: useVirtual } : null;
+  }, [sessionId, snapshotMatches, useVirtual]);
 
   // 切换会话时无论之前是否上滚，都回到新会话的底部。
   const previousSession = useRef(sessionId);
@@ -126,7 +137,7 @@ export function ChatView({
 
   // 切换会话的提交与快照更新之间可能有一帧错配：宁可先不渲染，
   // 也不要把旧快照挂到新会话头下面。hooks 必须始终调用，故在声明后返回。
-  if (expectedSessionId !== null && sessionId !== expectedSessionId) return null;
+  if (!snapshotMatches) return null;
 
   function handleSend(text: string): boolean | void {
     // 发送新消息后恢复贴底（即使此前用户上滚）。
@@ -143,7 +154,7 @@ export function ChatView({
           <div data-testid="chat-column" className="mx-auto w-full max-w-[var(--mpi-content-width)]">
             {empty ? (
               <p className="py-10 text-center text-sm text-neutral-500">开始新的对话</p>
-            ) : all.length > VIRTUAL_THRESHOLD ? (
+            ) : useVirtual ? (
               <VirtualEntries
                 rows={rows}
                 expanded={expanded}

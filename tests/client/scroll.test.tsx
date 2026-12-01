@@ -712,6 +712,8 @@ it.each([
   ["视口夹位事件迟到且触点先看到夹位", 600, 840, 896],
   ["视口夹位事件迟到且合并真实上滚", 560, 560, 560],
   ["视口夹位事件迟到且夹位前已上滚", 600, 600, 600],
+  ["视口夹位事件迟到且取消先看到上滚", 600, 600, 600],
+  ["视口夹位事件迟到且取消只看到夹位", 600, 840, 896],
 ] as const)("%s时按实际滚动决定是否继续贴底", (scenario, beforeSettle, afterSettle, afterAppend) => {
   vi.useFakeTimers();
   let viewportChanged: ResizeObserverCallback | undefined;
@@ -729,6 +731,15 @@ it.each([
     touch.start();
     const delayed = scenario.startsWith("视口夹位事件迟到");
     const move = () => fireEvent.touchMove(feed, { changedTouches: [{ identifier: 1, clientX: 50, clientY: 180 }] });
+    const cancelBeforeClamp = scenario === "视口夹位事件迟到且取消先看到上滚";
+    const cancelAtClamp = scenario === "视口夹位事件迟到且取消只看到夹位";
+    if (cancelBeforeClamp) {
+      move();
+      scrollOffsets.set(feed, 640);
+      expect(feed.scrollTop).toBe(640);
+      // 最后一次 touchmove 早于原生位移，只有 touchcancel 能在夹位前读到它。
+      touch.end(true);
+    }
     if (scenario === "视口夹位事件迟到且夹位前已上滚") {
       // touchmove 能先读到原生位移，scroll 仍排队等待派发。
       scrollOffsets.set(feed, 640);
@@ -741,6 +752,7 @@ it.each([
       scrollOffsets.set(feed, feed.scrollHeight - feed.clientHeight);
       expect(feed.scrollTop).toBe(600);
       if (scenario === "视口夹位事件迟到且触点先看到夹位") move();
+      if (cancelAtClamp) touch.end(true);
       if (!delayed) fireEvent.scroll(feed);
       act(() => viewportChanged?.([], {} as ResizeObserver));
       if (scenario === "视口夹位后继续上滚") scrollTo(560);
@@ -757,7 +769,7 @@ it.each([
     if (scenario === "手指移动但对话未滚动") {
       fireEvent.touchMove(feed, { changedTouches: [{ identifier: 1, clientX: 80, clientY: 100 }] });
     }
-    touch.end(true);
+    if (!cancelBeforeClamp && !cancelAtClamp) touch.end(true);
     expect(feed.scrollTop).toBe(beforeSettle);
     if (scenario === "取消后重触") {
       act(() => vi.advanceTimersByTime(60));
@@ -947,7 +959,7 @@ it("触屏原目标已卸载时仍能收尾并捕获实际可见行", () => {
   }
 });
 
-it.each(["拖动", "惯性"])("触屏%s跨过虚拟化门槛时保持当前偏移及渲染窗口", (phase) => {
+it.each(["拖动", "惯性"])("触屏%s跨过虚拟化门槛时延迟切换且不写入偏移", (phase) => {
   vi.useFakeTimers();
   try {
     const entries = makeEntries(201);
@@ -983,11 +995,22 @@ it.each(["拖动", "惯性"])("触屏%s跨过虚拟化门槛时保持当前偏�
     });
 
     rerender(view(201));
-    expect(screen.getByTestId("virtual-entries")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-entries")).toBeInTheDocument();
+    expect(screen.getByText("消息 201")).toBeInTheDocument();
+    expect(firstVisibleRow()).toHaveAttribute("data-chat-row-id", "e41");
     expect.soft(writes).toEqual([]);
     expect.soft(feed.scrollTop).toBe(3840);
-    expect(feed.querySelector('[data-chat-row-id="e41"]')).not.toBeNull();
-    expect(feed.querySelector('[data-chat-row-id="e1"]')).toBeNull();
+
+    if (phase === "拖动") touch.end();
+    act(() => vi.advanceTimersByTime(100));
+    scrollOffsets.set(feed, 4000);
+    fireEvent.scroll(feed);
+    act(() => vi.advanceTimersByTime(100));
+    expect(screen.getByTestId("chat-entries")).toBeInTheDocument();
+    expect.soft(writes).toEqual([]);
+    expect(feed.scrollTop).toBe(4000);
+    act(() => vi.advanceTimersByTime(100));
+    expect(screen.getByTestId("virtual-entries")).toBeInTheDocument();
   } finally {
     vi.useRealTimers();
   }
