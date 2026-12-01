@@ -10,6 +10,7 @@ import {
 } from "../../shared/session.js";
 import type { PiLine } from "../rpc/client.js";
 import { readAssistantContent, readAssistantEnd } from "./content.js";
+import { findToolEntry, warnToolConflict } from "./tools.js";
 
 /** 活动 assistant 消息里的一个内容块，按 pi 的 contentIndex 存放。 */
 interface ActiveBlock {
@@ -33,6 +34,7 @@ export interface SessionViewState {
   activeBlocks: Map<number, ActiveBlock>;
   // 当前运行的轮次条目 id；运行结束后清空。
   currentTurnId: string | null;
+  isolatedTools: Map<string | undefined, Map<string, string>>;
   // 停止请求：`aborted` 为 `null` 表示 pi 尚未确认本轮如何结束。
   stopRequest: StopRequest | null;
   // 乐观用户气泡对本次 prompt 的候选归属；确认前不写入用户条目。
@@ -68,6 +70,7 @@ export function createViewState(): SessionViewState {
     sawAssistantDelta: false,
     activeBlocks: new Map(),
     currentTurnId: null,
+    isolatedTools: new Map(),
     stopRequest: null,
     turnCandidate: null,
     candidateTurnIds: [],
@@ -162,14 +165,11 @@ function endBlock(
   return [{ op: "entry.replace", entry: { ...entry } }];
 }
 
-const TOOL_PHASE_RANK: Record<ToolPhase, number> = {
-  declared: 0, running: 1, finished: 2, unknown: 2,
-};
-
-/** 工具阶段只向前推进：结果已知后不再回到声明或执行中。 */
-function mergeToolPhase(current: ToolPhase | undefined, next: ToolPhase): ToolPhase {
-  if (current === undefined || current === "finished") return current ?? next;
-  return TOOL_PHASE_RANK[next] >= TOOL_PHASE_RANK[current] ? next : current;
+/** 只有同一轮的执行开始或进度能把结果未知的卡恢复为运行中。 */
+function mergeToolPhase(current: ToolPhase | undefined, next: ToolPhase, turnId: string | undefined): ToolPhase {
+  if (current === "finished" || next === "declared") return current ?? next;
+  if (current === "unknown" && next === "running" && turnId === undefined) return current;
+  return next;
 }
 
 /** 按 id 替换/追加，保持已有条目的位置。 */
@@ -219,7 +219,7 @@ function attachCandidate(state: SessionViewState, turnId: string): PatchOp[] {
 function startTurn(state: SessionViewState, persistedTurn?: ChatEntry): PatchOp[] {
   // 还没确认的停止目标保持 stopping：结果由关闭流程按证据发布，不能被新运行改成 completed。
   const stopping = state.stopRequest !== null && state.stopRequest.turnId === state.currentTurnId;
-  const ops = stopping ? [] : closeTurn(state);
+  const ops = stopping ? [] : [...settleUnknownTools(state, state.currentTurnId), ...closeTurn(state)];
   if (stopping) state.currentTurnId = null;
   const turn: ChatEntry = persistedTurn ?? {
     id: `turn-${randomUUID()}`,
@@ -284,7 +284,8 @@ export function settleTurnAfterClose(state: SessionViewState): PatchOp[] {
   state.stopRequest = null;
   const active = state.currentTurnId;
   state.currentTurnId = null;
-  const ops = settleUnknownTools(state);
+  const ops = settleUnknownTools(state, active);
+  if (stop !== null && stop.turnId !== active) ops.push(...settleUnknownTools(state, stop.turnId));
   if (stop !== null) {
     const aborted = stop.aborted;
     ops.push(...settleTurn(
@@ -336,41 +337,52 @@ function confirmUserMessage(state: SessionViewState, message: UnknownRecord): Pa
   return [];
 }
 
-function addToolCall(state: SessionViewState, value: unknown, phase: ToolPhase): ChatEntry | null {
-  const call = record(value);
-  if (call === null || typeof call.id !== "string") return null;
-  const existing = state.entries.find((entry) => entry.toolCallId === call.id);
-  const tool: ChatEntry = {
-    id: existing?.id ?? `tool-${call.id}`,
-    type: "tool",
-    text: existing?.text ?? (typeof call.name === "string" ? call.name : ""),
-    toolCallId: call.id,
-    toolPhase: mergeToolPhase(existing?.toolPhase, phase),
-  };
-  const turnId = existing?.turnId ?? state.currentTurnId;
-  if (turnId !== null) tool.turnId = turnId;
-  if (typeof call.name === "string") tool.toolName = call.name;
-  else if (existing?.toolName !== undefined) tool.toolName = existing.toolName;
-  const argumentsValue = call.arguments;
-  if (argumentsValue !== undefined) {
-    const previous = record(existing?.details) ?? {};
-    tool.details = { ...previous, arguments: argumentsValue };
-  } else if (existing?.details !== undefined) {
-    tool.details = existing.details;
+function resolveToolEntry(state: SessionViewState, toolCallId: string): ChatEntry {
+  const turnId = state.currentTurnId ?? undefined;
+  const isolated = state.isolatedTools.get(turnId);
+  const lookup = findToolEntry(state.entries, turnId, toolCallId, isolated?.get(toolCallId));
+  if (lookup.entry !== undefined) return lookup.entry;
+  const baseId = `tool-${toolCallId}`;
+  const id = lookup.conflict || findEntry(state, baseId) !== undefined ? `tool-${randomUUID()}` : baseId;
+  if (lookup.conflict) {
+    const owners = isolated ?? new Map<string, string>();
+    owners.set(toolCallId, id);
+    state.isolatedTools.set(turnId, owners);
+    warnToolConflict(turnId, toolCallId);
   }
-  upsertEntry(state, tool);
-  return tool;
+  return { id, type: "tool", text: "", toolCallId, ...(turnId === undefined ? {} : { turnId }) };
 }
 
-/** 运行结束时仍未收到结果的工具，只能确认结果未知。 */
-function settleUnknownTools(state: SessionViewState): PatchOp[] {
+function addToolCall(state: SessionViewState, value: unknown): PatchOp[] {
+  const call = record(value);
+  if (call === null || typeof call.id !== "string") return [];
+  const existing = resolveToolEntry(state, call.id);
+  if (existing.toolPhase === "finished") return [];
+  const tool: ChatEntry = { ...existing, toolPhase: mergeToolPhase(existing.toolPhase, "declared", existing.turnId) };
+  if (typeof call.name === "string") {
+    if (tool.text === "") tool.text = call.name;
+    tool.toolName = call.name;
+  }
+  if (call.arguments !== undefined) tool.details = { ...record(existing.details), arguments: call.arguments };
+  upsertEntry(state, tool);
+  return [{ op: "entry.upsert", entry: { ...tool } }];
+}
+
+/** 运行结束时仍未收到结果的本轮工具，只能确认结果未知。 */
+function settleUnknownTools(state: SessionViewState, turn: string | null): PatchOp[] {
+  const turnId = turn ?? undefined;
+  const isolated = state.isolatedTools.get(turnId);
+  const callIds = new Set(state.entries.flatMap((entry) => entry.type === "tool" && entry.turnId === turnId
+    && (entry.toolPhase === "declared" || entry.toolPhase === "running") && entry.toolCallId !== undefined
+    ? [entry.toolCallId] : []));
   const ops: PatchOp[] = [];
-  for (const entry of state.entries) {
-    if (entry.type !== "tool") continue;
-    if (entry.toolPhase !== "declared" && entry.toolPhase !== "running") continue;
+  for (const id of callIds) {
+    const { entry } = findToolEntry(state.entries, turnId, id, isolated?.get(id));
+    if (entry?.toolPhase !== "declared" && entry?.toolPhase !== "running") continue;
     entry.toolPhase = "unknown";
     ops.push({ op: "entry.upsert", entry: { ...entry } });
   }
+  state.isolatedTools.delete(turnId);
   return ops;
 }
 
@@ -441,11 +453,12 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
         // 停止目标已确认：先脱离活动运行指针，结果等进程关闭后再发布。
         // 之后 pi 若独立启动新一轮，也改不到这条已确认的轮次上。
         stop.aborted = data.aborted === true;
+        const ops = settleUnknownTools(state, stop.turnId);
         state.currentTurnId = null;
-        return settleUnknownTools(state);
+        return ops;
       }
       return [
-        ...settleUnknownTools(state),
+        ...settleUnknownTools(state, state.currentTurnId),
         ...closeTurn(state, data.aborted === true ? "stopped" : "completed"),
       ];
     }
@@ -464,8 +477,7 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
       if (update === null) return [];
       const kind = typeof update.type === "string" ? update.type : "";
       if (kind === "toolcall_end") {
-        const tool = addToolCall(state, update.toolCall, "declared");
-        return tool === null ? [] : [{ op: "entry.upsert", entry: { ...tool } }];
+        return addToolCall(state, update.toolCall);
       }
       const field = kind === "text_delta" || kind === "text_end" ? "text"
         : kind === "thinking_delta" || kind === "thinking_end" ? "thinking"
@@ -513,10 +525,7 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
       // 完整消息是权威来源：用同一份解析重建正文、思考，并补上工具卡片。
       const content = message.content === undefined ? message.text : message.content;
       const parsed = readAssistantContent(content);
-      for (const call of parsed.tools) {
-        const tool = addToolCall(state, call, "declared");
-        if (tool !== null) ops.push({ op: "entry.upsert", entry: { ...tool } });
-      }
+      for (const call of parsed.tools) ops.push(...addToolCall(state, call));
       if (startup?.persistedMessage !== undefined) {
         // 历史正文已经在正确的位置。移除回放中的临时草稿，保留工具和错误事件的效果。
         const pending = state.currentAssistantId;
@@ -555,43 +564,21 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
     case "tool_execution_end": {
       const toolCallId = text(data.toolCallId ?? data.id);
       if (toolCallId === "") return [];
-      let existing = state.entries.find((entry) => entry.toolCallId === toolCallId);
-      let id = existing?.id ?? `tool-${toolCallId}`;
-      if (startup !== undefined && existing !== undefined && (
-        existing.turnId !== (state.currentTurnId ?? undefined)
-        || state.entries.filter((entry) => entry.toolCallId === toolCallId).length > 1
-      )) {
-        // 有冲突时保留回放卡片，不覆盖历史里同 ID 的调用。
-        id = `startup-tool-${state.currentTurnId ?? "unassigned"}-${toolCallId}`;
-        existing = findEntry(state, id);
-        if (existing === undefined) console.warn(`[m-pi] 启动工具归属不唯一，保留独立回放卡片 ${id}`);
-      }
-      if (startup !== undefined && existing?.toolPhase === "finished") return [];
-      // 启动期间只有实际执行事件能证明历史中结果未知的调用还在运行。
-      const phase: ToolPhase = name === "tool_execution_end" ? "finished" : "running";
-      const resumeUnknown = startup !== undefined && phase === "running" && existing?.toolPhase === "unknown"
-        && state.currentTurnId !== null && existing.turnId === state.currentTurnId;
-      const tool: ChatEntry = {
-        id,
-        type: "tool",
-        text: existing?.text ?? "",
-        toolCallId,
-        toolPhase: resumeUnknown ? "running" : mergeToolPhase(existing?.toolPhase, phase),
-      };
-      const turnId = existing?.turnId ?? state.currentTurnId;
-      if (turnId !== null) tool.turnId = turnId;
+      const existing = resolveToolEntry(state, toolCallId);
+      if (existing.toolPhase === "finished") return [];
+      const phase = name === "tool_execution_end" ? "finished" : "running";
+      const tool: ChatEntry = { ...existing, toolPhase: mergeToolPhase(existing.toolPhase, phase, existing.turnId) };
       if (typeof data.toolName === "string") tool.toolName = data.toolName;
-      else if (existing?.toolName !== undefined) tool.toolName = existing.toolName;
       if (name === "tool_execution_start") {
-        const previous = record(existing?.details) ?? {};
+        const previous = record(existing.details) ?? {};
         if (data.args !== undefined) tool.details = { ...previous, arguments: data.args };
-        else if (existing?.details !== undefined) tool.details = existing.details;
+        else if (existing.details !== undefined) tool.details = existing.details;
       } else if (name === "tool_execution_update") {
-        const previous = record(existing?.details) ?? {};
+        const previous = record(existing.details) ?? {};
         tool.details = { ...previous, partialResult: data.partialResult };
       } else {
         // 结束事件只带结果；arguments 来自 start/toolcall_end，必须合并而不是覆盖。
-        const previous = record(existing?.details) ?? {};
+        const previous = record(existing.details) ?? {};
         const result = record(data.result);
         const wrapped = result !== null
           && (Array.isArray(result.content) || result.details !== undefined);

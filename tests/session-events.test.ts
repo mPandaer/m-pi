@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { beginTurnCandidate, createViewState, finalizePending, reducePiLine } from "../src/server/sessions/events.js";
 import type { ChatEntry } from "../src/shared/session.js";
 
@@ -363,4 +363,76 @@ it("确认窗口之前的运行写出同样文字时仍归属窗口内的运行"
   expect(turns).toHaveLength(2);
   // 只有第二条运行在确认窗口内，气泡必须归给它。
   expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBe(turns[1]!.id);
+});
+
+it("启动工具卡跨过重建边界接收实时声明、进度与结果，同 ID 历史卡保持原样", () => {
+  const state = createViewState();
+  const historical: ChatEntry = {
+    id: "tool-reused", type: "tool", text: "旧工具", turnId: "historical", toolCallId: "reused",
+    toolPhase: "finished", details: { output: "旧结果" },
+  };
+  state.entries.push(historical);
+  const event = (name: string, data = {}) => reducePiLine(state, { kind: "event", name, data });
+  const call = { type: "toolCall", id: "reused", name: "read", arguments: { path: "new" } };
+  event("agent_start");
+  const turnId = state.currentTurnId;
+  reducePiLine(state, { kind: "event", name: "tool_execution_start", data: { toolCallId: call.id } }, {});
+  const active = state.entries.find((entry) => entry.type === "tool" && entry.turnId === turnId)!;
+  event("message_update", { assistantMessageEvent: { type: "toolcall_end", toolCall: call } });
+  expect(state.entries.find(({ id }) => id === active.id)).toMatchObject({ details: { arguments: call.arguments } });
+  event("message_end", { message: { role: "assistant", content: [{ ...call, arguments: { path: "final" } }] } });
+  expect(state.entries.find(({ id }) => id === active.id)).toMatchObject({ details: { arguments: { path: "final" } } });
+  event("tool_execution_update", { toolCallId: call.id, partialResult: "进度" });
+  event("tool_execution_end", { toolCallId: call.id, result: { output: "新结果" } });
+  event("agent_settled");
+  expect(state.entries.filter(({ type }) => type === "tool")).toEqual([
+    historical,
+    expect.objectContaining({ id: active.id, turnId, toolPhase: "finished", details: {
+      arguments: { path: "final" }, partialResult: "进度", output: "新结果",
+    } }),
+  ]);
+});
+
+it("同一轮的歧义卡保留，回放与收尾只更新隔离卡", () => {
+  const state = createViewState();
+  const event = (name: string, data = {}) => reducePiLine(state, { kind: "event", name, data });
+  event("agent_start");
+  const turnId = state.currentTurnId!;
+  const ambiguous = ["a", "b"].map((id): ChatEntry => ({
+    id, turnId, type: "tool", text: id, toolCallId: "duplicate", toolPhase: "unknown",
+  }));
+  state.entries.push(...ambiguous);
+  const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    event("tool_execution_start", { toolCallId: "duplicate" });
+    event("tool_execution_update", { toolCallId: "duplicate", partialResult: "进度" });
+    const isolated = state.entries.find((entry) => entry.type === "tool" && !ambiguous.includes(entry))!;
+    expect(isolated).toMatchObject({ turnId, toolPhase: "running", details: { partialResult: "进度" } });
+    expect(state.entries.filter(({ type }) => type === "tool")).toHaveLength(3);
+    event("agent_settled");
+    expect(state.entries.filter(({ type }) => type === "tool")).toEqual([
+      ...ambiguous, expect.objectContaining({ id: isolated.id, toolPhase: "unknown" }),
+    ]);
+    expect(warnings).toHaveBeenCalledTimes(1);
+  } finally {
+    warnings.mockRestore();
+  }
+});
+
+it("仅本轮执行证据能恢复未知工具，收尾不改其它轮次", () => {
+  const state = createViewState();
+  const event = (name: string, data = {}) => reducePiLine(state, { kind: "event", name, data });
+  event("agent_start");
+  const turnId = state.currentTurnId!;
+  state.entries.push(
+    { id: "other", type: "tool", text: "", turnId: "prior", toolCallId: "other", toolPhase: "running" },
+    { id: "current", type: "tool", text: "", turnId, toolCallId: "current", toolPhase: "unknown" },
+  );
+  event("message_end", { message: { role: "assistant", content: [{ type: "toolCall", id: "current", name: "read" }] } });
+  expect(state.entries.find(({ id }) => id === "current")?.toolPhase).toBe("unknown");
+  event("tool_execution_update", { toolCallId: "current", partialResult: "进度" });
+  expect(state.entries.find(({ id }) => id === "current")?.toolPhase).toBe("running");
+  event("agent_settled");
+  expect(state.entries.find(({ id }) => id === "current")?.toolPhase).toBe("unknown");
+  expect(state.entries.find(({ id }) => id === "other")?.toolPhase).toBe("running");
 });

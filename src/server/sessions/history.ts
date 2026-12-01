@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import type { PiLine, RpcClient } from "../rpc/client.js";
 import type { AssistantEnd, ChatEntry, ChatEntryType, PiEntry } from "../../shared/session.js";
 import { selectBranch } from "../../shared/session.js";
-import { type AssistantToolCall, readAssistantContent, readAssistantEnd } from "./content.js";
+import { readAssistantContent, readAssistantEnd } from "./content.js";
+import { findToolEntry, warnToolConflict } from "./tools.js";
 
 /** pi `get_state` 中的当前模型（完整 Model 的子集）。 */
 export interface SessionModel {
@@ -30,11 +31,6 @@ export interface HistoryResult {
 }
 
 type UnknownRecord = Record<string, unknown>;
-
-/** 已持久化的工具结果，按 toolCallId 关联到助手消息的调用块。 */
-interface ToolResultRecord {
-  message: UnknownRecord;
-}
 
 function record(value: unknown): UnknownRecord | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
@@ -102,58 +98,7 @@ function chatEntry(id: string, type: ChatEntryType, text: string, message: Unkno
   return chat;
 }
 
-/** 助手消息的工具调用块；结果在后续 toolResult 条目里，需要按 toolCallId 关联。 */
-function indexAssistantToolCalls(entries: PiEntry[]): Map<string, AssistantToolCall> {
-  const calls = new Map<string, AssistantToolCall>();
-  for (const entry of entries) {
-    const message = messageOf(entry);
-    if (message === null || roleOf(entry) !== "assistant") continue;
-    for (const call of readAssistantContent(message.content).tools) calls.set(call.id, call);
-  }
-  return calls;
-}
-
-function indexToolResults(entries: PiEntry[]): Map<string, ToolResultRecord> {
-  const results = new Map<string, ToolResultRecord>();
-  for (const entry of entries) {
-    const message = messageOf(entry);
-    if (message === null || roleOf(entry) !== "toolResult") continue;
-    const toolCallId = stringOrNull(message.toolCallId);
-    if (toolCallId !== null) results.set(toolCallId, { message });
-  }
-  return results;
-}
-
-/**
- * 工具卡片：参数来自助手消息的调用块，结果与失败标志来自对应 toolResult。
- * 没有结果的调用只能标记 `unknown`。
- */
-function toolToChat(call: AssistantToolCall, result: ToolResultRecord | undefined): ChatEntry {
-  const tool: ChatEntry = {
-    id: `tool-${call.id}`,
-    type: "tool",
-    text: call.name,
-    toolCallId: call.id,
-    toolName: call.name,
-    toolPhase: result === undefined ? "unknown" : "finished",
-  };
-  // 现有工具卡直接从 details 读取 diff/patch/exitCode/stderr 等工具字段。
-  const details: UnknownRecord = { ...(result === undefined ? {} : record(result.message.details) ?? {}) };
-  if (call.arguments !== undefined) details.arguments = call.arguments;
-  if (result !== undefined) {
-    // 同时保留 pi 的原始结果形状（content + details），失败标志放在可直接读取的位置。
-    details.result = { content: result.message.content, details: result.message.details };
-    if (typeof result.message.isError === "boolean") details.isError = result.message.isError;
-  }
-  tool.details = details;
-  return tool;
-}
-
-function assistantToChat(
-  entry: PiEntry,
-  message: UnknownRecord,
-  results: Map<string, ToolResultRecord>,
-): ChatEntry[] {
+function assistantToChat(entry: PiEntry, message: UnknownRecord, toolIds: Set<string>): ChatEntry[] {
   const content = readAssistantContent(message.content);
   // 旧记录可能把正文放在 message.text 或条目级 content 上，不能因解析为空而丢掉正文。
   const text = content.text !== "" ? content.text : entryText(entry, message);
@@ -162,7 +107,16 @@ function assistantToChat(
   if (message.details !== undefined) chat.details = message.details;
   const assistantEnd = readAssistantEnd(message.stopReason, message.content);
   if (assistantEnd !== undefined) chat.assistantEnd = assistantEnd;
-  return [chat, ...content.tools.map((call) => toolToChat(call, results.get(call.id)))];
+  const tools = content.tools.map((call, index): ChatEntry => {
+    const baseId = `tool-${call.id}`;
+    const id = toolIds.has(baseId) ? `history-tool-${index}-${entry.id}` : baseId;
+    toolIds.add(id);
+    return {
+      id, type: "tool", text: call.name, toolCallId: call.id, toolName: call.name, toolPhase: "unknown",
+      details: call.arguments === undefined ? {} : { arguments: call.arguments },
+    };
+  });
+  return [chat, ...tools];
 }
 
 /** 未关联到调用块的 toolResult 仍按原条目展示，并保留可确认的失败标志。 */
@@ -351,6 +305,8 @@ export function matchStartupMessages(
 interface RebuiltTurn {
   entry: ChatEntry;
   end: AssistantEnd | undefined;
+  calls: ChatEntry[];
+  results: Array<{ entry: ChatEntry; message: UnknownRecord }>;
 }
 
 /**
@@ -361,8 +317,7 @@ interface RebuiltTurn {
  * 结果都无法证明归属，保持独立展示。
  */
 export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
-  const calls = indexAssistantToolCalls(entries);
-  const results = indexToolResults(entries);
+  const toolIds = new Set(entries.map((entry) => entry.id));
   const chat: ChatEntry[] = [];
   const turns = new Map<string, RebuiltTurn>();
   // 仍在接受条目的轮次；最终回答后将关闭，后续运行只能独立成轮。
@@ -377,7 +332,7 @@ export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
     openTurnId = id;
     if (user !== null) user.turnId = id;
     const turn: ChatEntry = { id, type: "turn", text: "", turnState: "running" };
-    turns.set(id, { entry: turn, end: undefined });
+    turns.set(id, { entry: turn, end: undefined, calls: [], results: [] });
     chat.push(turn);
     return id;
   };
@@ -386,7 +341,7 @@ export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
     const message = messageOf(entry);
     const role = message === null ? null : roleOf(entry);
     if (message !== null && role === "assistant") {
-      const converted = assistantToChat(entry, message, results);
+      const converted = assistantToChat(entry, message, toolIds);
       const end = converted[0]!.assistantEnd;
       if (end === undefined) {
         // 旧记录没有终止原因：不足以确定边界，正文与工具卡保持独立。
@@ -401,16 +356,19 @@ export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
       chat.push(...converted);
       const turn = turns.get(turnId)!;
       turn.end = end;
+      turn.calls.push(...converted.slice(1));
       // 最终答复、中止与错误都结束本轮；工具调用之后同一轮还会继续。
       if (end !== "tool") openTurnId = null;
       continue;
     }
     if (message !== null && role === "toolResult") {
-      // 已关联到助手调用块的结果随调用块一起输出，同一工具只留一张卡片。
-      const toolCallId = stringOrNull(message.toolCallId);
-      if (toolCallId !== null && calls.has(toolCallId)) continue;
-      // 没有调用块的片段无法确认归属，保持独立。
-      chat.push(toolResultToChat(entry, message));
+      const result = toolResultToChat(entry, message);
+      chat.push(result);
+      if (openTurnId !== null && result.toolCallId !== undefined) {
+        const turn = turns.get(openTurnId)!;
+        result.turnId = openTurnId;
+        turn.results.push({ entry: result, message });
+      }
       continue;
     }
     const converted = entryToChat(entry);
@@ -423,10 +381,29 @@ export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
     chat.push(converted);
   }
 
+  const merged = new Set<ChatEntry>();
   for (const turn of turns.values()) {
     turn.entry.turnState = turn.end === "aborted" ? "stopped"
       : turn.end === "error" ? "error"
       : "completed";
+    const results = turn.results.map(({ entry }) => entry);
+    for (const { entry, message } of turn.results) {
+      const id = entry.toolCallId!;
+      const call = findToolEntry(turn.calls, turn.entry.id, id);
+      const result = findToolEntry(results, turn.entry.id, id);
+      if (call.entry === undefined || result.entry === undefined) {
+        delete entry.turnId;
+        if (call.conflict || result.conflict) warnToolConflict(turn.entry.id, id);
+        continue;
+      }
+      call.entry.toolPhase = "finished";
+      call.entry.details = {
+        ...record(message.details), ...record(call.entry.details),
+        result: { content: message.content, details: message.details },
+        ...(typeof message.isError === "boolean" ? { isError: message.isError } : {}),
+      };
+      merged.add(entry);
+    }
   }
-  return chat;
+  return chat.filter((entry) => !merged.has(entry));
 }

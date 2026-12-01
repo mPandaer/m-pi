@@ -494,3 +494,17 @@ it("无法确认边界的旧答复结束本轮，后续运行单独展示", () =
   expect(chat.find((entry) => entry.toolCallId === "call-check")!.turnId).toBe("turn-a2");
   expect(chat.find((entry) => entry.text === "检查失败。")!.turnId).toBe("turn-a2");
 });
+
+it("历史重建按轮次隔离同 ID 工具，各自保留参数、结果与行 ID", () => {
+  const entries = ["first", "second"].flatMap((id) => [
+    { id: `${id}-call`, type: "message", message: { role: "assistant", stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "reused", name: "read", arguments: { path: id } }] } },
+    { id: `${id}-result`, type: "message", message: { role: "toolResult", toolCallId: "reused", details: { output: id } } },
+    { id: `${id}-end`, type: "message", message: { role: "assistant", stopReason: "stop", content: id } },
+  ]);
+  const tools = entriesToChat(entries).filter(({ type }) => type === "tool");
+  expect(tools).toEqual(["first", "second"].map((id) => expect.objectContaining({
+    turnId: `turn-${id}-call`, toolPhase: "finished", details: expect.objectContaining({ output: id, arguments: { path: id } }),
+  })));
+  expect(new Set(tools.map(({ id }) => id)).size).toBe(2);
+});
