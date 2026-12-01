@@ -702,7 +702,13 @@ it("触屏接触时，流式追加与视口变化不会在开始拖动前钉底"
   }
 });
 
-it.each(["直接取消", "取消后重触", "手指移动但对话未滚动"])("%s时补偿视口缩小，继续跟随底部", (scenario) => {
+it.each([
+  ["直接取消", 720, 840, 896],
+  ["取消后重触", 720, 840, 896],
+  ["手指移动但对话未滚动", 720, 840, 896],
+  ["视口夹位后取消", 600, 840, 896],
+  ["视口夹位后继续上滚", 560, 560, 560],
+] as const)("%s时按实际滚动决定是否继续贴底", (scenario, beforeSettle, afterSettle, afterAppend) => {
   vi.useFakeTimers();
   let viewportChanged: ResizeObserverCallback | undefined;
   vi.stubGlobal("ResizeObserver", class {
@@ -716,14 +722,22 @@ it.each(["直接取消", "取消后重触", "手指移动但对话未滚动"])("
     const feed = screen.getByTestId("chat-scroll");
     const touch = touchContact(feed);
     touch.start();
+    if (scenario === "视口夹位后取消" || scenario === "视口夹位后继续上滚") {
+      layout.viewport = 520;
+      // 模拟浏览器夹位：滚动事件可能先于 ResizeObserver 回调抵达。
+      scrollTo(720);
+      expect(feed.scrollTop).toBe(600);
+      act(() => viewportChanged?.([], {} as ResizeObserver));
+      if (scenario === "视口夹位后继续上滚") scrollTo(560);
+    }
     layout.viewport = 280;
     act(() => viewportChanged?.([], {} as ResizeObserver));
-    expect(feed.scrollTop).toBe(720);
+    expect(feed.scrollTop).toBe(beforeSettle);
     if (scenario === "手指移动但对话未滚动") {
       fireEvent.touchMove(feed, { changedTouches: [{ identifier: 1, clientX: 80, clientY: 100 }] });
     }
     touch.end(true);
-    expect(feed.scrollTop).toBe(720);
+    expect(feed.scrollTop).toBe(beforeSettle);
     if (scenario === "取消后重触") {
       act(() => vi.advanceTimersByTime(60));
       const second = touchContact(feed, 2);
@@ -734,10 +748,11 @@ it.each(["直接取消", "取消后重触", "手指移动但对话未滚动"])("
       expect(feed.scrollTop).toBe(720);
     }
     act(() => vi.advanceTimersByTime(300));
-    expect.soft(feed.scrollTop).toBe(840);
-    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+    expect.soft(feed.scrollTop).toBe(afterSettle);
+    expect.soft(screen.queryByRole("button", { name: "回到底部" }) === null)
+      .toBe(scenario !== "视口夹位后继续上滚");
     rerender(view(21));
-    expect(feed.scrollTop).toBe(896);
+    expect(feed.scrollTop).toBe(afterAppend);
   } finally {
     vi.unstubAllGlobals();
     vi.useRealTimers();

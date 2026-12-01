@@ -131,6 +131,7 @@ interface TouchGesture {
   listeners: AbortController;
   waitAfterRelease: boolean;
   scroll: "none" | "beforeRetouch" | "current";
+  lastTop: number;
   needsCorrection: boolean;
   timer: ReturnType<typeof setTimeout> | null;
 }
@@ -300,7 +301,18 @@ export function useAutoScroll<T extends HTMLElement>(
     if (element === null || element !== attachedRef.current) return;
     const gesture = touchRef.current;
     if (gesture?.node === element) {
-      gesture.scroll = "current";
+      const top = element.scrollTop;
+      if (top !== gesture.lastTop) {
+        const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
+        // 布局缩小滚动范围时，浏览器会把越界的旧偏移夹到新底部。
+        // scroll 可能比 ResizeObserver 先到，且高度取整与 scrollTop 有亚像素差。
+        if (gesture.lastTop > maxTop && top < gesture.lastTop && Math.abs(top - maxTop) <= 1) {
+          gesture.needsCorrection = true;
+        } else {
+          gesture.scroll = "current";
+        }
+        gesture.lastTop = top;
+      }
       waitForTouchQuiet(gesture);
       return;
     }
@@ -355,6 +367,7 @@ export function useAutoScroll<T extends HTMLElement>(
         listeners: new AbortController(),
         waitAfterRelease: previous !== null,
         scroll: previous !== null && previous.scroll !== "none" ? "beforeRetouch" : "none",
+        lastTop: previous?.lastTop ?? element.scrollTop,
         needsCorrection: previous?.needsCorrection ?? false,
         timer: null,
       };
