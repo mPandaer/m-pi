@@ -9,6 +9,7 @@ import {
   fetchNewSessionDefault,
   setNewSessionDefault,
 } from "../lib/api.js";
+import { beginDefaultWrite } from "../lib/default-writes.js";
 import { useSessionStore } from "../store/session.js";
 import { ModelList, modelKey } from "./model-picker/ModelList.js";
 import { ThinkingSlider, type ThinkingSliderHandle } from "./model-picker/ThinkingSlider.js";
@@ -259,6 +260,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   }
 
   async function saveAsNewDefault(): Promise<void> {
+    const token = beginDefaultWrite();
     setError(null);
     setDefaultPending(true);
     // 先把去抖中的键盘草稿排进同一条队列，再等模型和级别回包后读取状态。
@@ -270,12 +272,13 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
         const model = current?.current ?? null;
         if (model === null) return;
         const level = current?.currentThinkingLevel ?? null;
+        if (!token.isLatest()) return;
         const value = await setNewSessionDefault({
           provider: model.provider,
           modelId: model.modelId,
           ...(level === null ? {} : { thinkingLevel: level }),
         });
-        setNewDefault(value);
+        if (token.isLatest()) setNewDefault(value);
       });
     } catch (err: unknown) {
       setError(errorMessage(err));
@@ -285,11 +288,12 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   }
 
   function followPiDefault(): void {
+    const token = beginDefaultWrite();
     setError(null);
     setDefaultPending(true);
     setNewSessionDefault(null).then(
       (value) => {
-        setNewDefault(value);
+        if (token.isLatest()) setNewDefault(value);
         setDefaultPending(false);
       },
       (err: unknown) => {
