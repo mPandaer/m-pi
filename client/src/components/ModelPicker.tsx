@@ -266,20 +266,19 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     // 先把去抖中的键盘草稿排进同一条队列，再等模型和级别回包后读取状态。
     const levelCommit = sliderRef.current?.flushKeyboardDraft();
     try {
-      await enqueue(async () => {
-        if (await levelCommit === false) return;
+      const payload = await enqueue(async () => {
+        if (await levelCommit === false) return null;
+        if (!token.isLatest()) return null;
         const current = currentState();
         const model = current?.current ?? null;
-        if (model === null) return;
+        if (model === null) return null;
         const level = current?.currentThinkingLevel ?? null;
-        if (!token.isLatest()) return;
-        const value = await setNewSessionDefault({
-          provider: model.provider,
-          modelId: model.modelId,
-          ...(level === null ? {} : { thinkingLevel: level }),
-        });
-        if (token.isLatest()) setNewDefault(value);
+        return { provider: model.provider, modelId: model.modelId, ...(level === null ? {} : { thinkingLevel: level }) };
       });
+      if (payload !== null && token.isLatest()) {
+        const value = await setNewSessionDefault(payload);
+        if (token.isLatest()) setNewDefault(value);
+      }
     } catch (err: unknown) {
       setError(errorMessage(err));
     } finally {
