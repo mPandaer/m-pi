@@ -112,6 +112,11 @@ export class OutboundQueue {
     return total;
   }
 
+  /** 链路已积压到高水位：此时只能发失效，不能再推整份快照。 */
+  isBackpressured(): boolean {
+    return this.hooks.bufferedAmount() >= this.high;
+  }
+
   push(sessionId: string, ops: PatchOp[], revision: number): void {
     const pending = this.pending.get(sessionId)
       ?? { ops: [], bytes: 0, revision, baseRevision: revision, needsSnapshot: false };
@@ -133,7 +138,7 @@ export class OutboundQueue {
   }
 
   flush(): void {
-    if (this.hooks.bufferedAmount() >= this.high) return;
+    if (this.isBackpressured()) return;
     for (const sessionId of this.orderedSessions()) {
       const pending = this.pending.get(sessionId);
       if (pending === undefined) continue;
@@ -158,7 +163,7 @@ export class OutboundQueue {
       this.hooks.send(frame);
       this.lastSent.set(sessionId, pending.revision);
       pending.bytes = measure(pending.ops);
-      if (this.hooks.bufferedAmount() >= this.high) return;
+      if (this.isBackpressured()) return;
     }
   }
 

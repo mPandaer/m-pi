@@ -1,9 +1,10 @@
 // 仅用于测试的假 pi RPC 进程：按真实 pi 1.7.0 协议输出事件和响应，不参与运行时代码。
 // 输入：{ id, type, ...fields }
 // 输出：{ id, type: "response", command, success: true, data } 或 success: false + error
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { Socket } from "node:net";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 const args = process.argv.slice(2);
 const scenarioPath = args[0];
@@ -48,6 +49,108 @@ if (args.includes("--version")) {
 
 const state = scenario.state ?? { sessionFile: "/tmp/fake.jsonl", leafId: null };
 const entries = scenario.entries ?? [];
+
+// 场景显式开启时，把这一轮的完整会话条目追加到 `<--session 文件>.history.jsonl`，
+// 重启进程后读回：模拟 pi 自己的 JSONL 会话文件，用来测试停止、重开后的历史重建。
+// 条目形态与 pi 一致：用户消息、助手消息、toolResult；默认目录按临时目录，场景可指定。
+const persistHistory = scenario.persistHistory === true;
+const historyDir = typeof scenario.historyDir === "string" && scenario.historyDir !== ""
+  ? scenario.historyDir
+  : join(tmpdir(), "m-pi-fake-sessions");
+const sessionIndex = args.indexOf("--session");
+const sessionFileArg = sessionIndex >= 0 ? args[sessionIndex + 1] : undefined;
+const sessionIdIndex = args.indexOf("--session-id");
+const sessionIdArg = sessionIdIndex >= 0 ? args[sessionIdIndex + 1] : undefined;
+// 每个会话一个会话文件：创建时按 --session-id 命名，重开时沿用 --session 路径。
+const sessionFilePath = persistHistory
+  ? sessionFileArg
+    ?? (sessionIdArg !== undefined ? join(historyDir, `${sessionIdArg}.jsonl`) : undefined)
+  : undefined;
+const historyFile = sessionFilePath !== undefined ? `${sessionFilePath}.history.jsonl` : null;
+if (historyFile !== null) mkdirSync(dirname(historyFile), { recursive: true });
+if (historyFile !== null && existsSync(historyFile)) {
+  for (const [index, line] of readFileSync(historyFile, "utf8").split("\n").entries()) {
+    if (line.trim() === "") continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch (error) {
+      // 夹具自己写的记录损坏说明夹具或被测代码有问题，直接让测试失败。
+      process.stderr.write(`假 pi 历史记录损坏（${historyFile}:${index + 1}）：${String(error)}\n`);
+      process.exit(1);
+    }
+    entries.push(parsed);
+  }
+}
+
+// 只有 persistHistory 场景才把消息累计进 entries：其他场景的 entries 由测试预置，
+// 写入会改变 get_entries 的返回并破坏既有断言。
+function appendHistory(entry) {
+  if (historyFile === null) return;
+  entries.push(entry);
+  appendFileSync(historyFile, `${JSON.stringify(entry)}\n`);
+}
+
+// 同源场景提供完整的一轮 pi 条目，接到已有历史后重编号，保持会话内 id 唯一。
+function appendFixtureHistory(historyEntries, runTag, distinctToolIds) {
+  for (const source of historyEntries) {
+    const { id: _id, parentId: _parent, ...entry } = distinctToolIds ? uniqueToolIds(source, runTag) : source;
+    appendHistory({ ...entry, id: `history-${entries.length + 1}`, parentId: entries.at(-1)?.id ?? null });
+  }
+}
+
+/**
+ * 每轮工具调用改写成带轮次后缀的 id：同一会话重复跑同一场景时，
+ * 归约器按 `toolCallId` 合并，复用 id 会把两轮的工具并成一次。
+ */
+function uniqueToolIds(value, runTag) {
+  if (Array.isArray(value)) return value.map((item) => uniqueToolIds(item, runTag));
+  if (value === null || typeof value !== "object") return value;
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    out[key] = key === "toolCallId" && typeof item === "string"
+      ? `${item}-${runTag}`
+      : uniqueToolIds(item, runTag);
+  }
+  // 工具调用有两种形状：message_end 内容块的 `type: "toolCall"`，
+  // 以及流式 `toolcall_end` 里的 `{ id, name, arguments }`。两处必须同步改写，
+  // 否则同一次调用会有两个 id，实时视图里出现两张工具卡。
+  const isToolCall = (out.type === "toolCall" || (out.name !== undefined && out.arguments !== undefined))
+    && typeof out.id === "string";
+  if (isToolCall) out.id = `${out.id}-${runTag}`;
+  return out;
+}
+
+/** pi 落盘的条目：用户消息、助手消息与工具结果各一条。 */
+function recordEvent(event) {
+  if (event.type === "message_end") {
+    const message = event.message;
+    if (message === null || typeof message !== "object") return;
+    if (message.role !== "assistant" && message.role !== "user") return;
+    appendHistory({ id: `history-${entries.length + 1}`, type: "message", message });
+    return;
+  }
+  if (event.type !== "tool_execution_end") return;
+  const result = event.result ?? {};
+  const content = Array.isArray(result.content)
+    ? result.content
+    : typeof result.stdout === "string" || typeof result.text === "string"
+      ? [{ type: "text", text: result.stdout ?? result.text }]
+      : [];
+  const { content: _ignored, ...details } = result;
+  appendHistory({
+    id: `history-${entries.length + 1}`,
+    type: "message",
+    message: {
+      role: "toolResult",
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      content,
+      details: result.details ?? details,
+      isError: event.isError === true,
+    },
+  });
+}
 const steps = (Array.isArray(scenario.steps) ? scenario.steps : []).map((step) => ({
   ...step,
   consumed: false,
@@ -92,7 +195,8 @@ function writeLine(value) {
 function defaultData(type) {
   switch (type) {
     case "prompt": return { disposition: "handled" };
-    case "get_state": return state;
+    case "get_state":
+      return sessionFilePath === undefined ? state : { ...state, sessionFile: sessionFilePath };
     case "get_entries": return { entries, leafId: state.leafId ?? null };
     case "get_commands": return { commands: [] };
     case "get_available_models": return { models: [] };
@@ -103,6 +207,17 @@ function defaultData(type) {
   }
 }
 
+// 扩展 UI 回答不产生命令响应：真实 pi 只解析挂起的请求。
+function responseLine(command, step) {
+  if (command.type === "extension_ui_response") return null;
+  const error = step?.error;
+  if (typeof error === "string") {
+    return JSON.stringify({ id: command.id, type: "response", command: command.type, success: false, error });
+  }
+  const data = step?.response !== undefined ? step.response : defaultData(command.type);
+  return JSON.stringify({ id: command.id, type: "response", command: command.type, success: true, data });
+}
+
 function matchesStep(step, command) {
   if (step.consumed || step.match !== command.type) return false;
   if (step.matchMessage === undefined) return true;
@@ -110,30 +225,64 @@ function matchesStep(step, command) {
   return typeof message === "string" && message.includes(step.matchMessage);
 }
 
+// 步骤可用 abortSettles 指定：收到 abort 就立刻发出确认，模拟 pi 完成中止。
+let activePromptStep = null;
+
 function handleCommand(command) {
   recordCall(command);
+  if (command.type === "abort" && activePromptStep?.abortSettles === true) {
+    writeLine({ type: "agent_settled", aborted: true });
+    activePromptStep = null;
+  }
   const step = steps.find((candidate) => matchesStep(candidate, command));
   if (step !== undefined && step.repeat !== true) step.consumed = true;
-  for (const raw of step?.rawLines ?? []) process.stdout.write(`${raw}\n`);
-  for (const event of step?.events ?? []) writeLine(event);
-
-  // 扩展 UI 回答不产生命令响应：真实 pi 只解析挂起的请求。
-  if (command.type !== "extension_ui_response") {
-    const error = step?.error;
-    if (typeof error === "string") {
-      writeLine({
-        id: command.id, type: "response", command: command.type, success: false, error,
-      });
-    } else {
-      const data = step?.response !== undefined ? step.response : defaultData(command.type);
-      writeLine({
-        id: command.id, type: "response", command: command.type, success: true, data,
-      });
-    }
+  if (command.type === "prompt") activePromptStep = step ?? null;
+  // 用户消息只在 pi 真的把这一轮交给 agent 时落盘：扩展处理（handled）不写会话文件。
+  const disposition = step?.response?.disposition ?? defaultData("prompt").disposition;
+  const runsAgent = (step?.events?.length ?? 0) > 0 || step?.stream !== undefined
+    || (step?.delayedEvents?.length ?? 0) > 0;
+  // 每轮一个唯一后缀：同一会话重复跑同一场景时，工具调用 id 不能复用。
+  const runTag = entries.length;
+  const promptEvents = typeof command.message === "string" && step?.uniqueToolIds === true
+    ? step.events.map((event) => uniqueToolIds(event, runTag))
+    : step?.events ?? [];
+  const fixtureHistory = step?.historyEntries;
+  if (fixtureHistory !== undefined) {
+    appendFixtureHistory(fixtureHistory, runTag, step?.uniqueToolIds === true);
+  } else if (command.type === "prompt" && typeof command.message === "string" && command.message !== ""
+    && disposition === "accepted" && runsAgent) {
+    appendHistory({
+      id: `history-${entries.length + 1}`,
+      type: "message",
+      message: { role: "user", content: [{ type: "text", text: command.message }] },
+    });
+  }
+  // 真实 pi 的 prompt 在事件之前就返回 disposition；默认仍按「事件先、响应后」输出。
+  const responseFirst = step?.responseFirst === true;
+  const response = responseLine(command, step);
+  // `responseDelayMs` 把响应推迟写回，用来观察「重建进行中」这类窗口。
+  const responseDelayMs = typeof step?.responseDelayMs === "number" ? step.responseDelayMs : 0;
+  const deferredResponse = responseDelayMs > 0 && response !== null;
+  const lines = [];
+  if (!deferredResponse && responseFirst && response !== null) lines.push(response);
+  for (const raw of step?.rawLines ?? []) lines.push(raw);
+  for (const event of promptEvents) {
+    lines.push(JSON.stringify(event));
+    if (fixtureHistory === undefined) recordEvent(event);
+  }
+  if (!deferredResponse && !responseFirst && response !== null) lines.push(response);
+  if (deferredResponse) {
+    setTimeout(() => { process.stdout.write(`${response}\n`); }, responseDelayMs);
+  }
+  // `oneChunk` 把响应与事件写进同一次 write，模拟它们落在同一个 stdout 数据块里。
+  if (step?.oneChunk === true) {
+    if (lines.length > 0) process.stdout.write(`${lines.join("\n")}\n`);
+  } else {
+    for (const line of lines) process.stdout.write(`${line}\n`);
   }
 
   // 只在带事件的步骤（如 prompt 崩溃场景）后退出；普通的 get_state 等仍正常响应。
-  const events = step?.events ?? [];
+  const events = promptEvents;
   if (exitAfterEvents && events.length > 0) {
     process.stdout.write("", () => process.exit(exitCodeAfterEvents));
   }
@@ -151,10 +300,9 @@ function handleCommand(command) {
     const timer = setInterval(() => {
       if (index >= count) {
         clearInterval(timer);
-        writeLine({
-          type: "message_end",
-          message: { role: "assistant", content: [{ type: "text", text: streamed }] },
-        });
+        const end = { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: streamed }] } };
+        writeLine(end);
+        if (fixtureHistory === undefined) recordEvent(end);
         writeLine({ type: "agent_settled" });
         return;
       }
@@ -169,14 +317,29 @@ function handleCommand(command) {
     timer.unref?.();
   }
 
-  // 可选延迟事件：用于「会话在后台继续运行后完成」这类端到端场景。
-  const delayed = step?.delayedEvents ?? [];
-  if (delayed.length > 0) {
-    const delayMs = typeof step.delayMs === "number" ? step.delayMs : 0;
-    setTimeout(() => {
-      for (const event of delayed) writeLine(event);
-      if (exitAfterEvents) process.stdout.write("", () => process.exit(exitCodeAfterEvents));
-    }, delayMs);
+  // 可选延迟事件：同一会话的多个阶段可以分别由文件屏障放行。
+  const emitDelayed = (delayed) => {
+    for (const event of delayed) {
+      writeLine(event);
+      if (fixtureHistory === undefined) recordEvent(event);
+    }
+    if (exitAfterEvents) process.stdout.write("", () => process.exit(exitCodeAfterEvents));
+  };
+  const stages = step?.eventStages ?? [{ gate: step?.releaseEvents, events: step?.delayedEvents ?? [] }];
+  for (const { gate, events } of stages) {
+    if (events.length === 0) continue;
+    if (typeof gate === "string" && sessionFilePath !== undefined) {
+      const path = `${sessionFilePath}.${gate}.release`;
+      const poll = setInterval(() => {
+        if (!existsSync(path)) return;
+        clearInterval(poll);
+        emitDelayed(events);
+      }, 10);
+      poll.unref();
+    } else {
+      const delayMs = typeof step.delayMs === "number" ? step.delayMs : 0;
+      setTimeout(() => emitDelayed(events), delayMs).unref();
+    }
   }
 }
 

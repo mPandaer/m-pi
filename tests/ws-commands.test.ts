@@ -96,6 +96,7 @@ it("/reload 运行中被拒绝，空闲后成功并刷新命令表", async () =>
     steps: [
       { match: "get_commands", response: { commands: [{ name: "m-pi:reload", source: "extension" }] } },
       { match: "prompt", response: { disposition: "handled" }, events: [{ type: "agent_start" }] },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
     ],
   };
   const { ctx, server, socket, session } = await setup({ scenario });

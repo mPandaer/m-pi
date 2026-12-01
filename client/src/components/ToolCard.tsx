@@ -1,5 +1,7 @@
+import type { MouseEvent, SyntheticEvent } from "react";
 import { DisclosureIcon } from "./DisclosureIcon.js";
 import type { ChatEntry } from "@shared/session.js";
+import { readToolResult } from "@shared/tool-result.js";
 import { CopyButton } from "./CopyButton.js";
 import { DiffCard } from "./DiffCard.js";
 import { PathLink } from "./PathFloat.js";
@@ -53,21 +55,6 @@ function isAbsolutePath(value: string | undefined): value is string {
   return value !== undefined && value.startsWith("/") && !value.includes("\n");
 }
 
-interface ToolDetail {
-  data: UnknownRecord;
-  args: UnknownRecord;
-}
-
-function toolDetail(entry: ChatEntry): ToolDetail {
-  const base = asRecord(entry.details) ?? {};
-  // 兼容 details 直接携带结果、或包在 result 里两种形态。
-  const nested = asRecord(base.result);
-  return {
-    data: nested === null ? base : { ...base, ...nested },
-    args: asRecord(base.arguments) ?? asRecord(base.args) ?? asRecord(base.input) ?? {},
-  };
-}
-
 function contentText(value: unknown): string | undefined {
   if (!Array.isArray(value)) return undefined;
   let out = "";
@@ -97,15 +84,31 @@ function durationLabel(ms: number): string {
 export interface ToolCardProps {
   entry: ChatEntry;
   onOpenPath?: (path: string) => void;
+  /** 传入时展开选择由外层保存（虚拟列表重挂、同轮更新后仍保留）。 */
+  expanded?: boolean;
+  onExpandedChange?(open: boolean): void;
 }
 
 /**
  * 工具调用卡片：默认收起，展开后按工具类型显示参数与结果。
  * edit 优先展示 details.diff/patch，write 显示写入内容，bash 保留退出码与耗时。
  */
-export function ToolCard({ entry, onOpenPath }: ToolCardProps) {
+export function ToolCard({ entry, onOpenPath, expanded, onExpandedChange }: ToolCardProps) {
+  // 受控时点击摘要就同步切换：details 的 toggle 事件是异步派发的，虚拟列表在这
+  // 之间重渲染会把 open 覆盖回旧值，展开动作就丢了。状态改由外层驱动渲染。
+  const onSummaryClick = expanded === undefined || onExpandedChange === undefined
+    ? undefined
+    : (event: MouseEvent<HTMLElement>) => {
+        event.preventDefault();
+        onExpandedChange(!expanded);
+      };
   const toolName = entry.toolName ?? (entry.text !== "" ? entry.text : "工具");
-  const { data, args } = toolDetail(entry);
+  const { data, args, progress, exitCode, failed } = readToolResult(entry);
+  const phase = entry.toolPhase;
+  const phaseLabel = phase === "declared" ? "已声明" : phase === "running" ? "执行中"
+    : phase === "unknown" ? "结果未知" : failed ? "失败" : undefined;
+  const progressText = phase === "finished" || Object.keys(progress).length === 0 ? undefined
+    : resultText(progress, { ...entry, text: "" }, toolName) ?? formatValue(progress);
 
   const path = pickString(data, ["path", "file", "filePath", "file_path"])
     ?? pickString(args, ["path", "file", "filePath", "file_path"]);
@@ -116,12 +119,20 @@ export function ToolCard({ entry, onOpenPath }: ToolCardProps) {
   else if (toolName === "edit" || toolName === "write") summary = path ?? "";
   else summary = command ?? path ?? asString(data.summary) ?? asString(args.pattern) ?? "";
 
-  const exitCode = pickNumber(data, ["exitCode", "exit_code", "code", "status"]);
   const durationMs = pickNumber(data, ["durationMs", "duration_ms", "duration", "elapsedMs", "elapsed_ms"]);
 
   return (
-    <details className="group my-1 overflow-hidden rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)]">
-      <summary className="mpi-disclosure-summary flex cursor-pointer items-center gap-2 px-3 py-2 text-sm hover:bg-[var(--mpi-raised)]">
+    <details
+      {...(expanded === undefined ? {} : { open: expanded })}
+      {...(onExpandedChange === undefined
+        ? {}
+        : { onToggle: (event: SyntheticEvent<HTMLDetailsElement>) => onExpandedChange(event.currentTarget.open) })}
+      className="group my-1 overflow-hidden rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)]"
+    >
+      <summary
+        onClick={onSummaryClick}
+        className="mpi-disclosure-summary flex cursor-pointer items-center gap-2 px-3 py-2 text-sm hover:bg-[var(--mpi-raised)]"
+      >
         <DisclosureIcon />
         <span className="font-mono text-xs font-medium text-[var(--mpi-strong)]">{toolName}</span>
         {summary !== "" ? (
@@ -129,6 +140,9 @@ export function ToolCard({ entry, onOpenPath }: ToolCardProps) {
         ) : (
           <span className="flex-1" />
         )}
+        {phaseLabel !== undefined ? (
+          <span className="shrink-0 text-xs text-[var(--mpi-muted)]">{phaseLabel}</span>
+        ) : null}
         {exitCode !== undefined ? (
           <span className={`shrink-0 text-xs ${exitCode === 0 ? "text-emerald-400" : "text-red-400"}`}>
             exit {exitCode}
@@ -147,12 +161,18 @@ export function ToolCard({ entry, onOpenPath }: ToolCardProps) {
           </div>
         ) : null}
 
+        {progressText !== undefined ? (
+          <pre role="region" aria-label="工具进度" tabIndex={0} className="mpi-scroll-x rounded bg-[var(--mpi-canvas)] p-2 font-mono text-xs text-neutral-300">
+            {progressText}
+          </pre>
+        ) : null}
+
         {toolName === "edit" ? (
           <EditBody entry={entry} data={data} path={path} />
         ) : toolName === "write" ? (
           <WriteBody entry={entry} data={data} path={path} />
         ) : toolName === "bash" ? (
-          <BashBody entry={entry} data={data} command={command} />
+          <BashBody entry={entry} data={data} command={command} exitCode={exitCode} />
         ) : (
           <GenericBody entry={entry} data={data} args={args} toolName={toolName} />
         )}
@@ -201,10 +221,11 @@ function WriteBody({ entry, data, path }: { entry: ChatEntry; data: UnknownRecor
   );
 }
 
-function BashBody({ entry, data, command }: { entry: ChatEntry; data: UnknownRecord; command: string | undefined }) {
+function BashBody({ entry, data, command, exitCode }: {
+  entry: ChatEntry; data: UnknownRecord; command: string | undefined; exitCode: number | undefined;
+}) {
   const stdout = pickString(data, ["stdout", "output"]) ?? resultText(data, entry, "bash");
   const stderr = pickString(data, ["stderr", "stderrText", "error"]);
-  const exitCode = pickNumber(data, ["exitCode", "exit_code", "code", "status"]);
   const durationMs = pickNumber(data, ["durationMs", "duration_ms", "duration", "elapsedMs", "elapsed_ms"]);
 
   return (

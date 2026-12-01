@@ -265,7 +265,7 @@ export type ClientMessage =
 - `subscribe`：设置可见会话。可见会话自动进入热集合。若 `knownRevision` 等于服务端当前 revision 且该会话在热集合中，回 `subscribed`（不传正文）；否则回 `snapshot`。
 - `watch`：**替换**后台热集合（不含可见会话也可，服务端按并集处理）。每个会话带客户端已知 revision：相等则继续补丁；不等、缺失或服务端没有该会话的视图，则回 `session.invalidate`（`no-view` / `view-rebuilt`），由客户端在需要时 `resync`。**`watch` 不会为了热会话去 spawn pi 或重读 5MB 历史。**
 - `unsubscribe`：清可见会话；热集合保留，patch 继续。
-- `resync`：为指定会话重新发 snapshot，不改变可见性；用于热会话失效后的恢复。
+- `resync`：为指定会话重新发 snapshot，不改变可见性；用于热会话失效后的恢复。普通 `resync` 表明客户端的本地视图不可信，背压时须保留待发快照与补丁栅栏，即使后续 `watch` 携带相同 revision。
 - `entry.sync`：客户端发现 `entry.append` 的 offset 不匹配时请求该条 pending entry 的完整内容；服务端回一帧只含 `entry.replace` 的 patch。
 - `prompt` 新增可选 `clientMessageId`，用于用户消息的稳定 id 与重试去重（V1 不自动重发，但 id 本身有用）。
 

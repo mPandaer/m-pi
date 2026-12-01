@@ -1,13 +1,29 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { JSX, KeyboardEvent } from "react";
 import type { CommandInfo, ModelState, SessionStatus } from "@shared/session.js";
 import { APP_COMMANDS } from "@shared/commands.js";
 import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
-import { useSessionStore } from "../store/session.js";
+import { useSessionStore, type StopStatus } from "../store/session.js";
 import { CommandPalette } from "./CommandPalette.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 
 const DRAFT_PREFIX = "m-pi:draft:";
+
+function SendIcon(): JSX.Element {
+  return (
+    <svg data-icon="send" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8 13V3.5M4 7l4-4 4 4" />
+    </svg>
+  );
+}
+
+function StopIcon(): JSX.Element {
+  return (
+    <svg data-icon="stop" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-3.5" fill="currentColor">
+      <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
+    </svg>
+  );
+}
 const MAX_TEXTAREA_HEIGHT = 208;
 
 function draftKey(sessionId: string): string {
@@ -40,6 +56,10 @@ export interface ComposerProps {
   onOpenModel?(anchor?: ModelAnchor): void;
   /** 打开思考级别选择器；参数为触发按钮的视口位置。 */
   onOpenThinking?(anchor?: ModelAnchor): void;
+  /** 当前会话的停止状态；`null` 表示没有待确认的停止请求。 */
+  stopStatus?: StopStatus | null;
+  /** 连接是否可用；不可用时禁用发送与停止。 */
+  connected?: boolean;
   /** 测试注入：读取模型状态；缺省使用共享 store 的 `loadModelState`。 */
   loadModelState?(sessionId: string): Promise<ModelState>;
 }
@@ -60,6 +80,8 @@ export function Composer({
   onRunCommand,
   onOpenModel,
   onOpenThinking,
+  stopStatus = null,
+  connected = true,
   loadModelState,
 }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(sessionId));
@@ -77,6 +99,11 @@ export function Composer({
   const chipRef = useRef<HTMLButtonElement | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
   const running = status === "running";
+  // 停止请求待确认时不能再发送或重复停止；断线后只能显示结果未知。
+  const stopping = stopStatus !== null;
+  const stopLabel = stopStatus === "unknown"
+    ? "停止状态未知"
+    : stopStatus === "requested" ? "正在停止" : "停止";
 
   const modelParts: string[] = [];
   if (modelState?.current != null) {
@@ -208,7 +235,7 @@ export function Composer({
   }
 
   function send(): void {
-    if (running) return;
+    if (running || stopping || !connected) return;
     if (text.trim() === "") return;
 
     const token = firstToken(text);
@@ -302,12 +329,12 @@ export function Composer({
     if (event.key !== "Enter" || event.shiftKey) return;
     if (composingRef.current || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    if (running) return;
+    if (running || stopping) return;
     send();
   }
 
   return (
-    <div ref={composerRef} className="border-t border-[var(--mpi-border)] bg-[var(--mpi-canvas)] p-3">
+    <div ref={composerRef} data-testid="composer" className="py-3">
       <div className="relative rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)] transition focus-within:border-[var(--mpi-focus)]">
         {paletteOpen ? (
           <CommandPalette
@@ -321,7 +348,7 @@ export function Composer({
           ref={textareaRef}
           value={text}
           rows={1}
-          readOnly={running}
+          readOnly={running || stopping}
           aria-label="输入消息"
           placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"
           onChange={(event) => {
@@ -377,24 +404,40 @@ export function Composer({
                 {modelText}
               </button>
             )}
-            {running ? (
-              <button
-                type="button"
-                aria-label="停止"
-                onClick={onStop}
-                className="rounded-md border border-red-800 bg-red-950/60 px-3 py-1 text-xs font-medium text-red-200 transition hover:bg-red-900"
-              >
-                停止
-              </button>
+            {running || stopping ? (
+              stopping ? (
+                <button
+                  type="button"
+                  aria-label={stopLabel}
+                  title={stopLabel}
+                  onClick={onStop}
+                  disabled
+                  className="rounded-md border border-[var(--mpi-border)] bg-[var(--mpi-raised)] px-3 py-1.5 text-xs font-medium text-[var(--mpi-muted)] transition disabled:cursor-not-allowed"
+                >
+                  {stopLabel}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  aria-label="停止"
+                  title="停止"
+                  onClick={onStop}
+                  disabled={!connected}
+                  className="inline-flex size-8 items-center justify-center rounded-md border border-red-800 bg-red-950/60 text-red-200 transition hover:bg-red-900 disabled:cursor-not-allowed disabled:border-[var(--mpi-border)] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
+                >
+                  <StopIcon />
+                </button>
+              )
             ) : (
               <button
                 type="button"
                 aria-label="发送"
+                title="发送"
                 onClick={send}
-                disabled={text.trim() === ""}
-                className="rounded-md bg-[var(--mpi-action)] px-3 py-1 text-xs font-medium text-white transition hover:bg-[#3c68bf] disabled:cursor-not-allowed disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
+                disabled={text.trim() === "" || !connected}
+                className="inline-flex size-8 items-center justify-center rounded-md bg-[var(--mpi-action)] text-white transition hover:bg-[#3c68bf] disabled:cursor-not-allowed disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
-                发送
+                <SendIcon />
               </button>
             )}
           </div>

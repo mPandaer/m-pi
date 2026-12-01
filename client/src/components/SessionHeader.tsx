@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { SessionStatus } from "@shared/session.js";
+import type { StopStatus } from "../store/session.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 import { SESSION_STATUS_LABEL } from "./SessionRow.js";
@@ -12,6 +13,10 @@ export interface SessionHeaderProps {
   error?: string | null;
   /** 打开模型与思考级别选择器；参数为按钮的视口位置。 */
   onOpenModel?(anchor: ModelAnchor): void;
+  /** 当前会话的停止状态；`null` 表示没有待确认的停止请求。 */
+  stopStatus?: StopStatus | null;
+  /** 视图已同步且连接可用；不可用时停止与发送都不可操作。 */
+  stopReady?: boolean;
   onStop?(): void;
   onReconnect?(): void;
   onRename?(): void;
@@ -28,6 +33,8 @@ export function SessionHeader({
   status,
   error = null,
   onOpenModel,
+  stopStatus = null,
+  stopReady = true,
   onStop,
   onReconnect,
   onRename,
@@ -39,6 +46,9 @@ export function SessionHeader({
   const [pending, setPending] = useState<PendingAction | null>(null);
   const running = status === "running";
   const reconnectable = !running && error !== null && error !== "";
+  const stopLabel = stopStatus === "unknown"
+    ? "停止状态未知"
+    : stopStatus === "requested" ? "正在停止" : "停止";
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -101,9 +111,10 @@ export function SessionHeader({
           <button
             type="button"
             onClick={onStop}
-            className="rounded-md border border-[var(--mpi-border)] px-2.5 py-1 text-xs text-neutral-200 transition hover:bg-[var(--mpi-hover)]"
+            disabled={stopStatus !== null || !stopReady}
+            className="rounded-md border border-[var(--mpi-border)] px-2.5 py-1 text-xs text-neutral-200 transition hover:bg-[var(--mpi-hover)] disabled:cursor-not-allowed disabled:text-[var(--mpi-muted)]"
           >
-            停止
+            {stopLabel}
           </button>
         ) : reconnectable ? (
           <button

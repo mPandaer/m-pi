@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
-import { createViewState, finalizePending, reducePiLine } from "../src/server/sessions/events.js";
+import { expect, it, vi } from "vitest";
+import { beginTurnCandidate, createViewState, finalizePending, reducePiLine } from "../src/server/sessions/events.js";
+import type { ChatEntry } from "../src/shared/session.js";
 
 it("handled 系统行不进入运行态，随后 agent_start 进入运行态", () => {
   const state = createViewState();
@@ -271,4 +272,167 @@ it("工具卡排在 pending assistant 之后", () => {
   reducePiLine(state, { kind: "event", name: "message_update", data: { assistantMessageEvent: { type: "toolcall_end", toolCall: { id: "t1", name: "bash", arguments: { command: "npm test" } } } } });
   expect(state.entries.map((e) => e.type)).toEqual(["assistant", "tool"]);
   expect(state.entries[0].pending).toBe(true);
+});
+
+function withCandidate(state: ReturnType<typeof createViewState>, text: string) {
+  const userEntry: ChatEntry = { id: "user-1", type: "user", text };
+  state.entries.push(userEntry);
+  beginTurnCandidate(state, userEntry);
+  return userEntry;
+}
+
+function matchingUserMessage(state: ReturnType<typeof createViewState>, userText: string): void {
+  reducePiLine(state, { kind: "event", name: "message_start", data: {
+    message: { role: "user", content: [{ type: "text", text: userText }] },
+  } });
+}
+
+it("文本一致的 pi 用户消息要等 prompt 结果，handled 之后不发布归属", () => {
+  const state = createViewState();
+  withCandidate(state, "检查");
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  matchingUserMessage(state, "检查");
+  // 结果未到：文本一致只是证据之一，扩展自己启动的运行也可能写出同样文字。
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBeUndefined();
+
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "handled" } });
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBeUndefined();
+});
+
+it("started 结果把已匹配文本的运行回填到乐观气泡", () => {
+  const state = createViewState();
+  withCandidate(state, "检查");
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  matchingUserMessage(state, "检查");
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "started" } });
+
+  const turn = state.entries.find((entry) => entry.type === "turn")!;
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBe(turn.id);
+});
+
+it("started 先到达时第一条运行就是这次 prompt 的运行", () => {
+  const state = createViewState();
+  withCandidate(state, "问");
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "started" } });
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+
+  const turn = state.entries.find((entry) => entry.type === "turn")!;
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBe(turn.id);
+});
+
+it("响应前启动两个运行时不回填乐观气泡", () => {
+  const state = createViewState();
+  withCandidate(state, "问");
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  reducePiLine(state, { kind: "event", name: "agent_settled", data: {} });
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "started" } });
+
+  expect(state.entries.filter((entry) => entry.type === "turn")).toHaveLength(2);
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBeUndefined();
+});
+
+it("两轮写出同样的用户文字时 started 无法唯一归属", () => {
+  const state = createViewState();
+  withCandidate(state, "检查");
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  matchingUserMessage(state, "检查");
+  reducePiLine(state, { kind: "event", name: "agent_settled", data: {} });
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  matchingUserMessage(state, "检查");
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "started" } });
+
+  // 两条作品都写了同样的用户文字：无论哪条是 prompt 的运行，归属都不能确定。
+  expect(state.entries.filter((entry) => entry.type === "turn")).toHaveLength(2);
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBeUndefined();
+});
+
+it("确认窗口之前的运行写出同样文字时仍归属窗口内的运行", () => {
+  const state = createViewState();
+  // A 在 prompt 之前就已经在跑。
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  withCandidate(state, "检查");
+  // prompt 登记候选之后，A 才写出同样的用户文字。
+  matchingUserMessage(state, "检查");
+  reducePiLine(state, { kind: "event", name: "agent_settled", data: {} });
+  reducePiLine(state, { kind: "event", name: "agent_start", data: {} });
+  matchingUserMessage(state, "检查");
+  reducePiLine(state, { kind: "response", command: "prompt", success: true, data: { disposition: "started" } });
+
+  const turns = state.entries.filter((entry) => entry.type === "turn");
+  expect(turns).toHaveLength(2);
+  // 只有第二条运行在确认窗口内，气泡必须归给它。
+  expect(state.entries.find((entry) => entry.id === "user-1")!.turnId).toBe(turns[1]!.id);
+});
+
+it("启动工具卡跨过重建边界接收实时声明、进度与结果，同 ID 历史卡保持原样", () => {
+  const state = createViewState();
+  const historical: ChatEntry = {
+    id: "tool-reused", type: "tool", text: "旧工具", turnId: "historical", toolCallId: "reused",
+    toolPhase: "finished", details: { output: "旧结果" },
+  };
+  state.entries.push(historical);
+  const event = (name: string, data = {}) => reducePiLine(state, { kind: "event", name, data });
+  const call = { type: "toolCall", id: "reused", name: "read", arguments: { path: "new" } };
+  event("agent_start");
+  const turnId = state.currentTurnId;
+  reducePiLine(state, { kind: "event", name: "tool_execution_start", data: { toolCallId: call.id } }, {});
+  const active = state.entries.find((entry) => entry.type === "tool" && entry.turnId === turnId)!;
+  event("message_update", { assistantMessageEvent: { type: "toolcall_end", toolCall: call } });
+  expect(state.entries.find(({ id }) => id === active.id)).toMatchObject({ details: { arguments: call.arguments } });
+  event("message_end", { message: { role: "assistant", content: [{ ...call, arguments: { path: "final" } }] } });
+  expect(state.entries.find(({ id }) => id === active.id)).toMatchObject({ details: { arguments: { path: "final" } } });
+  event("tool_execution_update", { toolCallId: call.id, partialResult: "进度" });
+  event("tool_execution_end", { toolCallId: call.id, result: { output: "新结果" } });
+  event("agent_settled");
+  expect(state.entries.filter(({ type }) => type === "tool")).toEqual([
+    historical,
+    expect.objectContaining({ id: active.id, turnId, toolPhase: "finished", details: {
+      arguments: { path: "final" }, partialResult: "进度", output: "新结果",
+    } }),
+  ]);
+});
+
+it("同一轮的歧义卡保留，回放与收尾只更新隔离卡", () => {
+  const state = createViewState();
+  const event = (name: string, data = {}) => reducePiLine(state, { kind: "event", name, data });
+  event("agent_start");
+  const turnId = state.currentTurnId!;
+  const ambiguous = ["a", "b"].map((id): ChatEntry => ({
+    id, turnId, type: "tool", text: id, toolCallId: "duplicate", toolPhase: "unknown",
+  }));
+  state.entries.push(...ambiguous);
+  const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    event("tool_execution_start", { toolCallId: "duplicate" });
+    event("tool_execution_update", { toolCallId: "duplicate", partialResult: "进度" });
+    const isolated = state.entries.find((entry) => entry.type === "tool" && !ambiguous.includes(entry))!;
+    expect(isolated).toMatchObject({ turnId, toolPhase: "running", details: { partialResult: "进度" } });
+    expect(state.entries.filter(({ type }) => type === "tool")).toHaveLength(3);
+    event("agent_settled");
+    expect(state.entries.filter(({ type }) => type === "tool")).toEqual([
+      ...ambiguous, expect.objectContaining({ id: isolated.id, toolPhase: "unknown" }),
+    ]);
+    expect(warnings).toHaveBeenCalledTimes(1);
+  } finally {
+    warnings.mockRestore();
+  }
+});
+
+it("仅本轮执行证据能恢复未知工具，收尾不改其它轮次", () => {
+  const state = createViewState();
+  const event = (name: string, data = {}) => reducePiLine(state, { kind: "event", name, data });
+  event("agent_start");
+  const turnId = state.currentTurnId!;
+  state.entries.push(
+    { id: "other", type: "tool", text: "", turnId: "prior", toolCallId: "other", toolPhase: "running" },
+    { id: "current", type: "tool", text: "", turnId, toolCallId: "current", toolPhase: "unknown" },
+  );
+  event("message_end", { message: { role: "assistant", content: [{ type: "toolCall", id: "current", name: "read" }] } });
+  expect(state.entries.find(({ id }) => id === "current")?.toolPhase).toBe("unknown");
+  event("tool_execution_update", { toolCallId: "current", partialResult: "进度" });
+  expect(state.entries.find(({ id }) => id === "current")?.toolPhase).toBe("running");
+  event("agent_settled");
+  expect(state.entries.find(({ id }) => id === "current")?.toolPhase).toBe("unknown");
+  expect(state.entries.find(({ id }) => id === "other")?.toolPhase).toBe("running");
 });

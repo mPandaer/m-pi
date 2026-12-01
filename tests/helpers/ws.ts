@@ -60,6 +60,41 @@ export function openWs(url: string, cookie: string, origin?: string): WebSocket 
   return socket;
 }
 
+/** 等一帧最多 `ms` 毫秒；超时返回 null，并从等待队列里撤回这次等待。 */
+export function nextMessageWithin(socket: WebSocket, ms: number): Promise<any | null> {
+  const buffer = ensureBuffer(socket);
+  if (buffer.messages.length > 0) return Promise.resolve(buffer.messages.shift());
+  if (buffer.closed !== null) return Promise.reject(buffer.closed);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const index = buffer.waiters.indexOf(waiter);
+      if (index >= 0) buffer.waiters.splice(index, 1);
+      resolve(null);
+    }, ms);
+    const waiter = {
+      resolve: (value: unknown) => { clearTimeout(timer); resolve(value); },
+      reject: (error: Error) => { clearTimeout(timer); reject(error); },
+    };
+    buffer.waiters.push(waiter);
+  });
+}
+
+/** 断言一段时间内没有该类型的帧（其它帧照常读走）。 */
+export async function expectNoMessageOfType(
+  socket: WebSocket,
+  type: string,
+  ms: number,
+): Promise<void> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return;
+    const message = await nextMessageWithin(socket, remaining);
+    if (message === null) return;
+    if (message.type === type) throw new Error(`不应收到 ${type} 帧：${JSON.stringify(message).slice(0, 200)}`);
+  }
+}
+
 export function nextMessage(socket: WebSocket): Promise<any> {
   const buffer = ensureBuffer(socket);
   if (buffer.messages.length > 0) return Promise.resolve(buffer.messages.shift());

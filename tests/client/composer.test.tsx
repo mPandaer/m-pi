@@ -181,3 +181,108 @@ it("当前模型不可用时 chip 保留原值并标警告", async () => {
   expect(chip).toHaveTextContent("relay/ghost");
   expect(chip).toHaveAttribute("data-unavailable", "true");
 });
+
+it("停止请求待确认或状态未知时禁用停止按钮并显示文字状态", () => {
+  const onStop = vi.fn();
+  const loadModelState = async () => ({
+    models: [],
+    current: null,
+    thinkingLevels: [],
+    currentThinkingLevel: null,
+  });
+  const view = render(
+    <Composer
+      sessionId="s1"
+      status="running"
+      onSend={vi.fn()}
+      onStop={onStop}
+      stopStatus="requested"
+      loadModelState={loadModelState}
+    />,
+  );
+  const stopping = screen.getByRole("button", { name: "正在停止" });
+  expect(stopping).toBeDisabled();
+  fireEvent.click(stopping);
+  expect(onStop).not.toHaveBeenCalled();
+
+  view.rerender(
+    <Composer
+      sessionId="s1"
+      status="running"
+      onSend={vi.fn()}
+      onStop={onStop}
+      stopStatus="unknown"
+      loadModelState={loadModelState}
+    />,
+  );
+  expect(screen.getByRole("button", { name: "停止状态未知" })).toBeDisabled();
+});
+
+it("发送与停止使用图标按钮并保留可访问名称", () => {
+  const { textarea } = setup();
+  fireEvent.change(textarea, { target: { value: "图标" } });
+
+  const send = screen.getByRole("button", { name: "发送" });
+  expect(send).toHaveAccessibleName("发送");
+  expect(send).toHaveAttribute("title", "发送");
+  expect(send.querySelector("svg")).not.toBeNull();
+  expect(send.textContent).toBe("");
+});
+
+it("运行中改用停止图标，停止请求待确认时改回文字状态", () => {
+  const loadModelState = async () => ({
+    models: [],
+    current: null,
+    thinkingLevels: [],
+    currentThinkingLevel: null,
+  });
+  const view = render(
+    <Composer
+      sessionId="s1"
+      status="running"
+      onSend={vi.fn()}
+      onStop={vi.fn()}
+      loadModelState={loadModelState}
+    />,
+  );
+
+  const stop = screen.getByRole("button", { name: "停止" });
+  expect(stop).toHaveAttribute("title", "停止");
+  expect(stop.querySelector("svg")).not.toBeNull();
+  expect(stop.textContent).toBe("");
+
+  view.rerender(
+    <Composer
+      sessionId="s1"
+      status="running"
+      onSend={vi.fn()}
+      onStop={vi.fn()}
+      stopStatus="requested"
+      loadModelState={loadModelState}
+    />,
+  );
+  const stopping = screen.getByRole("button", { name: "正在停止" });
+  expect(stopping).toBeDisabled();
+  expect(stopping.textContent).toBe("正在停止");
+});
+
+it("连接未打开时禁用发送入口", () => {
+  const onSend = vi.fn();
+  render(
+    <Composer
+      sessionId="s1"
+      status="completed-read"
+      onSend={onSend}
+      onStop={vi.fn()}
+      connected={false}
+      loadModelState={async () => ({
+        models: [],
+        current: null,
+        thinkingLevels: [],
+        currentThinkingLevel: null,
+      })}
+    />,
+  );
+  fireEvent.change(screen.getByPlaceholderText(/输入消息/), { target: { value: "离线" } });
+  expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+});

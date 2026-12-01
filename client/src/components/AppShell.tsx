@@ -151,7 +151,18 @@ export function AppShell() {
   const closeSession = useSessionStore((state) => state.closeSession);
   const commandResult = useSessionStore((state) => state.commandResult);
   const clearCommandResult = useSessionStore((state) => state.clearCommandResult);
+  const stopRequest = useSessionStore((state) => state.stopRequest);
   const needsAction = useAppStore((state) => state.needsAction);
+
+  const stopStatus = stopRequest !== null && stopRequest.sessionId === selectedSessionId
+    ? stopRequest.status
+    : null;
+  // 视图已同步、且确实是当前选中会话的视图才算可操作：
+  // 传输 `open` 只说明链路在，选中会话与已订阅会话也可能不是同一个。
+  const viewReady = connection === "open"
+    && view !== null
+    && view.sessionId === selectedSessionId
+    && view.status === "synced";
 
   const needsActionIds = useMemo(() => {
     const ids = new Set<string>();
@@ -596,6 +607,8 @@ export function AppShell() {
             status={headerStatus}
             error={snapshotMatches ? view.state.error : selectedSession.lastError}
             onOpenModel={openModelPicker}
+            stopStatus={stopStatus}
+            stopReady={viewReady}
             onStop={() => abort()}
             onReconnect={() => reconnectSession(selectedSession.id)}
             onRename={() => handleRenameSession(selectedSession)}
@@ -634,12 +647,15 @@ export function AppShell() {
               sessionId={view.sessionId}
               expectedSessionId={selectedSessionId}
               entries={view.entries}
+              rebuiltRowIds={view.rebuiltRowIds}
               status={view.state.status}
               error={view.state.error}
               commands={view.commands}
               onReconnect={() => reconnectSession(selectedSession.id)}
               onSend={sendMessage}
               onStop={abort}
+              stopStatus={stopStatus}
+              connected={viewReady}
               onRunCommand={runCommand}
               onOpenModel={openModelPicker}
               onOpenThinking={openModelPicker}

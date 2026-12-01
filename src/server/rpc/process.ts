@@ -8,7 +8,10 @@ import { RpcClient } from "./client.js";
 import { createJsonlDecoder } from "./jsonl.js";
 import { PiLiveness } from "./liveness.js";
 
-const EXIT_GRACE_MS = 5000;
+/** 关闭进程时等待退出的宽限期；停止请求也复用它等 pi 的 `agent_settled`。 */
+export const EXIT_GRACE_MS = 5000;
+/** 进程退出后等待在途命令回执的窗口：`abort` 的失败回执可能还缓冲在管道里。 */
+const REPLY_DRAIN_MS = 250;
 const LOG_FLUSH_TIMEOUT_MS = 1000;
 export const DEFAULT_PI_CHECK_TIMEOUT_MS = 5000;
 const execFileAsync = promisify(execFile);
@@ -46,8 +49,8 @@ export interface PiProcess {
 const logs = new WeakMap<PiProcess, ReturnType<typeof createWriteStream>>();
 
 export class PiExitTimeoutError extends Error {
-  constructor() {
-    super("仍在等待 pi 进程退出");
+  constructor(message = "仍在等待 pi 进程退出") {
+    super(message);
     this.name = "PiExitTimeoutError";
   }
 }
@@ -173,7 +176,17 @@ async function closeLog(logStream: ReturnType<typeof createWriteStream>): Promis
   }
 }
 
-export async function closePi(proc: PiProcess, abortCommand?: () => Promise<void>): Promise<void> {
+export interface ClosePiOptions {
+  /** 等待退出的宽限期；默认 `EXIT_GRACE_MS`（仅供测试调小）。 */
+  exitGraceMs?: number;
+}
+
+export async function closePi(
+  proc: PiProcess,
+  abortCommand?: () => Promise<void>,
+  options: ClosePiOptions = {},
+): Promise<void> {
+  const exitGraceMs = options.exitGraceMs ?? EXIT_GRACE_MS;
   let abortError: unknown;
   if (abortCommand !== undefined) {
     try {
@@ -184,21 +197,26 @@ export async function closePi(proc: PiProcess, abortCommand?: () => Promise<void
   }
 
   try {
-    await proc.client.close();
+    // 不再接受新命令，但开始优雅关闭后仍继续解析在途回执：
+    // pi 可能在 stdin EOF（而不是 abort 命令）之后才写下 `abort` 的失败回执。
+    proc.client.beginClose();
     proc.liveness?.close();
     if (!proc.exited) {
       if (proc.child.stdin.writable) proc.child.stdin.end();
-      await waitForExit(proc, EXIT_GRACE_MS);
+      await waitForExit(proc, exitGraceMs);
       if (!proc.exited) {
         killProcessGroup(proc.child.pid, "SIGTERM");
-        await waitForExit(proc, EXIT_GRACE_MS);
+        await waitForExit(proc, exitGraceMs);
         if (!proc.exited) {
           killProcessGroup(proc.child.pid, "SIGKILL");
-          await waitForExit(proc, EXIT_GRACE_MS);
+          await waitForExit(proc, exitGraceMs);
         }
       }
     }
+    // 退出后管道里可能还有缓冲的回执：有界等它到达再收尾。
+    await proc.client.drainPending(REPLY_DRAIN_MS);
   } finally {
+    proc.client.finishClose();
     const logStream = logs.get(proc);
     try {
       if (logStream !== undefined) await closeLog(logStream);

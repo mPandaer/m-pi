@@ -11,6 +11,8 @@ import { hashPassword } from "../src/server/password.js";
 import { modelsJsonPath } from "../src/server/providers/paths.js";
 import { createProviderService } from "../src/server/providers/service.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
+import { chatProcessEntries, chatProcessEvents, deployChatProcess, STOP_LATE_EVENT_DELAY_MS } from "../tests/fixtures/chat-process.js";
+import type { PiLine } from "../src/server/rpc/client.js";
 
 const HOST = "127.0.0.1";
 const PORT = 4173;
@@ -23,6 +25,24 @@ const PROJECT_NAME = "m-pi-e2e-project";
 const STATIC_ROOT = fileURLToPath(new URL("../dist/client", import.meta.url));
 const FAKE_PI = fileURLToPath(new URL("../tests/fixtures/fake-pi.mjs", import.meta.url));
 
+if (!existsSync(STATIC_ROOT)) {
+  throw new Error(`缺少前端构建产物：${STATIC_ROOT}；请先运行 npm run build:client`);
+}
+
+const tempDir = mkdtempSync(join(tmpdir(), "m-pi-e2e-"));
+// 假 pi 的每会话历史文件（persistHistory）落在本次运行的临时目录里：
+// 既不会与别的运行或真实会话混在一起，也能随 tempDir 一起清掉。
+const fakeSessionDir = join(tempDir, "fake-sessions");
+
+/**
+ * 同源夹具给的是服务端解析后的 PiLine；场景要写回 pi 的 stdout 形态
+ * （`{ type: 事件名, ...data }`），两者必须能往返，否则实时视图收不到事件。
+ */
+function toPiEvent(line: PiLine): Record<string, unknown> {
+  if (line.kind !== "event") throw new Error(`对话夹具里只能有事件，收到 ${line.kind}`);
+  return { type: line.name, ...line.data };
+}
+
 const DIFF = [
   "--- a/src/a.ts",
   "+++ b/src/a.ts",
@@ -31,15 +51,27 @@ const DIFF = [
   "+const a = 2;",
 ].join("\n");
 
+const deploy = deployChatProcess();
+const SAME_SOURCE_PROMPT = "同源对话样例";
+const PROCESS_BASH_CALL_ID = "process-bash";
+const LONG_HISTORY = Array.from({ length: 205 }, (_, i) => ({
+  type: "message_end",
+  message: { role: "assistant", content: [{ type: "text", text: `历史消息 ${i + 1}` }] },
+}));
+
 /**
  * 假 pi 场景：每个会话一个子进程，所以每种 prompt 用 matchMessage 分流。
  * - 「你好」：流式文本 + bash 工具 + edit diff；
+ * - 「执行过程样例」：思考、进度文字、失败工具与最终正文（验证折叠过程）；
  * - 「长时间任务」：先保持运行，稍后完成（用于后台未读）；
  * - 「触发扩展」：挂起 confirm 弹窗，回答后继续输出；
  * - get_commands 同时返回扩展命令与 m-pi:reload helper。
  */
 const scenario = {
   version: "1.6.0",
+  // 让假 pi 像真实 pi 一样把这一轮的会话条目落进会话文件：停止后重开能重建历史。
+  persistHistory: true,
+  historyDir: fakeSessionDir,
   state: {
     sessionFile: join(tmpdir(), "m-pi-e2e-session.jsonl"),
     leafId: null,
@@ -96,9 +128,34 @@ const scenario = {
     },
     {
       match: "prompt",
+      matchMessage: "等待强制中断",
+      response: { disposition: "accepted" },
+      events: [{ type: "agent_start" }],
+    },
+    {
+      match: "prompt",
       matchMessage: "限速流式",
       response: { disposition: "accepted" },
       stream: { count: 200, intervalMs: 25, prefix: "限速流式" },
+    },
+    {
+      match: "prompt",
+      matchMessage: "重连流式样例",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "后台流式0 " } },
+      ],
+      eventStages: [
+        { gate: "reconnect", events: [
+          { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "后台流式79 " } },
+        ] },
+        { gate: "reconnect-final", events: [
+          { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "后台流式0 后台流式79 完成" }] } },
+          { type: "agent_settled" },
+        ] },
+      ],
     },
     {
       match: "prompt",
@@ -124,14 +181,12 @@ const scenario = {
       ],
     },
     {
+      // handled 扩展独立启动运行，实时与落盘复用同一份调用、结果和正文。
       match: "prompt",
       matchMessage: "/deploy",
-      response: { disposition: "accepted" },
-      events: [
-        { type: "agent_start" },
-        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "部署命令已收到" }] } },
-        { type: "agent_settled" },
-      ],
+      response: { disposition: "handled" },
+      events: deploy.events.map(toPiEvent),
+      historyEntries: deploy.entries,
     },
     {
       match: "prompt",
@@ -139,10 +194,49 @@ const scenario = {
       response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
-        ...Array.from({ length: 205 }, (_, i) => ({
+        // 长会话的首轮带一个工具：虚拟列表里也能验证两层展开与折叠。
+        {
+          type: "tool_execution_end",
+          toolCallId: "long-bash",
+          toolName: "bash",
+          result: { command: "history", stdout: "长会话工具输出", exitCode: 0 },
+        },
+        ...LONG_HISTORY,
+        { type: "agent_settled" },
+      ],
+    },
+    {
+      match: "prompt",
+      matchMessage: "长过程折叠样例",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        ...Array.from({ length: 24 }, (_, i) => ({
           type: "message_end",
-          message: { role: "assistant", content: [{ type: "text", text: `历史消息 ${i + 1}` }] },
+          message: { role: "assistant", content: [{ type: "thinking", thinking: `过程步骤 ${i + 1}` }] },
         })),
+        ...LONG_HISTORY,
+        { type: "agent_settled" },
+      ],
+    },
+    {
+      match: "prompt",
+      matchMessage: "底部夹位样例",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        ...LONG_HISTORY,
+        { type: "agent_settled" },
+        { type: "agent_start" },
+        ...Array.from({ length: 24 }, (_, i) => ({
+          type: "message_end",
+          message: { role: "assistant", content: [{ type: "thinking", thinking: `夹位步骤 ${i + 1}` }] },
+        })),
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "夹位前末行" }] } },
+      ],
+      releaseEvents: "scroll",
+      delayedEvents: [
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "夹位后新增末行" }] } },
         { type: "agent_settled" },
       ],
     },
@@ -161,6 +255,121 @@ const scenario = {
         { type: "agent_settled" },
       ],
     },
+    {
+      // 与单元测试同一份同源夹具：实时事件与 pi 落盘条目来自同一个场景定义，
+      // 停止后重建出来的视图才能和实时视图逐项对比。
+      match: "prompt",
+      matchMessage: SAME_SOURCE_PROMPT,
+      response: { disposition: "accepted" },
+      events: chatProcessEvents().map(toPiEvent),
+      historyEntries: chatProcessEntries(SAME_SOURCE_PROMPT),
+    },
+    {
+      match: "prompt",
+      matchMessage: "执行过程样例",
+      response: { disposition: "accepted" },
+      // 同一个会话里可以重复运行，用来堆出可滚动的普通列表；
+      // 每轮的工具调用 id 加后缀，避免归约把多轮工具并成一次。
+      repeat: true,
+      uniqueToolIds: true,
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } },
+        { type: "message_update", assistantMessageEvent: { type: "thinking_end", contentIndex: 0, content: "先确认问题。" } },
+        { type: "message_update", assistantMessageEvent: { type: "text_start", contentIndex: 1 } },
+        { type: "message_update", assistantMessageEvent: { type: "text_end", contentIndex: 1, content: "先读。" } },
+        {
+          type: "message_update",
+          assistantMessageEvent: {
+            type: "toolcall_end",
+            contentIndex: 2,
+            toolCall: { id: PROCESS_BASH_CALL_ID, name: "bash", arguments: { command: "npm test" } },
+          },
+        },
+        {
+          type: "message_end",
+          message: {
+            role: "assistant",
+            stopReason: "toolUse",
+            content: [
+              { type: "thinking", thinking: "先确认问题。" },
+              { type: "text", text: "先读。" },
+              { type: "toolCall", id: PROCESS_BASH_CALL_ID, name: "bash", arguments: { command: "npm test" } },
+            ],
+          },
+        },
+        {
+          type: "tool_execution_start",
+          toolCallId: PROCESS_BASH_CALL_ID,
+          toolName: "bash",
+          args: { command: "npm test" },
+        },
+        {
+          type: "tool_execution_end",
+          toolCallId: PROCESS_BASH_CALL_ID,
+          toolName: "bash",
+          durationMs: 12,
+          isError: true,
+          result: {
+            content: [{ type: "text", text: "tests failed" }],
+            details: { command: "npm test", exitCode: 1 },
+          },
+        },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "修复完成。" } },
+        {
+          type: "message_end",
+          message: { role: "assistant", content: [{ type: "text", text: "修复完成。" }], stopReason: "stop" },
+        },
+        { type: "agent_settled", aborted: false },
+      ],
+    },
+    {
+      match: "prompt",
+      matchMessage: "等待首字",
+      response: { disposition: "accepted" },
+      abortSettles: true,
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+      ],
+      delayMs: STOP_LATE_EVENT_DELAY_MS,
+      delayedEvents: [
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "迟到的回复" }] } },
+        { type: "agent_settled", aborted: false },
+      ],
+    },
+    {
+      match: "prompt",
+      matchMessage: "工具挂起",
+      response: { disposition: "accepted" },
+      abortSettles: true,
+      events: [
+        { type: "agent_start" },
+        { type: "tool_execution_start", toolCallId: "hang-tool", toolName: "bash", args: { command: "sleep 60" } },
+      ],
+      delayMs: STOP_LATE_EVENT_DELAY_MS,
+      delayedEvents: [
+        { type: "tool_execution_end", toolCallId: "hang-tool", toolName: "bash", result: { command: "sleep 60", exitCode: 0 } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "挂起结束" }] } },
+        { type: "agent_settled", aborted: false },
+      ],
+    },
+    ...["即时", "延迟"].map((mode) => ({
+      match: "prompt",
+      matchMessage: `续发${mode}样例`,
+      response: { disposition: "accepted" },
+      releaseEvents: "resume",
+      events: [{ type: "agent_start" }],
+      delayedEvents: [
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "流式" } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "回复" } },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "流式回复" }] } },
+        { type: "agent_settled" },
+      ],
+    })),
     {
       match: "prompt",
       response: { disposition: "accepted" },
@@ -199,14 +408,9 @@ const scenario = {
   ],
 };
 
-if (!existsSync(STATIC_ROOT)) {
-  throw new Error(`缺少前端构建产物：${STATIC_ROOT}；请先运行 npm run build:client`);
-}
-
 rmSync(PROJECT_PATH, { recursive: true, force: true });
 mkdirSync(PROJECT_PATH, { recursive: true });
 
-const tempDir = mkdtempSync(join(tmpdir(), "m-pi-e2e-"));
 const dbDir = join(tempDir, "db");
 const logDir = join(tempDir, "logs");
 mkdirSync(dbDir, { recursive: true });
@@ -277,6 +481,27 @@ const app = buildApp({
   staticRoot: STATIC_ROOT,
   manager,
   providerService,
+});
+
+/**
+ * 仅 e2e：模拟连接被服务端断开。浏览器断网（CDP offline）不会关掉已建立的
+ * WebSocket，重连路径只能从这里触发；用例据此验证「同页重连、不重复」。
+ */
+app.get("/api/_e2e/drop-sockets", async () => {
+  const server = (app as unknown as { websocketServer: { clients: Set<{ close(): void }> } }).websocketServer;
+  let closed = 0;
+  for (const client of server.clients) {
+    client.close();
+    closed += 1;
+  }
+  return { closed };
+});
+
+app.post<{ Params: { id: string; gate: string } }>("/api/_e2e/release/:id/:gate", async (request, reply) => {
+  const { id, gate } = request.params;
+  if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume", "reconnect", "reconnect-final"].includes(gate)) return reply.code(400).send();
+  writeFileSync(join(fakeSessionDir, `${id}.jsonl.${gate}.release`), "");
+  return { released: true };
 });
 
 const upstream = createServer((request, response) => {

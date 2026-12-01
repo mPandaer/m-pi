@@ -20,17 +20,18 @@ import type { Config, NewSessionDefaults } from "../config.js";
 import type { Db } from "../db.js";
 import { deleteProject, getProject } from "../repositories/projects.js";
 import { deleteSession, getSession, insertSession, listSessions, markSessionRead, updateSession } from "../repositories/sessions.js";
-import { classifyRpcLine, type PiLine } from "../rpc/client.js";
+import { classifyRpcLine, RpcClientClosedError, type PiLine } from "../rpc/client.js";
 import {
   assertPiVersion,
   closePi,
+  EXIT_GRACE_MS,
   helperExtensionPath,
   PiExitTimeoutError,
   spawnPi,
   type PiLauncher,
   type PiProcess,
 } from "../rpc/process.js";
-import { entriesToChat, readHistory, readState } from "./history.js";
+import { matchStartupMessages, readHistory, readState, rebuildHistory } from "./history.js";
 import {
   compact as compactSession,
   fetchCommandTable,
@@ -40,7 +41,17 @@ import {
   setModel as requestSetModel,
   setThinkingLevel as requestSetThinkingLevel,
 } from "./commands.js";
-import { createViewState, finalizePending, reducePiLine, settlePendingEntry, type SessionViewState } from "./events.js";
+import {
+  beginStopTurn,
+  beginTurnCandidate,
+  createViewState,
+  dropTurnCandidate,
+  finalizePending,
+  reducePiLine,
+  settleTurnAfterClose,
+  type SessionViewState,
+  type StartupMatch,
+} from "./events.js";
 import { mergeCommands } from "../ws/app-commands.js";
 
 export type { ModelOption, ModelState } from "../../shared/session.js";
@@ -50,6 +61,8 @@ const DEFAULT_MODEL_FALLBACK = "默认模型不可用，已回退 pi 默认";
 
 export type ManagerEvent =
   | { type: "ops"; sessionId: string; revision: number; ops: PatchOp[]; state: SessionState }
+  /** 条目整体按 pi 的历史重建：订阅者必须用新快照替换旧视图，不能沿用旧条目操作。 */
+  | { type: "view-rebuilt"; sessionId: string }
   | { type: "process-closed"; sessionId: string }
   | { type: "sessions-changed" };
 
@@ -67,6 +80,10 @@ export interface ManagerOptions {
   idleCloseMs?: number;
   /** 回收扫描间隔；默认 60 秒。 */
   sweepIntervalMs?: number;
+  /** 停止请求等待 pi 确认（`agent_settled`）的窗口；默认复用进程关闭宽限期。 */
+  stopSettleMs?: number;
+  /** 关闭进程等待退出的宽限期；默认 `EXIT_GRACE_MS`（仅供测试调小）。 */
+  exitGraceMs?: number;
 }
 
 export interface SessionManager {
@@ -125,6 +142,7 @@ interface RpcSession {
   proc?: PiProcess;
   opening?: Promise<unknown>;
   openingCancelled?: boolean;
+  replayingStartup?: boolean;
   closingProcess?: Promise<void>;
   closing: boolean;
   evictOnExit?: boolean;
@@ -132,8 +150,13 @@ interface RpcSession {
   dirty: boolean;
   awaitingPromptResponse: boolean;
   promptRequestId?: number;
-  promptResponse?: PiLine;
   hasReloadHelper: boolean;
+  /** 停止请求等待 pi 的 `agent_settled`；收到确认或进程退出时解除。 */
+  stopWait?: () => void;
+  /** `abort` 发往 pi 的结果；清理完成后由关闭流程决定是否上报。 */
+  stopAbort?: Promise<unknown>;
+  /** 关闭尝试在进程仍存活时放弃；进程之后自行退出时要补收束。 */
+  closeAbandoned?: boolean;
 }
 
 type CloseReason = "idle_timeout" | "process_limit" | "user_stop" | "session_close"
@@ -157,6 +180,21 @@ function record(value: unknown): UnknownRecord | null {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * 发送 abort。pi 明确拒绝时把错误交给调用方，由关闭流程在清理完成后上报；
+ * 客户端已关闭是关闭流程的预期结果，不算失败。
+ */
+async function sendAbort(proc: PiProcess): Promise<unknown> {
+  try {
+    await proc.client.send("abort");
+  } catch (error) {
+    // 只有本端关闭是可预期结果：pi 的 `success:false` 即使文案相同也要上报。
+    if (error instanceof RpcClientClosedError) return undefined;
+    return error;
+  }
+  return undefined;
 }
 
 /**
@@ -249,6 +287,8 @@ function escapeHtml(value: string): string {
 
 function renderHtml(session: RpcSession): string {
   const body = session.view.entries
+    // 轮次条目只承载运行状态，没有正文可导出。
+    .filter((entry) => entry.type !== "turn")
     .map((entry) => `<div class="entry entry-${escapeHtml(entry.type)}">${escapeHtml(entry.text)}</div>`)
     .join("\n");
   return `<!doctype html>\n<html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(session.title)}</title>
@@ -328,7 +368,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   };
 
   const emitOps = (session: RpcSession, force = false): void => {
-    if (!force && session.pendingOps.length === 0) return;
+    if (session.replayingStartup || (!force && session.pendingOps.length === 0)) return;
     const state = snapshotState(session);
     const ops: PatchOp[] = [{ op: "state.patch", state }];
     const merged = mergeCommands(session.view.commands, {
@@ -438,40 +478,41 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     });
   };
 
-  const handleLine = (session: RpcSession, line: string): void => {
-    const reportParseError = (raw: string): void => {
-      const detail = raw.slice(0, 200);
-      session.view.error = `pi 会话协议解析失败：${detail}`;
-      emitOps(session, true);
-    };
-    let value: unknown;
+  const decodeLine = (line: string): PiLine => {
     try {
-      value = JSON.parse(line);
+      return classifyRpcLine(JSON.parse(line) as unknown);
     } catch {
-      reportParseError(line);
-      return;
+      return { kind: "parse-error", raw: line };
     }
-    const decoded = classifyRpcLine(value);
+  };
+
+  const handleLine = (session: RpcSession, decoded: PiLine, startup?: StartupMatch): void => {
     if (decoded.kind === "response") {
       // 只接受 prompt 自己的请求 id，其他命令的响应不能占用系统行。
       if (
-        session.awaitingPromptResponse
-        && session.promptRequestId !== undefined
-        && decoded.id === session.promptRequestId
+        !session.awaitingPromptResponse
+        || session.promptRequestId === undefined
+        || decoded.id !== session.promptRequestId
       ) {
-        session.promptResponse = decoded;
-        session.promptRequestId = undefined;
+        return;
       }
+      session.promptRequestId = undefined;
+      // prompt 结果按线上顺序当场应用：后续事件不能越过它改变轮次归属。
+      const ops = reducePiLine(session.view, decoded);
+      if (ops.length === 0) return;
+      session.pendingOps.push(...ops);
+      emitOps(session, true);
       return;
     }
     if (decoded.kind === "parse-error") {
-      reportParseError(decoded.raw);
+      session.view.error = `pi 会话协议解析失败：${decoded.raw.slice(0, 200)}`;
+      emitOps(session, true);
       return;
     }
 
     const { view } = session;
     const errorBefore = view.error;
-    const ops = reducePiLine(view, decoded);
+    const ops = reducePiLine(view, decoded, startup);
     if (ops.length > 0) session.pendingOps.push(...ops);
     // provider 错误在 message_end 上出现；立即持久化，避免随后被状态收束覆盖。
     if (view.error !== errorBefore && view.error !== null && getSession(db, session.id) !== null) {
@@ -481,6 +522,12 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     let sessionsChanged = false;
 
     if (decoded.kind === "event") {
+      // 只有停止目标的确认能结束等待：其他运行的收尾不影响这次停止。
+      const stopRequest = session.view.stopRequest;
+      if (decoded.name === "agent_settled" && stopRequest !== null && stopRequest.aborted !== null) {
+        session.stopWait?.();
+        session.stopWait = undefined;
+      }
       if (decoded.name === "agent_start") {
         touch(session);
         // 新一轮开始才清除上一轮错误。真实 pi 在失败 prompt 的 finally 里也会发
@@ -516,13 +563,16 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (immediate) {
       emitOps(session, true);
       // 先推 view 再推列表变更，保证订阅中的前端先拿到新状态。
-      if (sessionsChanged) emitSessionsChanged();
+      if (sessionsChanged && !session.replayingStartup) emitSessionsChanged();
       return;
     }
     if (ops.length > 0) session.dirty = true;
   };
 
   const handleExit = (session: RpcSession, code: number | null, signal: NodeJS.Signals | null): void => {
+    // 进程已退出：停止请求不可能再收到 pi 的确认。
+    session.stopWait?.();
+    session.stopWait = undefined;
     // 进程退出时保留正在生成的半截正文。
     session.pendingOps.push(...finalizePending(session.view, true));
     stopFlusher(session);
@@ -531,11 +581,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
     // 异常退出看两类信号：非零/信号退出，或 agent_start 后缺少 agent_settled 的提前结束。
     // 后者即使退出码为 0 也要写成「已完成（未读）+ 错误」（spec 4.3 / 5.4）。
-    if (!session.closing && (
-      (code !== 0 || signal !== null) || (session.view.sawAgentStart && !session.view.sawAgentSettled)
-    )) {
+    const abnormal = (code !== 0 || signal !== null)
+      || (session.view.sawAgentStart && !session.view.sawAgentSettled);
+    if ((!session.closing || session.closeAbandoned === true) && abnormal) {
+      session.closeAbandoned = false;
       session.view.sawAgentSettled = true;
       session.view.error = "pi 进程异常退出";
+      // 没有 pi 的收尾事件：轮次只能按已中断处理。
+      session.pendingOps.push(...settleTurnAfterClose(session.view));
       if (getSession(db, session.id) !== null) {
         updateSession(db, session.id, {
           lastCompletedAt: timestamp(), running: false, lastError: "pi 进程异常退出",
@@ -543,6 +596,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       }
       emitOps(session, true);
       // 后台会话异常退出同样要驱动列表状态刷新。
+      emitSessionsChanged();
+    } else if (session.closeAbandoned === true) {
+      // 关闭尝试当时没有等到退出；进程现在自己正常退出了，确认过的停止仍要收束。
+      // 完成时间不重写：这一轮在确认停止时就已结束，重写会把已读会话又标成未读。
+      session.closeAbandoned = false;
+      session.view.sawAgentSettled = true;
+      session.pendingOps.push(...settleTurnAfterClose(session.view));
+      emitOps(session, true);
       emitSessionsChanged();
     }
     if (session.pendingOps.length > 0) emitOps(session, true);
@@ -554,17 +615,21 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     sessionId: string,
     proc: PiProcess,
     request: CloseRequest,
-    abortCommand?: () => Promise<void>,
+    beforeClose?: () => Promise<void>,
   ): Promise<void> => {
     const pid = proc.child.pid;
     if (pid !== undefined && !proc.exited && !closeReasons.has(proc)) {
       closeReasons.set(proc, request.reason);
       console.info(JSON.stringify({ event: "pi.close_requested", sessionId, pid, ...request }));
     }
-    return closePi(proc, abortCommand);
+    return closePi(proc, beforeClose, { exitGraceMs });
   };
 
-  const startProcess = (session: RpcSession, sessionArgs: string[], { titleOnly = false } = {}): PiProcess => {
+  const startProcess = (
+    session: RpcSession,
+    sessionArgs: string[],
+    { titleOnly = false, stage }: { titleOnly?: boolean; stage?: (line: PiLine) => boolean } = {},
+  ): PiProcess => {
     mkdirSync(config.logDir, { recursive: true });
     if (!titleOnly) startFlusher(session);
     const proc = spawnPi({
@@ -575,7 +640,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       agentDir: config.piAgentDir,
       livenessClock: titleOnly || config.protectBackgroundWork ? undefined : now,
       onLine: (line) => {
-        if (!titleOnly && session.proc === proc) handleLine(session, line);
+        if (titleOnly || session.proc !== proc) return;
+        const decoded = decodeLine(line);
+        if (stage?.(decoded) !== true) handleLine(session, decoded);
       },
       onRequest: (id, type) => {
         if (!titleOnly) touch(session);
@@ -593,7 +660,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         if (session.closingProcess === undefined) {
           if (session.closing) finishClose(session, proc);
           else session.proc = undefined;
-          void closePi(proc).catch(() => {});
+          void closePi(proc, undefined, { exitGraceMs }).catch(() => {});
         }
       },
     });
@@ -627,6 +694,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       return open(id);
     }
     if (session.closing) throw new PiExitTimeoutError();
+    // 重建进行中时进程已经起来但视图还没装上：并发 open 必须等它完成。
     if (session.opening !== undefined) {
       await session.opening;
       return open(id);
@@ -643,6 +711,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         throw new Error(`会话缺少 pi 会话文件：${id}`);
       }
       let proc: PiProcess | undefined;
+      let startup: PiLine[] | undefined = [];
+      let historyBoundary = 0;
       try {
         await version();
         assertOpeningAvailable(session);
@@ -650,19 +720,24 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           "--mode", "rpc", "--session", sessionFile,
           ...helperArgs(),
           ...trustArgs(session.projectPath),
-        ]);
+        ], {
+          stage: (line) => {
+            if (startup === undefined) return false;
+            if (line.kind !== "response") startup.push(line);
+            else if (line.command === "get_entries" && line.success) historyBoundary = startup.length;
+            return true;
+          },
+        });
         const state = await readState(proc.client);
+        assertOpeningAvailable(session);
         session.sessionFile = state.sessionFile ?? sessionFile;
         const history = await readHistory(proc.client, undefined, state.leafId);
-        session.view.entries = entriesToChat(history.entries);
-        session.view.cursor = history.cursor;
-        settlePendingEntry(session.view);
-        session.view.pendingExtensions = [];
-        session.view.sawAgentStart = false;
-        session.view.sawAgentSettled = false;
-        session.view.sawAssistantDelta = false;
-        session.view.error = row?.lastError ?? null;
-        await refreshCommands(id);
+        assertOpeningAvailable(session);
+        // 重建的数据先暂存：装视图之前还有 async 步骤（命令表、标题写回），
+        // 这期间视图仍是旧的，读它的补丁与并发 open 拿到的也是一致的旧视图。
+        const rebuilt = rebuildHistory(history.entries);
+        const commandTable = await readCommandTable(session);
+        assertOpeningAvailable(session);
 
         // spec 4.8：上次未写回 pi 的标题，在下次打开时补写。
         const current = getSession(db, id);
@@ -675,7 +750,44 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
             // 写回仍失败时保留 pending，下次打开再试。
           }
         }
-        emitOps(session, true);
+
+        assertOpeningAvailable(session);
+        if (session.proc !== proc || proc.exited || session.closing) throw new Error("pi 进程在重建期间关闭");
+        // 从这里到 view-rebuilt 没有 await。按线上顺序合并启动事件，整个新视图只由快照发布。
+        const staged = startup;
+        startup = undefined;
+        const { messages, turns } = matchStartupMessages(staged, historyBoundary, history.entries, rebuilt);
+
+        session.pendingOps = [];
+        session.view = createViewState();
+        session.view.entries = rebuilt.entries;
+        session.view.cursor = history.cursor;
+        session.view.error = row?.lastError ?? null;
+        session.replayingStartup = true;
+        try {
+          const persistedIds = new Set(history.entries.map((entry) => entry.id));
+          for (const [index, line] of staged.entries()) {
+            if (line.kind === "event" && line.name === "entry_appended") {
+              const id = record(line.data.entry)?.id;
+              if (typeof id === "string" && persistedIds.has(id)) continue;
+            }
+            const persistedMessage = messages.get(line);
+            if (line.kind === "event" && line.name === "message_end" && persistedMessage === undefined) {
+              const role = (record(line.data.message) ?? record(line.data.entry))?.role;
+              if (role === "user" || (role === "assistant" &&
+                (index < historyBoundary || session.view.currentTurnId === null))) {
+                console.warn(`[m-pi] 启动 ${role} 消息无法与历史对齐，会话 ${id} 保留回放消息`);
+              }
+            }
+            handleLine(session, line, { persistedMessage, persistedTurn: turns.get(line) });
+          }
+        } finally {
+          session.replayingStartup = false;
+        }
+        applyCommandTable(session, commandTable);
+        commitRebuild(session);
+        emit({ type: "view-rebuilt", sessionId: id });
+        if (staged.length > 0) emitSessionsChanged();
       } catch (error) {
         session.view.error = errorMessage(error);
         if (proc !== undefined) {
@@ -714,33 +826,62 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return opened;
   };
 
+  /**
+   * 重建后的提交：推进 revision 并刷新会话状态与命令表，但不发布普通补丁。
+   * 重建的条目只能由快照发布：否则客户端会拿着旧条目收到新 revision，
+   * 重连时按该 revision 命中 `subscribed` 快路径，拿不到重建后的条目。
+   */
+  const commitRebuild = (session: RpcSession): void => {
+    session.pendingOps = [];
+    session.dirty = false;
+    const state = snapshotState(session);
+    session.commands = mergeCommands(session.view.commands, {
+      status: state.status,
+      canReload: session.hasReloadHelper,
+    });
+    session.lastCommandsKey = JSON.stringify(session.commands);
+    session.revision += 1;
+    options.onChange?.(session.id);
+  };
+
+  /** 读取命令表但不改动视图：重建先取数据，装视图时不带 await。 */
+  const readCommandTable = async (
+    session: RpcSession,
+  ): Promise<{ commands: CommandInfo[]; hasReloadHelper: boolean } | null> => {
+    const proc = session.proc;
+    if (proc === undefined || proc.exited) return null;
+    try {
+      return await fetchCommandTable(proc.client);
+    } catch {
+      // pi 不支持命令表时降级为只有应用命令。
+      return null;
+    }
+  };
+
+  const applyCommandTable = (
+    session: RpcSession,
+    table: { commands: CommandInfo[]; hasReloadHelper: boolean } | null,
+  ): CommandInfo[] => {
+    const commands = table?.commands ?? [];
+    const merged = mergeCommands(commands, {
+      status: session.state.status,
+      canReload: table?.hasReloadHelper ?? false,
+    });
+    session.view.commands = commands;
+    session.hasReloadHelper = table?.hasReloadHelper ?? false;
+    session.commands = merged;
+    session.lastCommandsKey = JSON.stringify(merged);
+    return commands;
+  };
+
   const refreshCommands = async (id: string): Promise<CommandInfo[]> => {
     const session = requireSession(id);
     const proc = session.proc;
     if (proc === undefined || proc.exited) return session.view.commands;
-    try {
-      const table = await fetchCommandTable(proc.client);
-      const merged = mergeCommands(table.commands, {
-        status: session.state.status,
-        canReload: table.hasReloadHelper,
-      });
-      session.view.commands = table.commands;
-      session.hasReloadHelper = table.hasReloadHelper;
-      session.commands = merged;
-      session.lastCommandsKey = JSON.stringify(merged);
-      session.pendingOps.push({ op: "commands.replace", commands: merged });
-      emitOps(session, true);
-      return table.commands;
-    } catch {
-      const merged = mergeCommands([], { status: session.state.status, canReload: false });
-      session.view.commands = [];
-      session.hasReloadHelper = false;
-      session.commands = merged;
-      session.lastCommandsKey = JSON.stringify(merged);
-      session.pendingOps.push({ op: "commands.replace", commands: merged });
-      emitOps(session, true);
-      return [];
-    }
+    const commands = applyCommandTable(session, await readCommandTable(session));
+    session.pendingOps.push({ op: "commands.replace", commands: session.commands });
+    emitOps(session, true);
+    return commands;
   };
 
   const exportWithSource = async (
@@ -777,13 +918,61 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return { path: tempPath, source: "local" };
   };
 
+  /** 关闭前的兜底：仍未收到 `agent_settled` 时立即收束运行态，避免快照永远是 running。 */
+  const settleRunningState = (session: RpcSession): void => {
+    if (!session.view.sawAgentStart || session.view.sawAgentSettled) return;
+    session.view.sawAgentSettled = true;
+    session.pendingOps.push(...finalizePending(session.view, true));
+    if (getSession(db, session.id) !== null) {
+      updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
+    }
+    emitOps(session, true);
+  };
+
+  /**
+   * 停止本轮：先发 abort，再给同一运行的 `agent_settled` 留一个有界窗口（复用进程关闭宽限期）。
+   * 没有运行中的轮次或超时都直接继续关闭进程，由关闭流程按实际证据发布轮次结果。
+   */
+  const requestStop = async (session: RpcSession, proc: PiProcess): Promise<void> => {
+    const stopping = beginStopTurn(session.view);
+    if (stopping.length === 0) {
+      // 没有运行中的轮次：没有可等的确认，按原方式先拿到 abort 结果再关闭。
+      session.stopAbort = sendAbort(proc);
+      await session.stopAbort;
+      return;
+    }
+    session.pendingOps.push(...stopping);
+    emitOps(session, true);
+    // 先挂上等待再发 abort：确认与响应落在哪个数据块都不影响收束；
+    // abort 的响应不参与等待，真正的证据只有同轮的 `agent_settled`。
+    const settled = new Promise<void>((resolve) => { session.stopWait = resolve; });
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, stopSettleMs);
+      timer.unref?.();
+    });
+    session.stopAbort = sendAbort(proc);
+    try {
+      await Promise.race([settled, timeout]);
+    } finally {
+      clearTimeout(timer);
+      session.stopWait = undefined;
+    }
+  };
+
   const finishClose = (session: RpcSession, proc: PiProcess | undefined): void => {
     if (session.proc !== proc || (proc !== undefined && !proc.exited)) return;
     session.proc = undefined;
     session.closing = false;
+    session.closeAbandoned = false;
     stopFlusher(session);
     if (proc !== undefined && closeReasons.get(proc) === "rename_finished") return;
-    session.pendingOps.push(...finalizePending(session.view, true));
+    // 关闭窗口里扩展仍可能启动一轮运行。只有实际退出后才发布轮次终态。
+    settleRunningState(session);
+    session.pendingOps.push(
+      ...finalizePending(session.view, true),
+      ...settleTurnAfterClose(session.view),
+    );
     if (getSession(db, session.id) !== null) updateSession(db, session.id, { running: false });
     if (session.evictOnExit && sessions.get(session.id) === session) {
       sessions.delete(session.id);
@@ -801,20 +990,31 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     session.evictOnExit ||= request.reason === "idle_timeout" || request.reason === "process_limit";
     const proc = session.proc;
     const closing = Promise.resolve().then(async () => {
-      // 主动关闭时不会等到 agent_settled，先收束运行态。
-      if (session.view.sawAgentStart && !session.view.sawAgentSettled) {
-        session.view.sawAgentSettled = true;
-        session.pendingOps.push(...finalizePending(session.view, true));
-        if (getSession(db, session.id) !== null) {
-          updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
+      let failure: unknown;
+      try {
+        if (proc !== undefined) {
+          await requestClose(session.id, proc, request, async () => {
+            // 同一运行的停止请求合并到这一次关闭里，pi 只会收到一次 abort。
+            if (request.reason === "user_stop" && !proc.exited) await requestStop(session, proc);
+            settleRunningState(session);
+          });
         }
+      } catch (error) {
+        failure = error;
+      }
+      // abort 的回执可能在 stdin EOF 之后到达，等 closePi 排空回执再报告结果。
+      const abortFailure = session.stopAbort === undefined ? undefined : await session.stopAbort;
+      session.stopAbort = undefined;
+      if (proc !== undefined && !proc.exited) {
+        // 退出超时保留登记与关闭标志，轮次停在 stopping，迟到的 exit 负责收束。
+        session.closeAbandoned = true;
         emitOps(session, true);
+        if (request.reason === "user_stop" && failure instanceof PiExitTimeoutError) {
+          throw new PiExitTimeoutError(`pi 进程未能退出：${session.id}`);
+        }
+        throw failure ?? new PiExitTimeoutError();
       }
-      if (proc !== undefined) {
-        await requestClose(session.id, proc, request, request.reason === "user_stop"
-          ? async () => { await proc.client.send("abort"); }
-          : undefined);
-      }
+      if (failure !== undefined || abortFailure !== undefined) throw failure ?? abortFailure;
     }).finally(() => {
       try {
         finishClose(session, proc);
@@ -841,6 +1041,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (session.proc !== undefined) await closeProcess(session, request);
   };
 
+  const stopSettleMs = options.stopSettleMs ?? EXIT_GRACE_MS;
+  const exitGraceMs = options.exitGraceMs ?? EXIT_GRACE_MS;
   const maxOpenProcesses = options.maxOpenProcesses ?? 8;
   const idleCloseMs = options.idleCloseMs ?? 30 * 60 * 1000;
   const sweepIntervalMs = options.sweepIntervalMs ?? 60 * 1000;
@@ -1010,7 +1212,6 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           throw new Error(`会话无法发送消息：${sessionId}`);
         }
         session.awaitingPromptResponse = true;
-        session.promptResponse = undefined;
         session.view.sawAssistantDelta = false;
         // 用户消息必须在发送给 pi 之前进入视图：否则 assistant 事件先到会把回复排到用户消息前面。
         const userEntry: ChatEntry = {
@@ -1020,30 +1221,26 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         };
         session.view.entries = mergeEntries(session.view.entries, [userEntry]);
         session.pendingOps.push({ op: "entry.upsert", entry: { ...userEntry } });
+        beginTurnCandidate(session.view, userEntry);
         emitOps(session, true);
         try {
           await proc.client.send("prompt", { message: text });
         } catch (error) {
           session.awaitingPromptResponse = false;
           session.promptRequestId = undefined;
-          session.promptResponse = undefined;
+          // 这次 prompt 没有启动运行：乐观气泡不归属任何轮次。
+          dropTurnCandidate(session.view);
           // 主动 abort/关闭会关掉 RPC 客户端；这次拒绝不是 pi 返回的错误。
-          if (session.closing && errorMessage(error) === "RPC 客户端已关闭") return;
+          if (session.closing && error instanceof RpcClientClosedError) return;
           session.view.error = errorMessage(error);
           emitOps(session, true);
           throw error;
         }
         session.awaitingPromptResponse = false;
-        const response = session.promptResponse;
         session.promptRequestId = undefined;
-        session.promptResponse = undefined;
         // 会话删除或替换后，迟到的 prompt 回复不能重新写入元数据。
         if (sessions.get(sessionId) !== session || removingSessions.has(sessionId)
           || removingProjects.has(session.projectPath)) return;
-        if (response !== undefined) {
-          const responseOps = reducePiLine(session.view, response);
-          if (responseOps.length > 0) session.pendingOps.push(...responseOps);
-        }
 
         const title = truncateTitle(session.title === DEFAULT_SESSION_TITLE ? text : session.title);
 

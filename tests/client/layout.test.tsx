@@ -216,6 +216,8 @@ it("选中会话时接入会话头、聊天、命令与模型选择器", async (
   // 打开底层连接，否则 socket.send 会在 OPEN 前被丢弃。
   const socket = FakeWebSocket.instances[0]!;
   act(() => socket.onopen?.());
+  // 缓存视图在服务器确认之后才可操作。
+  act(() => socket.onmessage?.({ data: JSON.stringify({ type: "subscribed", sessionId: "s1", revision: 1 }) }));
 
   expect(screen.getByRole("heading", { name: "任务" })).toBeInTheDocument();
   expect(screen.getByText("/p/a")).toBeInTheDocument();
@@ -237,4 +239,29 @@ it("选中会话时接入会话头、聊天、命令与模型选择器", async (
     (frame) => JSON.parse(frame) as { type: string; text?: string },
   );
   expect(sent.some((frame) => frame.type === "prompt" && frame.text === "你好")).toBe(true);
+});
+
+it("选中会话与已同步视图不是同一个时，会话头的停止按钮不可用", () => {
+  const subscribe = useSessionStore.getState().subscribe;
+  useAppStore.setState({
+    projects: [PROJECT],
+    sessions: [SESSION, { ...SESSION, id: "s2", title: "另一个会话", running: true }],
+    selectedSessionId: "s2",
+  });
+  useSessionStore.setState({ subscribe: () => {} });
+  try {
+    render(<AppShell />);
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.onopen?.());
+    // 链路已打开，订阅却还没跟上新选择：会话 store 的可见视图仍是已同步的 s1。
+    act(() => {
+      setVisibleView(makeSnapshot());
+      useSessionStore.setState({ connection: "open" });
+    });
+    expect(useSessionStore.getState().visibleId).toBe("s1");
+    expect(screen.getByRole("heading", { name: "另一个会话" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "停止" })).toBeDisabled();
+  } finally {
+    useSessionStore.setState({ subscribe });
+  }
 });

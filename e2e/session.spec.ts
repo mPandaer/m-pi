@@ -25,8 +25,10 @@ test("登录、添加项目、新建会话并看到流式回复", async ({ page 
   await page.keyboard.press("Enter");
   await expect(page.getByText("流式回复")).toBeVisible({ timeout: 10_000 });
 
-  // 假 pi 的同一条回复里还有一条 bash 工具调用和一条 edit diff。
-  await expect(page.getByText("npm test", { exact: true })).toBeVisible();
+  // 假 pi 的同一条回复里还有一条 bash 工具调用和一条 edit diff，它们在默认收起的执行过程里。
+  const feed = page.getByTestId("chat-scroll");
+  await feed.getByRole("button", { name: /执行过程/ }).click();
+  await expect(feed.getByText("npm test", { exact: true })).toBeVisible();
   await page.locator("summary").filter({ hasText: "src/a.ts" }).click();
   await expect(page.getByText("+const a = 2;")).toBeVisible();
 });

@@ -4,8 +4,18 @@ import { insertProject } from "../src/server/repositories/projects.js";
 import { login, makeTestContext } from "./helpers/app.js";
 import { listenForWs, nextMessage, nextOfType, openWs } from "./helpers/ws.js";
 
-async function setupSubscribed() {
-  const ctx = makeTestContext();
+// 停止请求要等 pi 的确认：默认场景让假 pi 在 abort 后回 agent_settled(aborted)。
+function stopScenario(steps: unknown[] = []): unknown {
+  return {
+    version: "1.6.0",
+    state: { sessionFile: "/tmp/ws-control.jsonl", leafId: null },
+    entries: [],
+    steps: [...steps, { match: "abort", events: [{ type: "agent_settled", aborted: true }] }],
+  };
+}
+
+async function setupSubscribed(steps: unknown[] = []) {
+  const ctx = makeTestContext({ scenario: stopScenario(steps) });
   const project = `${ctx.dir}/project`;
   mkdirSync(project);
   insertProject(ctx.db, { path: project, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
@@ -49,6 +59,31 @@ it("未订阅时 closeSession 也广播 sessionsChanged", async () => {
   socket.send(JSON.stringify({ type: "closeSession", sessionId: session.id }));
   const message = await nextOfType(socket, "sessionsChanged");
   expect(message).toEqual({ type: "sessionsChanged" });
+  await server.close();
+  await ctx.close();
+});
+
+it("停止请求经 WebSocket 依次推送 stopping 与 stopped", async () => {
+  const { ctx, server, socket, session } = await setupSubscribed([
+    { match: "prompt", response: { disposition: "started" }, events: [{ type: "agent_start" }] },
+  ]);
+  const states: string[] = [];
+  const drain = async (): Promise<void> => {
+    const patch = await nextOfType(socket, "patch");
+    for (const op of patch.ops as Array<Record<string, any>>) {
+      if (op.entry?.type === "turn") states.push(op.entry.turnState);
+    }
+  };
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "开始" }));
+  for (let i = 0; i < 20 && !states.includes("running"); i += 1) await drain();
+  expect(states).toEqual(["running"]);
+
+  socket.send(JSON.stringify({ type: "abort", sessionId: session.id }));
+  for (let i = 0; i < 20 && states[states.length - 1] !== "stopped"; i += 1) await drain();
+
+  expect(states).toEqual(["running", "stopping", "stopped"]);
+  expect(ctx.manager.getSnapshot(session.id)!.entries.find((entry) => entry.type === "turn")?.turnState)
+    .toBe("stopped");
   await server.close();
   await ctx.close();
 });
