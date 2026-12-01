@@ -612,3 +612,49 @@ it("重建替换过程子行的 id 后，继续以可识别的新子行为阅读
   expect(firstVisibleRow()).toHaveAttribute("data-chat-row-id", "process-saved-turn0:saved-tool0");
   expect(offsetOf(firstVisibleRow())).toBe(before);
 });
+
+it("虚拟 reveal 估算到底但目标未挂载，实测增高后仍对齐原锚点", () => {
+  const container = document.createElement("div");
+  container.dataset.testid = "chat-scroll";
+  document.body.append(container);
+  const row = (id: string, height: number) => {
+    const element = document.createElement("div");
+    element.dataset.chatRowId = id;
+    layout.heights.set(id, height);
+    return element;
+  };
+  const head = row("head", 700);
+  const anchor = row("anchor", 100);
+  const tail = row("tail", 650);
+  container.append(head, anchor, tail);
+  const revealRow = vi.fn((id: string) => {
+    expect(id).toBe("anchor");
+    expect(anchor.isConnected).toBe(false);
+    container.scrollTop = 720;
+    return true;
+  });
+  try {
+    const ref = { current: container };
+    const { result } = renderHook(() => useAutoScroll(ref, [], { revealRow }));
+    container.scrollTop = 720;
+    act(() => { fireEvent.scroll(container); });
+    const before = offsetOf(anchor);
+    expect(before).toBe(-20);
+    anchor.remove();
+    layout.heights.set("tail", 400);
+    act(() => result.current.contentResized());
+    expect(revealRow).toHaveBeenCalledTimes(1);
+    expect(container.scrollTop).toBe(container.scrollHeight - container.clientHeight);
+    act(() => { fireEvent.scroll(container); });
+    expect(anchor.isConnected).toBe(false);
+
+    layout.heights.set("head", 760);
+    layout.heights.set("tail", 650);
+    container.insertBefore(anchor, tail);
+    act(() => result.current.contentResized());
+    expect(offsetOf(anchor)).toBe(before);
+    expect(result.current.atBottom).toBe(false);
+  } finally {
+    container.remove();
+  }
+});

@@ -96,22 +96,23 @@ function alignAnchor(
   container: HTMLElement,
   anchor: ScrollAnchor,
   revealRow: ((id: string) => boolean) | undefined,
-): ScrollAnchor | null {
+): { anchor: ScrollAnchor; measured: boolean } | null {
   const row = findRow(container, anchor.id);
   if (row !== null) {
     scrollBy(container, offsetWithin(container, row) - anchor.offset);
-    return anchor;
+    return { anchor, measured: true };
   }
   // 行还在行模型里、只是没挂载：请求挂载后按原偏移对齐。
-  if (revealRow?.(anchor.id) === true) return anchor;
+  if (revealRow?.(anchor.id) === true) return { anchor, measured: false };
   if (anchor.parentId === null) return null;
-  const parent = findRow(container, anchor.parentId);
+  const fallback = { id: anchor.parentId, offset: 0, parentId: null };
+  const parent = findRow(container, fallback.id);
   if (parent !== null) {
     scrollBy(container, offsetWithin(container, parent));
-    return { id: anchor.parentId, offset: 0, parentId: null };
+    return { anchor: fallback, measured: true };
   }
-  if (revealRow?.(anchor.parentId) === true) {
-    return { id: anchor.parentId, offset: 0, parentId: null };
+  if (revealRow?.(fallback.id) === true) {
+    return { anchor: fallback, measured: false };
   }
   return null;
 }
@@ -208,10 +209,10 @@ export function useAutoScroll<T extends HTMLElement>(
     if (pending !== null) cancelReveal?.();
     const before = element.scrollTop;
     const next = alignAnchor(element, target, (id) => hasRow?.(id) !== false && revealRow?.(id) === true);
-    revealPendingRef.current = next !== null && findRow(element, next.id) === null ? next.id : null;
-    anchorRef.current = next;
-    // 写入可能被滚动范围夹住。下一次几何变化前就确认是否已经回到底部。
-    if (distanceFromBottom(element) < BOTTOM_THRESHOLD) {
+    revealPendingRef.current = next?.measured === false ? next.anchor.id : null;
+    anchorRef.current = next?.anchor ?? null;
+    // 只有实测对齐后的夹位才能恢复贴底。估算定位只负责挂载目标。
+    if (next?.measured === true && distanceFromBottom(element) < BOTTOM_THRESHOLD) {
       cancelCorrection();
       anchorRef.current = null;
       pinBottom();
