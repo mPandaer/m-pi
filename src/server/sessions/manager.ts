@@ -1476,7 +1476,13 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const session = await ensureRunning(sessionId);
       const proc = session.proc;
       if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
-      return requestStatsOnce(session, proc).promise;
+      try {
+        return await requestStatsOnce(session, proc).promise;
+      } catch (error) {
+        // 共享请求可能属于后台刷新：命令自己再试一次，避免一次抖动让 /session 整体失败。
+        if (session.proc !== proc || proc.exited) throw error;
+        return requestSessionStats(proc.client);
+      }
     },
 
     async getModelState(sessionId) {

@@ -2955,6 +2955,49 @@ it("切换模型时补发早于切换的 /session 统计请求", async () => {
   }
 });
 
+it.each([false, true])("共享统计请求失败时 /session 自己重试一次（重试失败：%s）", async (retryFails) => {
+  const initialUsage = { tokens: 100, contextWindow: 1000, percent: 10 };
+  const retryUsage = { tokens: 10, contextWindow: 100, percent: 10 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", response: { contextUsage: initialUsage } },
+      { match: "get_session_stats", error: "统计暂不可用", responseDelayMs: 200 },
+      { match: "set_model", response: {} },
+      retryFails
+        ? { match: "get_session_stats", error: "重试统计仍不可用" }
+        : { match: "get_session_stats", response: { contextUsage: retryUsage } },
+    ],
+  } });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const usage = () => ctx.manager.getSnapshot(id)!.state.contextUsage;
+    await ctx.manager.open(id);
+    await vi.waitFor(() => expect(usage()).toEqual(initialUsage));
+
+    // setModel 返回前已发起后台刷新；延迟错误回包让 /session 加入同一请求。
+    await ctx.manager.setModel(id, "relay", "m1");
+    const stats = ctx.manager.getSessionStats(id);
+    if (retryFails) {
+      await expect(stats).rejects.toThrow("重试统计仍不可用");
+    } else {
+      await expect(stats).resolves.toEqual({ contextUsage: retryUsage });
+    }
+    expect(usage()).toEqual(initialUsage);
+    const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line) as { method: string });
+    expect(calls.filter(({ method }) => ["get_session_stats", "set_model"].includes(method))
+      .map(({ method }) => method)).toEqual([
+      "get_session_stats", "set_model", "get_session_stats", "get_session_stats",
+    ]);
+  } finally {
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
 it("同一会话同时只允许一个统计请求在飞，重复触发只补一次", async () => {
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
