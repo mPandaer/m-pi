@@ -376,15 +376,18 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   };
 
   /** 后台刷新和 /session 共用当前进程在飞的统计请求。 */
-  const requestStatsOnce = (session: RpcSession, proc: PiProcess): Promise<UnknownRecord> => {
+  const requestStatsOnce = (session: RpcSession, proc: PiProcess): {
+    promise: Promise<UnknownRecord>;
+    reused: boolean;
+  } => {
     const pending = session.statsRequest;
-    if (pending?.proc === proc) return pending.promise;
+    if (pending?.proc === proc) return { promise: pending.promise, reused: true };
 
     const promise = requestSessionStats(proc.client).finally(() => {
       if (session.statsRequest?.promise === promise) session.statsRequest = undefined;
     });
     session.statsRequest = { proc, promise };
-    return promise;
+    return { promise, reused: false };
   };
 
   /**
@@ -401,8 +404,11 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
     session.statsInFlight = true;
     try {
-      const stats = await requestStatsOnce(session, proc);
-      if (sessions.get(session.id) !== session || session.proc !== proc || proc.exited) return;
+      const { promise, reused } = requestStatsOnce(session, proc);
+      // /session 的请求可能早于本次刷新触发点，结束后再补一份新统计。
+      if (reused) session.statsDirty = true;
+      const stats = await promise;
+      if (session.closing || sessions.get(session.id) !== session || session.proc !== proc || proc.exited) return;
       const usage = parseContextUsage(stats.contextUsage);
       // 解析失败或字段缺失：保留上一次已知值，不产生错误 UI。
       if (usage === null) return;
@@ -1470,7 +1476,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const session = await ensureRunning(sessionId);
       const proc = session.proc;
       if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
-      return requestStatsOnce(session, proc);
+      return requestStatsOnce(session, proc).promise;
     },
 
     async getModelState(sessionId) {

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
-import type { PatchOp } from "../src/shared/session.js";
+import type { PatchOp, SessionState } from "../src/shared/session.js";
 import { openDatabase } from "../src/server/db.js";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { getSession, insertSession, updateSession } from "../src/server/repositories/sessions.js";
@@ -2879,6 +2879,50 @@ it("open 与 getSessionStats 共享在飞请求，保留原始回包和后台补
     expect(rawStats).toEqual(stats);
   } finally {
     await ctx.manager.shutdown();
+  }
+});
+
+it("切换模型时补发早于切换的 /session 统计请求", async () => {
+  const before = { tokens: 100, contextWindow: 1000, percent: 10 };
+  const after = { tokens: 100, contextWindow: 2000, percent: 5 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", response: { contextUsage: before } },
+      { match: "get_session_stats", responseDelayMs: 200, response: { contextUsage: before } },
+      { match: "get_session_stats", response: { contextUsage: after } },
+      { match: "set_model", response: { model: { provider: "openai", id: "gpt-5" } } },
+    ],
+  } });
+  const pushed: NonNullable<SessionState["contextUsage"]>[] = [];
+  const unsubscribe = ctx.manager.subscribe((event) => {
+    if (event.type !== "ops") return;
+    for (const op of event.ops) {
+      if (op.op === "state.patch" && op.state.contextUsage != null) pushed.push(op.state.contextUsage);
+    }
+  });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.open(id);
+    await vi.waitFor(() => expect(pushed.at(-1)).toEqual(before));
+
+    // /session 先发出独立请求，set_model 的后台刷新随后加入。
+    const rawStats = ctx.manager.getSessionStats(id);
+    await ctx.manager.setModel(id, "openai", "gpt-5");
+    expect(await rawStats).toEqual({ contextUsage: before });
+    await vi.waitFor(() => expect(pushed.at(-1)).toEqual(after));
+    expect(ctx.manager.getSnapshot(id)!.state.contextUsage).toEqual(after);
+    const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line) as { method: string });
+    expect(calls.filter(({ method }) => method === "get_session_stats")).toHaveLength(3);
+    expect(calls.findLastIndex(({ method }) => method === "get_session_stats"))
+      .toBeGreaterThan(calls.findIndex(({ method }) => method === "set_model"));
+  } finally {
+    unsubscribe();
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
   }
 });
 
