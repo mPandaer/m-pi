@@ -590,17 +590,38 @@ test("连接中断后重连：同一页恢复流式，内容不重复", async ({
     && frame.sessionId === sessionId && frame.entries.some((entry) => (
       entry.id === assistantRowId && entry.pending && entry.text === "后台流式0 "
     )))).toBe(true);
-  const released = await page.evaluate(async (id) => (await fetch(`/api/_e2e/release/${id}/reconnect`, { method: "POST" })).ok, sessionId);
-  expect(released).toBe(true);
+  const release = (gate: string) => page.evaluate(async ({ id, gate }) => (
+    await fetch(`/api/_e2e/release/${id}/${gate}`, { method: "POST" })
+  ).ok, { id: sessionId, gate });
+  const tailMarker = frames.length;
+  expect(await release("reconnect")).toBe(true);
+  const row = feed.locator(`[data-chat-row-id="${assistantRowId}"]`);
+  await expect.poll(() => frames.slice(tailMarker).some((frame) => (
+    frame.type === "patch" && frame.sessionId === sessionId && frame.ops.some((op) => (
+      op.op === "entry.append" && op.id === assistantRowId && op.field === "text"
+      && op.offset === "后台流式0 ".length && op.text === "后台流式79 "
+    ))
+  )), { message: "同一 pending 行应收到重连后的正文增量" }).toBe(true);
+  await expect(row).toHaveText("后台流式0 后台流式79");
+  expect(frames.slice(tailMarker).flatMap((frame) => (
+    frame.type === "patch" && frame.sessionId === sessionId ? frame.ops : []
+  )).some((op) => op.op === "entry.finalize" && op.entry.id === assistantRowId)).toBe(false);
+  expect(await release("reconnect-final")).toBe(true);
 
-  // 重建后同一轮只有一份正文，行 id 不变（说明是同一轮，不是新的一轮）。
-  await expect(feed.getByText("后台流式0 后台流式79")).toBeVisible({ timeout: 20_000 });
-  await expect(feed.locator(`[data-chat-row-id="${assistantRowId}"]`)).toHaveCount(1);
+  // 最终消息收束到原有行，正文仍只有一份。
+  const finalText = "后台流式0 后台流式79 完成";
+  await expect(row).toHaveText(finalText, { timeout: 20_000 });
+  await expect.poll(() => frames.slice(tailMarker).some((frame) => (
+    frame.type === "patch" && frame.sessionId === sessionId && frame.ops.some((op) => (
+      op.op === "entry.finalize" && op.entry.id === assistantRowId && op.entry.text === finalText && !op.entry.pending
+    ))
+  ))).toBe(true);
+  await expect(row).toHaveCount(1);
   const afterRows = await rows(page);
-  const ids = afterRows.map((row) => row.id);
+  const ids = afterRows.map((entry) => entry.id);
   expect(new Set(ids).size).toBe(ids.length);
-  expect(ids).toEqual(beforeRows.map((row) => row.id));
-  await expect(feed.getByText("后台流式0 后台流式79", { exact: true })).toHaveCount(1);
+  expect(ids).toEqual(beforeRows.map((entry) => entry.id));
+  await expect(feed.getByText(finalText, { exact: true })).toHaveCount(1);
 });
 
 test("取消前后：首字前与工具执行中停止都记录在本轮", async ({ page }) => {

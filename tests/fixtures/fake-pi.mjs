@@ -287,27 +287,28 @@ function handleCommand(command) {
     timer.unref?.();
   }
 
-  // 可选延迟事件：测试可以用该会话专属的文件明确放行。
-  const delayed = step?.delayedEvents ?? [];
-  if (delayed.length > 0) {
-    const emitDelayed = () => {
-      for (const event of delayed) {
-        writeLine(event);
-        if (fixtureHistory === undefined) recordEvent(event);
-      }
-      if (exitAfterEvents) process.stdout.write("", () => process.exit(exitCodeAfterEvents));
-    };
-    if (typeof step.releaseEvents === "string" && sessionFilePath !== undefined) {
-      const gate = `${sessionFilePath}.${step.releaseEvents}.release`;
+  // 可选延迟事件：同一会话的多个阶段可以分别由文件屏障放行。
+  const emitDelayed = (delayed) => {
+    for (const event of delayed) {
+      writeLine(event);
+      if (fixtureHistory === undefined) recordEvent(event);
+    }
+    if (exitAfterEvents) process.stdout.write("", () => process.exit(exitCodeAfterEvents));
+  };
+  const stages = step?.eventStages ?? [{ gate: step?.releaseEvents, events: step?.delayedEvents ?? [] }];
+  for (const { gate, events } of stages) {
+    if (events.length === 0) continue;
+    if (typeof gate === "string" && sessionFilePath !== undefined) {
+      const path = `${sessionFilePath}.${gate}.release`;
       const poll = setInterval(() => {
-        if (!existsSync(gate)) return;
+        if (!existsSync(path)) return;
         clearInterval(poll);
-        emitDelayed();
+        emitDelayed(events);
       }, 10);
       poll.unref();
     } else {
       const delayMs = typeof step.delayMs === "number" ? step.delayMs : 0;
-      setTimeout(emitDelayed, delayMs).unref();
+      setTimeout(() => emitDelayed(events), delayMs).unref();
     }
   }
 }

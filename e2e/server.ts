@@ -147,11 +147,14 @@ const scenario = {
         { type: "message_start", message: { role: "assistant", content: [] } },
         { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "后台流式0 " } },
       ],
-      releaseEvents: "reconnect",
-      delayedEvents: [
-        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "后台流式79 " } },
-        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "后台流式0 后台流式79 " }] } },
-        { type: "agent_settled" },
+      eventStages: [
+        { gate: "reconnect", events: [
+          { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "后台流式79 " } },
+        ] },
+        { gate: "reconnect-final", events: [
+          { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "后台流式0 后台流式79 完成" }] } },
+          { type: "agent_settled" },
+        ] },
       ],
     },
     {
@@ -496,7 +499,7 @@ app.get("/api/_e2e/drop-sockets", async () => {
 
 app.post<{ Params: { id: string; gate: string } }>("/api/_e2e/release/:id/:gate", async (request, reply) => {
   const { id, gate } = request.params;
-  if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume", "reconnect"].includes(gate)) return reply.code(400).send();
+  if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume", "reconnect", "reconnect-final"].includes(gate)) return reply.code(400).send();
   writeFileSync(join(fakeSessionDir, `${id}.jsonl.${gate}.release`), "");
   return { released: true };
 });
