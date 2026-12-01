@@ -43,7 +43,7 @@ interface ConnectionState {
   protocolMismatch: boolean;
   needsSnapshot: Set<string>;
   /** 待发送的视图同步：每次发送都用当时的权威视图，避免排队时拿旧快照。 */
-  pendingSnapshots: Set<string>;
+  pendingSnapshots: Map<string, "conditional" | "recovery">;
   /** 已发出的重建失效：编号 → 会话、当时的 revision 与回复状态。 */
   invalidations: Map<number, Invalidation>;
   nextInvalidation: number;
@@ -72,10 +72,13 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     }
   }
 
-  function noteClientView(state: ConnectionState, sessionId: string, revision: number): void {
+  function noteClientView(state: ConnectionState, sessionId: string, revision: number): boolean {
+    // Revision 一致只能证明客户端处理到了该帧，不能证明它成功应用了条目。
+    if (state.pendingSnapshots.get(sessionId) === "recovery") return false;
     state.outbound.noteSnapshot(sessionId, revision);
     state.pendingSnapshots.delete(sessionId);
     state.needsSnapshot.delete(sessionId);
+    return true;
   }
 
   function sendSnapshot(state: ConnectionState, sessionId: string, snapshot: SessionSnapshot): void {
@@ -84,6 +87,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       protocolVersion: PROTOCOL_VERSION,
       ...snapshot,
     });
+    state.pendingSnapshots.delete(sessionId);
     noteClientView(state, sessionId, snapshot.revision);
     // 这次快照是在这些失效之后发出的：不低于失效 revision 的条目由此视为已覆盖。
     for (const invalidation of state.invalidations.values()) {
@@ -105,11 +109,11 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
 
   /** 发送排队的视图同步：每次都取当时的权威视图；积压时留到链路排空。 */
   function flushPendingSnapshots(state: ConnectionState): void {
-    for (const sessionId of [...state.pendingSnapshots]) {
+    for (const sessionId of state.pendingSnapshots.keys()) {
       if (state.outbound.isBackpressured()) return;
-      state.pendingSnapshots.delete(sessionId);
       const snapshot = manager.getSnapshot(sessionId);
       if (snapshot === null) {
+        state.pendingSnapshots.delete(sessionId);
         state.needsSnapshot.add(sessionId);
         sendInvalidate(state, sessionId, "no-view");
         continue;
@@ -125,7 +129,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
   function queueSnapshot(
     state: ConnectionState,
     sessionId: string,
-    options: { skipIfPatched?: boolean } = {},
+    options: { skipIfPatched?: boolean; recovery?: boolean } = {},
   ): void {
     if (options.skipIfPatched === true && !state.needsSnapshot.has(sessionId)
       && state.outbound.lastSentRevision(sessionId) === manager.getRevision(sessionId)) {
@@ -134,7 +138,9 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     // 发送时取的快照会覆盖这里已有的待发操作与排空前到达的新操作。
     state.needsSnapshot.add(sessionId);
     state.outbound.drop(sessionId);
-    state.pendingSnapshots.add(sessionId);
+    if (state.pendingSnapshots.get(sessionId) !== "recovery") {
+      state.pendingSnapshots.set(sessionId, options.recovery === true ? "recovery" : "conditional");
+    }
     flushPendingSnapshots(state);
   }
 
@@ -515,8 +521,8 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state.outbound.setVisible(sessionId);
     const serverRevision = manager.getRevision(sessionId) ?? opened.revision;
     // 只有客户端明确声明已知 revision 且一致时才走快路径；否则必须发完整快照。
-    if (knownRevision !== undefined && knownRevision === serverRevision) {
-      noteClientView(state, sessionId, serverRevision);
+    if (knownRevision !== undefined && knownRevision === serverRevision
+      && noteClientView(state, sessionId, serverRevision)) {
       send(state, { type: "subscribed", sessionId, revision: serverRevision });
       return;
     }
@@ -577,7 +583,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     const invalidation = token === undefined ? undefined : state.invalidations.get(token);
     if (invalidation === undefined || invalidation.sessionId !== sessionId) {
       // 普通 resync：客户端说本地视图不可信，必须无条件给一份完整快照。
-      queueSnapshot(state, sessionId);
+      queueSnapshot(state, sessionId, { recovery: true });
       return;
     }
     // 已经回复过这条失效，或之后已有普通补丁推进：重复回复不再补快照。
@@ -585,8 +591,8 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     invalidation.served = true;
     const revision = manager.getRevision(sessionId);
     // 客户端已经持有这一份视图：确认同步即可，不再重发整份快照。
-    if (knownRevision !== undefined && revision !== null && knownRevision === revision) {
-      noteClientView(state, sessionId, revision);
+    if (knownRevision !== undefined && revision !== null && knownRevision === revision
+      && noteClientView(state, sessionId, revision)) {
       send(state, { type: "subscribed", sessionId, revision });
       return;
     }
@@ -615,7 +621,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       protocolReady: false,
       protocolMismatch: false,
       needsSnapshot: new Set(),
-      pendingSnapshots: new Set(),
+      pendingSnapshots: new Map(),
       invalidations: new Map(),
       nextInvalidation: 0,
       lastSummaryAt: new Map(),

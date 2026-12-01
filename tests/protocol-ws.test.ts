@@ -695,3 +695,40 @@ it.each(["reply", "entry.sync"])("背压中重新订阅的重建快照先于 %s�
     await ctx.close();
   }
 });
+
+it("背压中的普通 resync 不会被同 revision 的 watch 取消", async () => {
+  let bytes = 0;
+  const { ctx, server, socket, session } = await setup({
+    scenario: recordedScenario("/tmp"),
+    outboundOptions: { bufferedAmount: () => bytes },
+  });
+  try {
+    socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+    const before = await nextOfType(socket, "snapshot");
+    bytes = 2 * 1024 * 1024;
+    socket.send(JSON.stringify({ type: "resync", sessionId: session.id }));
+    socket.send(JSON.stringify({ type: "unsubscribe" }));
+    socket.send(JSON.stringify({ type: "watch", sessions: [{ sessionId: session.id, revision: before.revision }] }));
+    socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+    await nextOfType(socket, "hello");
+    await ctx.manager.prompt(session.id, "第二问", "recovery");
+    const authoritative = ctx.manager.getSnapshot(session.id)!;
+    bytes = 0;
+    for (;;) {
+      const frame = await nextMessage(socket);
+      if (frame.sessionId !== session.id || (frame.type !== "snapshot" && frame.type !== "patch")) continue;
+      expect(frame.type).toBe("snapshot");
+      expect(frame.revision).toBe(authoritative.revision);
+      expect(frame.entries).toEqual(authoritative.entries);
+      expect(frame.entries.filter((entry: any) => entry.text === "第二答")).toHaveLength(1);
+      break;
+    }
+    await ctx.manager.prompt(session.id, "后续发送", "after-recovery");
+    await patchesUntil(socket, (frame) => frame.ops.some(
+      (op: any) => op.entry?.id === "user-after-recovery",
+    ), authoritative.revision);
+  } finally {
+    await server.close();
+    await ctx.close();
+  }
+});
