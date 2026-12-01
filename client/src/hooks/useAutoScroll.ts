@@ -130,13 +130,13 @@ interface TouchGesture {
   contacts: Map<number, { x: number; y: number }>;
   listeners: AbortController;
   waitAfterRelease: boolean;
-  scroll: "none" | "beforeRetouch" | "current";
+  scroll: "none" | "observed" | "currentEvent";
   lastTop: number;
   needsCorrection: boolean;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-function observeTouchOffset(gesture: TouchGesture, source: "geometry" | "scroll"): void {
+function observeTouchOffset(gesture: TouchGesture, source: "geometry" | "scroll" | "touchmove"): void {
   const { node, lastTop } = gesture;
   const top = node.scrollTop;
   if (top === lastTop) return;
@@ -145,11 +145,15 @@ function observeTouchOffset(gesture: TouchGesture, source: "geometry" | "scroll"
   // 高度取整与 scrollTop 之间可能有亚像素差。
   if (lastTop > maxTop && top < lastTop && Math.abs(top - maxTop) <= 1) {
     gesture.needsCorrection = true;
-  } else if (source === "scroll") {
-    gesture.scroll = "current";
-  } else {
-    // 几何通知只确认夹位。其余位移由 scroll 事件确认。
+  } else if (source === "geometry") {
+    // 几何通知只确认夹位。
     return;
+  } else if (source === "touchmove") {
+    // 先保留夹位可能覆盖的位移，偏移仍交给随后到达的 scroll 确认。
+    if (gesture.scroll === "none" && top >= 0 && top <= maxTop) gesture.scroll = "observed";
+    return;
+  } else {
+    gesture.scroll = "currentEvent";
   }
   gesture.lastTop = top;
 }
@@ -339,6 +343,7 @@ export function useAutoScroll<T extends HTMLElement>(
     const gesture = touchRef.current;
     if (gesture === null || ref.current !== gesture.node) return;
     if (event.type === "touchmove") {
+      observeTouchOffset(gesture, "touchmove");
       for (const contact of Array.from(event.changedTouches)) {
         const start = gesture.contacts.get(contact.identifier);
         if (start && Math.hypot(contact.clientX - start.x, contact.clientY - start.y) >= TOUCH_MOVE_THRESHOLD) {
@@ -375,7 +380,7 @@ export function useAutoScroll<T extends HTMLElement>(
         contacts: new Map(),
         listeners: new AbortController(),
         waitAfterRelease: previous !== null,
-        scroll: previous !== null && previous.scroll !== "none" ? "beforeRetouch" : "none",
+        scroll: previous !== null && previous.scroll !== "none" ? "observed" : "none",
         lastTop: previous?.lastTop ?? element.scrollTop,
         needsCorrection: previous?.needsCorrection ?? false,
         timer: null,
@@ -395,7 +400,7 @@ export function useAutoScroll<T extends HTMLElement>(
   const touchScrollEnded = useCallback(() => {
     const gesture = touchRef.current;
     // 前一轮惯性的 scrollend 可能迟到；当前手势至少要收到自己的 scroll。
-    if (gesture?.scroll === "current") finishTouch(gesture);
+    if (gesture?.scroll === "currentEvent") finishTouch(gesture);
   }, [finishTouch]);
 
   // 用户手势可立即打断正在复核的程序化滚动。

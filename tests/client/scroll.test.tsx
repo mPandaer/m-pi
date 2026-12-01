@@ -709,7 +709,9 @@ it.each([
   ["视口夹位后取消", 600, 840, 896],
   ["视口夹位后继续上滚", 560, 560, 560],
   ["视口夹位事件迟到后取消", 600, 840, 896],
+  ["视口夹位事件迟到且触点先看到夹位", 600, 840, 896],
   ["视口夹位事件迟到且合并真实上滚", 560, 560, 560],
+  ["视口夹位事件迟到且夹位前已上滚", 600, 600, 600],
 ] as const)("%s时按实际滚动决定是否继续贴底", (scenario, beforeSettle, afterSettle, afterAppend) => {
   vi.useFakeTimers();
   let viewportChanged: ResizeObserverCallback | undefined;
@@ -726,11 +728,19 @@ it.each([
     expect(feed.scrollTop).toBe(720);
     touch.start();
     const delayed = scenario.startsWith("视口夹位事件迟到");
+    const move = () => fireEvent.touchMove(feed, { changedTouches: [{ identifier: 1, clientX: 50, clientY: 180 }] });
+    if (scenario === "视口夹位事件迟到且夹位前已上滚") {
+      // touchmove 能先读到原生位移，scroll 仍排队等待派发。
+      scrollOffsets.set(feed, 640);
+      move();
+      expect(feed.scrollTop).toBe(640);
+    }
     if (scenario.startsWith("视口夹位")) {
       layout.viewport = 520;
       // 模拟浏览器夹位，分别覆盖 scroll 先到和视口恢复后才到两种顺序。
       scrollOffsets.set(feed, feed.scrollHeight - feed.clientHeight);
       expect(feed.scrollTop).toBe(600);
+      if (scenario === "视口夹位事件迟到且触点先看到夹位") move();
       if (!delayed) fireEvent.scroll(feed);
       act(() => viewportChanged?.([], {} as ResizeObserver));
       if (scenario === "视口夹位后继续上滚") scrollTo(560);
