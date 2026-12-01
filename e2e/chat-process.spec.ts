@@ -559,36 +559,48 @@ test("虚拟列表：贴底时展开执行过程，末尾正文仍在视口内",
 });
 
 test("连接中断后重连：同一页恢复流式，内容不重复", async ({ page }) => {
+  await page.clock.install();
+  const frames = captureServerFrames(page);
   await login(page);
   await ensureProject(page);
-  await newTrackedSession(page);
+  const sessionId = await newTrackedSession(page);
   const feed = page.getByTestId("chat-scroll");
 
-  await send(page, "后台流式");
-  await expect(feed.getByText(/后台流式0 /)).toBeVisible({ timeout: 15_000 });
+  await send(page, "重连流式样例");
+  await expect(feed.getByText("后台流式0")).toBeVisible({ timeout: 15_000 });
   const beforeRows = await rows(page);
   const assistantRowId = beforeRows.filter((row) => row.id.startsWith("assistant-"))[0]?.id;
   expect(assistantRowId).toBeDefined();
 
+  // 由浏览器时钟控制重连退避，确保断线状态可以独立断言。
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
+  const reconnectMarker = frames.length;
   // 服务端断开连接：不重新载入页面，客户端自行重连并重新订阅。
   const closed = await page.evaluate(async () => {
     const response = await fetch("/api/_e2e/drop-sockets");
     return ((await response.json()) as { closed: number }).closed;
   });
   expect(closed).toBeGreaterThan(0);
-  // 连接状态由全局提示暴露：断线时发送被禁用。
+  // 同一轮仍在流式生成，断线时禁用当前显示的停止按钮。
   await expect(page.getByText("连接断开，正在重连…")).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByTestId("composer").getByRole("button", { name: "发送" })).toBeDisabled();
+  await expect(page.getByTestId("composer").getByRole("button", { name: "停止" })).toBeDisabled();
+  await page.clock.resume();
   await expect(page.getByText("连接断开，正在重连…")).toHaveCount(0, { timeout: 20_000 });
+  await expect.poll(() => frames.slice(reconnectMarker).some((frame) => frame.type === "snapshot"
+    && frame.sessionId === sessionId && frame.entries.some((entry) => (
+      entry.id === assistantRowId && entry.pending && entry.text === "后台流式0 "
+    )))).toBe(true);
+  const released = await page.evaluate(async (id) => (await fetch(`/api/_e2e/release/${id}/reconnect`, { method: "POST" })).ok, sessionId);
+  expect(released).toBe(true);
 
   // 重建后同一轮只有一份正文，行 id 不变（说明是同一轮，不是新的一轮）。
-  await expect(feed.getByText(/后台流式7[0-9] /)).toBeVisible({ timeout: 20_000 });
+  await expect(feed.getByText("后台流式0 后台流式79")).toBeVisible({ timeout: 20_000 });
   await expect(feed.locator(`[data-chat-row-id="${assistantRowId}"]`)).toHaveCount(1);
   const afterRows = await rows(page);
   const ids = afterRows.map((row) => row.id);
   expect(new Set(ids).size).toBe(ids.length);
   expect(ids).toEqual(beforeRows.map((row) => row.id));
-  await expect(feed.locator(`[data-chat-row-id="${assistantRowId}"]`)).toContainText(/后台流式7[0-9] /);
+  await expect(feed.getByText("后台流式0 后台流式79", { exact: true })).toHaveCount(1);
 });
 
 test("取消前后：首字前与工具执行中停止都记录在本轮", async ({ page }) => {
