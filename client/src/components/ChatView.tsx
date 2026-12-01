@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatEntry, CommandInfo, SessionStatus } from "@shared/session.js";
+import type { VirtualItem } from "@tanstack/react-virtual";
 import { useScrollActivity } from "../hooks/useScrollActivity.js";
 import { useAutoScroll } from "../hooks/useAutoScroll.js";
 import {
@@ -112,15 +113,34 @@ export function ChatView({
   );
 
   const committedList = useRef<{ sessionId: string; virtual: boolean } | null>(null);
+  const ordinaryRef = useRef<HTMLDivElement | null>(null);
+  const [virtualSeed, setVirtualSeed] = useState<{ sessionId: string; measurements: VirtualItem[] } | null>(null);
   const snapshotMatches = expectedSessionId === null || sessionId === expectedSessionId;
-  // 普通列表和虚拟列表的相同像素偏移可能对应不同行。保留当前布局，
-  // 直到 hook 在旧布局上确定阅读锚点或贴底状态，再由新列表完成对齐。
-  const useVirtual = touchScrolling && committedList.current?.sessionId === sessionId
-    ? committedList.current.virtual
-    : all.length > VIRTUAL_THRESHOLD;
+  // 触屏结束前保留旧布局。阅读态下切换前最后提交一次普通列表，用实测行高初始化
+  // 虚拟列表，避免初次对齐被估算出的底部夹住，丢掉阅读锚点。
+  const previousList = committedList.current?.sessionId === sessionId ? committedList.current : null;
+  const wantsVirtual = touchScrolling && previousList !== null ? previousList.virtual : all.length > VIRTUAL_THRESHOLD;
+  const seed = virtualSeed?.sessionId === sessionId ? virtualSeed.measurements : undefined;
+  const needsSeed = wantsVirtual && !atBottom && previousList?.virtual === false
+    && ordinaryRef.current !== null && seed === undefined;
+  const useVirtual = wantsVirtual && !needsSeed;
   useLayoutEffect(() => {
     committedList.current = snapshotMatches ? { sessionId, virtual: useVirtual } : null;
-  }, [sessionId, snapshotMatches, useVirtual]);
+    if (needsSeed && ordinaryRef.current !== null) {
+      const list = ordinaryRef.current;
+      const { top, bottom } = list.getBoundingClientRect();
+      const starts = Array.from(list.children, (row) => row.getBoundingClientRect().top - top);
+      // 相邻行顶的距离包含普通行间距，对应虚拟行包裹元素内的底部留白。
+      const measurements = rows.map(({ id }, index) => {
+        const start = starts[index]!;
+        const end = starts[index + 1] ?? bottom - top;
+        return { key: id, index, start, end, size: end - start, lane: 0 };
+      });
+      setVirtualSeed({ sessionId, measurements });
+    } else if (virtualSeed !== null) {
+      setVirtualSeed(null);
+    }
+  }, [needsSeed, rows, sessionId, snapshotMatches, useVirtual, virtualSeed]);
 
   // 切换会话时无论之前是否上滚，都回到新会话的底部。
   const previousSession = useRef(sessionId);
@@ -157,6 +177,7 @@ export function ChatView({
             ) : useVirtual ? (
               <VirtualEntries
                 rows={rows}
+                {...(seed === undefined ? {} : { initialMeasurements: seed })}
                 expanded={expanded}
                 onToggle={toggleRow}
                 scrollRef={scrollRef}
@@ -167,7 +188,7 @@ export function ChatView({
                 onWindowChange={windowChanged}
               />
             ) : (
-              <div data-testid="chat-entries" className="space-y-3">
+              <div ref={ordinaryRef} data-testid="chat-entries" className="space-y-3">
                 {rows.map((row) => (
                   <div
                     key={row.id}

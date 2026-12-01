@@ -205,9 +205,9 @@ const scenario = {
         { type: "agent_settled" },
       ],
     },
-    {
+    ...[false, true].map((nearTail) => ({
       match: "prompt",
-      matchMessage: "触屏虚拟化门槛样例",
+      matchMessage: nearTail ? "触屏虚拟化门槛尾部样例" : "触屏虚拟化门槛样例",
       response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
@@ -215,16 +215,22 @@ const scenario = {
           type: "message_end",
           message: { role: "assistant", content: [{
             type: "text",
-            text: `门槛历史 ${i + 1}` + (i % 3 === 0 ? "\n\n第二段\n\n第三段" : ""),
+            text: `门槛历史 ${i + 1}` + (nearTail && i >= 192 ? "\n\n正文段落".repeat(4)
+              : i % 3 === 0 ? "\n\n第二段\n\n第三段" : ""),
           }] },
         })),
       ],
-      releaseEvents: "threshold",
-      delayedEvents: [
-        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "门槛新增末行" }] } },
-        { type: "agent_settled" },
+      eventStages: [
+        { gate: "threshold", events: [
+          { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "门槛新增末行" }] } },
+          ...(nearTail ? [] : [{ type: "agent_settled" }]),
+        ] },
+        ...(nearTail ? [{ gate: "threshold-next", events: [
+          { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "门槛再次追加末行" }] } },
+          { type: "agent_settled" },
+        ] }] : []),
       ],
-    },
+    })),
     {
       match: "prompt",
       matchMessage: "长过程折叠样例",
@@ -520,7 +526,7 @@ app.get("/api/_e2e/drop-sockets", async () => {
 
 app.post<{ Params: { id: string; gate: string } }>("/api/_e2e/release/:id/:gate", async (request, reply) => {
   const { id, gate } = request.params;
-  if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume", "reconnect", "reconnect-final", "threshold"].includes(gate)) return reply.code(400).send();
+  if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume", "reconnect", "reconnect-final", "threshold", "threshold-next"].includes(gate)) return reply.code(400).send();
   writeFileSync(join(fakeSessionDir, `${id}.jsonl.${gate}.release`), "");
   return { released: true };
 });

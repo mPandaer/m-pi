@@ -22,6 +22,8 @@ export interface VirtualEntriesProps {
   onToggle(id: string, open: boolean): void;
   /** ChatView 的滚动容器，虚拟列表与自动贴底共用。 */
   scrollRef: RefObject<HTMLElement | null>;
+  /** 普通列表切换时带入的行尺寸，保留实际滚动范围。 */
+  initialMeasurements?: VirtualItem[];
   isTouchScrolling?: () => boolean;
   /** 外层按行 id 请求挂载时使用。 */
   controllerRef?: RefObject<VirtualEntriesController | null>;
@@ -37,14 +39,17 @@ export function VirtualEntries({
   expanded,
   onToggle,
   scrollRef,
+  initialMeasurements,
   isTouchScrolling,
   controllerRef,
   onOpenPath,
   onContentResize,
   onWindowChange,
 }: VirtualEntriesProps) {
+  const seeded = useRef(initialMeasurements !== undefined);
   const virtualizer = useVirtualizer({
     count: rows.length,
+    ...(initialMeasurements === undefined ? {} : { initialMeasurementsCache: initialMeasurements }),
     getScrollElement: () => scrollRef.current,
     // 读取现有偏移以渲染初始窗口。所有虚拟化写入仍受触屏所有权约束。
     initialOffset: () => scrollRef.current?.scrollTop ?? 0,
@@ -91,7 +96,8 @@ export function VirtualEntries({
   // 首帧挂载时滚动容器的 ref 还没挂上（React 先跑子组件的 layout effect），
   // 虚拟列表会按 0 高度算出空区间；主动测量一次触发重渲染，长会话直接打开也能出首批行。
   useEffect(() => {
-    virtualizer.measure();
+    // 清除缓存会让刚交接的实测高度退回估算值。
+    if (!seeded.current) virtualizer.measure();
   }, [virtualizer]);
 
   useEffect(() => {

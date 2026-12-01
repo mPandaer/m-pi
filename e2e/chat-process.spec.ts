@@ -977,57 +977,95 @@ test.describe("触屏滚动", () => {
 test.describe("触屏滚动跨门槛", () => {
   test.use({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
 
-  test("拖动时追加第 201 条，虚拟化后仍在同一行和偏移", async ({ page }) => {
-    const frames = captureServerFrames(page);
-    await login(page);
-    await page.getByRole("button", { name: "打开项目列表" }).tap();
-    await ensureProject(page);
-    const sessionId = await newTrackedSession(page);
-    await send(page, "触屏虚拟化门槛样例");
-    const feed = page.getByTestId("chat-scroll");
-    const normal = feed.getByTestId("chat-entries");
-    await expect(normal.getByText("门槛历史 198", { exact: true })).toBeVisible();
-    const heights = await normal.locator("[data-chat-row-id]").evaluateAll((elements) =>
-      elements.map((el) => el.getBoundingClientRect().height));
-    expect(Math.max(...heights) - Math.min(...heights)).toBeGreaterThan(30);
-    await scrollTo(page, 3840);
-    await expect(page.getByRole("button", { name: "回到底部" })).toBeVisible();
-    const cdp = await page.context().newCDPSession(page);
-    const trace = await observeTouchScroll(feed);
-    try {
-      const box = (await feed.boundingBox())!;
-      const x = Math.round(box.x + box.width / 2);
-      const y = Math.round(box.y + box.height / 2);
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-      for (const distance of [30, 60, 90, 120]) {
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - distance }] });
+  for (const nearTail of [false, true]) {
+    test(`${nearTail ? "靠近底部" : "历史中部"}拖动时追加第 201 条，虚拟化后仍在同一行和偏移`, async ({ page }) => {
+      const frames = captureServerFrames(page);
+      await login(page);
+      await page.getByRole("button", { name: "打开项目列表" }).tap();
+      await ensureProject(page);
+      const sessionId = await newTrackedSession(page);
+      await send(page, nearTail ? "触屏虚拟化门槛尾部样例" : "触屏虚拟化门槛样例");
+      const feed = page.getByTestId("chat-scroll");
+      const normal = feed.getByTestId("chat-entries");
+      await expect(normal.getByText("门槛历史 198", { exact: true })).toBeVisible();
+      const heights = await normal.locator("[data-chat-row-id]").evaluateAll((elements) =>
+        elements.map((el) => el.getBoundingClientRect().height));
+      expect(Math.max(...heights) - Math.min(...heights)).toBeGreaterThan(30);
+      // 空的执行过程计入原始条目数，但不渲染成行。
+      expect(heights).toHaveLength(199);
+      const distanceFromBottom = () => feed.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+      if (nearTail) {
+        for (const height of heights.slice(-6)) expect(Math.abs(height - 180)).toBeLessThanOrEqual(12);
+        await scrollTo(page, await feed.evaluate((el) => el.scrollHeight - el.clientHeight - 350));
+        expect(await distanceFromBottom()).toBe(350);
+      } else {
+        await scrollTo(page, 3840);
       }
-      await expect.poll(() => feed.evaluate((el) => el.scrollTop)).toBeGreaterThan(3900);
-      const reading = await anchorRow(page);
-      const marker = frames.length;
-      const released = await page.evaluate(async (id) => (
-        await fetch(`/api/_e2e/release/${id}/threshold`, { method: "POST" })
-      ).ok, sessionId);
-      expect(released).toBe(true);
-      await expect.poll(() => frames.slice(marker).some((frame) => frame.type === "patch" && frame.sessionId === sessionId
-        && frame.ops.some((op) => "entry" in op && op.entry.text === "门槛新增末行"))).toBe(true);
-      await expect(page.getByTestId("composer").getByRole("button", { name: "停止" })).toHaveCount(0);
-      expect.soft(await trace.evaluate((log) => log.writes), "接触期间没有程序写入").toEqual([]);
-      const during = await anchorRow(page);
-      expect.soft(during.id, "追加时保留可见行").toBe(reading.id);
-      expect.soft(Math.abs(during.top - reading.top), "追加时保留行偏移").toBeLessThanOrEqual(2);
+      const back = page.getByRole("button", { name: "回到底部" });
+      await expect(back).toBeVisible();
+      const startTop = await feed.evaluate((el) => el.scrollTop);
+      const requestAppend = async (gate: string, text: string) => {
+        const marker = frames.length;
+        const released = await page.evaluate(async ({ id, gate }) => (
+          await fetch(`/api/_e2e/release/${id}/${gate}`, { method: "POST" })
+        ).ok, { id: sessionId, gate });
+        expect(released).toBe(true);
+        await expect.poll(() => frames.slice(marker).some((frame) => frame.type === "patch" && frame.sessionId === sessionId
+          && frame.ops.some((op) => "entry" in op && op.entry.text === text))).toBe(true);
+      };
+      const stop = page.getByTestId("composer").getByRole("button", { name: "停止" });
+      const cdp = await page.context().newCDPSession(page);
+      const trace = await observeTouchScroll(feed);
+      try {
+        const box = (await feed.boundingBox())!;
+        const x = Math.round(box.x + box.width / 2);
+        const y = Math.round(box.y + box.height / 2);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        for (const distance of [30, 60, 90, 120]) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - distance }] });
+        }
+        await expect.poll(() => feed.evaluate((el) => el.scrollTop)).toBeGreaterThan(startTop + 60);
+        if (nearTail) {
+          const distance = await distanceFromBottom();
+          expect(distance).toBeGreaterThan(200);
+          expect(distance).toBeLessThan(280);
+        }
+        const reading = await anchorRow(page);
+        await requestAppend("threshold", "门槛新增末行");
+        await expect(normal.getByText("门槛新增末行", { exact: true })).toBeAttached();
+        await expect(normal.locator("[data-chat-row-id]")).toHaveCount(200);
+        expect.soft(await feed.getByTestId("virtual-entries").count()).toBe(0);
+        if (!nearTail) await expect(stop).toHaveCount(0);
+        expect.soft(await trace.evaluate((log) => log.writes), "接触期间没有程序写入").toEqual([]);
+        const during = await anchorRow(page);
+        expect.soft(during.id, "追加时保留可见行").toBe(reading.id);
+        expect.soft(Math.abs(during.top - reading.top), "追加时保留行偏移").toBeLessThanOrEqual(2);
 
-      // 取消触点后不发起甩动，切换前读到的行就是应当保留的行。
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
-      await expect(feed.getByTestId("virtual-entries")).toBeAttached();
-      await expect.poll(async () => {
-        const after = await anchorRow(page);
-        return after.id === reading.id ? Math.abs(after.top - reading.top) : Number.POSITIVE_INFINITY;
-      }, { timeout: 1500, message: "虚拟化后保留可见行与偏移" }).toBeLessThanOrEqual(2);
-    } finally {
-      await trace.evaluate((log) => log.stop());
-      await trace.dispose();
-      await cdp.detach();
-    }
-  });
+        // 取消触点后不发起甩动，切换前读到的行就是应当保留的行。
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+        await expect(feed.getByTestId("virtual-entries")).toBeAttached();
+        const expectReading = async (message: string) => {
+          await expect(async () => {
+            const after = await anchorRow(page);
+            expect(after.id).toBe(reading.id);
+            expect(Math.abs(after.top - reading.top)).toBeLessThanOrEqual(2);
+          }, message).toPass({ timeout: 1500 });
+        };
+        await expectReading("虚拟化后保留可见行与偏移");
+        if (nearTail) {
+          await expect(back).toBeVisible();
+          await requestAppend("threshold-next", "门槛再次追加末行");
+          await expect(feed.getByText("门槛再次追加末行", { exact: true })).toBeAttached();
+          await expect(stop).toHaveCount(0);
+          await expectReading("再次追加后保留可见行与偏移");
+          await expect(back).toBeVisible();
+          expect(await distanceFromBottom()).toBeGreaterThan(24);
+        }
+      } finally {
+        await trace.evaluate((log) => log.stop());
+        await trace.dispose();
+        await cdp.detach();
+      }
+    });
+  }
 });
