@@ -69,6 +69,7 @@ const LONG_HISTORY = Array.from({ length: 205 }, (_, i) => ({
  */
 const scenario = {
   version: "1.6.0",
+  mutableModelState: true,
   // 让假 pi 像真实 pi 一样把这一轮的会话条目落进会话文件：停止后重开能重建历史。
   persistHistory: true,
   historyDir: fakeSessionDir,

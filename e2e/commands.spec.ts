@@ -91,3 +91,25 @@ test("命令面板、模型选择器、终端命令提示与扩展确认", async
   await extensionDialog.getByRole("button", { name: "确认" }).click();
   await expect(page.getByText("扩展已确认")).toBeVisible({ timeout: 10_000 });
 });
+
+test("150px 高的模型面板可滚动切换模型和思考强度", async ({ page }) => {
+  await login(page);
+  await ensureProject(page);
+  await newSession(page);
+  await page.setViewportSize({ width: 390, height: 150 });
+
+  const trigger = page.getByTestId("composer-model");
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "模型与思考级别" });
+  const current = dialog.getByRole("option", { name: /anthropic\/claude-sonnet-4/ });
+  await current.scrollIntoViewIfNeeded();
+  await expect(current).toBeInViewport({ ratio: 0.5 });
+  const next = dialog.getByRole("option", { name: /openai\/gpt-5/ });
+  await next.click();
+  await expect(next).toHaveAttribute("data-current", "true");
+  await expect(trigger).toContainText("openai/gpt-5");
+
+  await dialog.getByRole("slider", { name: "思考强度" }).scrollIntoViewIfNeeded();
+  await dialog.getByRole("button", { name: "high" }).click();
+  await expect(trigger).toContainText("high");
+});

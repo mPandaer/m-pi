@@ -246,6 +246,10 @@ function handleCommand(command) {
   }
   const step = steps.find((candidate) => matchesStep(candidate, command));
   if (step !== undefined && step.repeat !== true) step.consumed = true;
+  if (scenario.mutableModelState === true && step?.error === undefined) {
+    if (command.type === "set_model") state.model = { provider: command.provider, id: command.modelId };
+    if (command.type === "set_thinking_level") state.thinkingLevel = command.level;
+  }
   if (command.type === "prompt") activePromptStep = step ?? null;
   // 用户消息只在 pi 真的把这一轮交给 agent 时落盘：扩展处理（handled）不写会话文件。
   const disposition = step?.response?.disposition ?? defaultData("prompt").disposition;

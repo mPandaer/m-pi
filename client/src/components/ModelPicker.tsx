@@ -390,7 +390,8 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
           error === null ? <p className="px-3 py-6 text-sm text-[var(--mpi-muted)]">正在加载模型状态…</p> : null
         ) : (
           <>
-            <div className={`flex min-h-0 flex-1 flex-col ${narrow ? "" : "max-h-64"}`}>
+            {/* 矮视口由面板外层滚动，给搜索框和至少一行模型保留空间。 */}
+            <div className={`flex min-h-28 flex-1 flex-col ${narrow ? "" : "max-h-64"}`}>
               <ModelList
                 models={models}
                 query={query}
