@@ -670,30 +670,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         // 从这里到 view-rebuilt 没有 await。按线上顺序合并启动事件，整个新视图只由快照发布。
         const staged = startup;
         startup = undefined;
-        const messages = matchStartupMessages(staged.slice(0, historyBoundary), history.entries, rebuilt);
-        const turns = new Map<PiLine, ChatEntry>();
-        const turnById = new Map(rebuilt.filter((entry) => entry.type === "turn").map((turn) => [turn.id, turn]));
-        let start: PiLine | undefined;
-        let matchingTurn: ChatEntry | undefined;
-        let ambiguous = false;
-        for (const line of staged) {
-          if (line.kind !== "event") continue;
-          if (line.name === "agent_start" || line.name === "agent_settled") {
-            if (start !== undefined && matchingTurn !== undefined && !ambiguous) turns.set(start, matchingTurn);
-            start = line.name === "agent_start" ? line : undefined;
-            matchingTurn = undefined;
-            ambiguous = false;
-          }
-          const turn = turnById.get(messages.get(line)?.turnId ?? "");
-          if (start !== undefined && turn !== undefined) {
-            if (matchingTurn !== undefined && turn !== matchingTurn && !ambiguous) {
-              ambiguous = true;
-              console.warn(`[m-pi] 启动事件跨多个历史轮次，会话 ${id} 保留独立运行状态`);
-            }
-            matchingTurn = turn;
-          }
-        }
-        if (start !== undefined && matchingTurn !== undefined && !ambiguous) turns.set(start, matchingTurn);
+        const { messages, turns } = matchStartupMessages(staged.slice(0, historyBoundary), history.entries, rebuilt);
 
         session.pendingOps = [];
         session.view = createViewState();
@@ -703,12 +680,20 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.replayingStartup = true;
         try {
           const persistedIds = new Set(history.entries.map((entry) => entry.id));
-          for (const line of staged) {
+          for (const [index, line] of staged.entries()) {
             if (line.kind === "event" && line.name === "entry_appended") {
               const id = record(line.data.entry)?.id;
               if (typeof id === "string" && persistedIds.has(id)) continue;
             }
-            handleLine(session, line, { persistedMessage: messages.get(line), persistedTurn: turns.get(line) });
+            const persistedMessage = messages.get(line);
+            if (line.kind === "event" && line.name === "message_end" && persistedMessage === undefined) {
+              const role = (record(line.data.message) ?? record(line.data.entry))?.role;
+              if (role === "user" || (role === "assistant" &&
+                (index < historyBoundary || session.view.currentTurnId === null))) {
+                console.warn(`[m-pi] 启动 ${role} 消息无法与历史对齐，会话 ${id} 保留回放消息`);
+              }
+            }
+            handleLine(session, line, { persistedMessage, persistedTurn: turns.get(line) });
           }
         } finally {
           session.replayingStartup = false;

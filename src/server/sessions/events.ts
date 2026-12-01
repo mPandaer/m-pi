@@ -484,7 +484,16 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
     case "message_end": {
       const message = record(data.message) ?? record(data.entry);
       if (message === null) return [];
-      if (message.role === "user") return confirmUserMessage(state, message);
+      if (message.role === "user") {
+        if (startup === undefined) return confirmUserMessage(state, message);
+        if (startup.persistedMessage !== undefined) return [];
+        // 重建时没有 Web prompt，无法确认归属的用户消息独立保留。
+        const entry: ChatEntry = {
+          id: `user-${randomUUID()}`, type: "user", text: text(message.content ?? message.text),
+        };
+        upsertEntry(state, entry);
+        return [{ op: "entry.upsert", entry: { ...entry } }];
+      }
       if (message.role !== "assistant") return [];
       const ops: PatchOp[] = [];
       // 真实 pi 的失败 assistant 消息 content 为空，错误在 stopReason/errorMessage 上。

@@ -1954,7 +1954,7 @@ it("显式重连等待 get_commands 时，发送只在重建后落地一次且�
 
 it.each([true, false])("重建合并自主运行与扩展请求，历史已含回复=%s", async (saved) => {
   const sessionFile = "/tmp/fake-reconnect-startup.jsonl";
-  const message = { role: "assistant", content: [{ type: "text", text: "启动回复" }], stopReason: "stop" };
+  const message = { role: "assistant", content: [{ type: "text", text: "启动回复" }], stopReason: "stop", timestamp: 1767225601000 };
   const ctx = context({ scenario: {
     state: { sessionFile },
     callsFile: "calls.jsonl",
@@ -2004,6 +2004,58 @@ it.each([true, false])("重建合并自主运行与扩展请求，历史已含�
     });
   } finally {
     unsubscribe();
+    await ctx.manager.shutdown();
+  }
+});
+
+function startupReplayContext(history: Array<Record<string, unknown>>, events: Array<Record<string, unknown>>) {
+  const sessionFile = "/tmp/fake-startup-replay.jsonl";
+  const ctx = context({ scenario: {
+    state: { sessionFile },
+    steps: [{ match: "get_entries", response: { entries: history }, events, oneChunk: true }],
+  } });
+  insertSession(ctx.db, {
+    id: "startup", sessionFile, projectPath: ctx.projectPath,
+    title: "t", createdAt: "2026-01-01T00:00:00.000Z", lastActivityAt: "2026-01-01T00:00:00.000Z",
+  });
+  return ctx;
+}
+
+it.each([1767225601001, undefined, 1767225601000])("启动回放保留已完成轮次之后的同文自主回复（时间戳 %s）", async (timestamp) => {
+  const old = { role: "assistant", content: "同文回复", stopReason: "stop", timestamp: 1767225601000 };
+  const history = [{ id: "old", type: "message", message: old }];
+  // 相同时间戳的两个历史候选使证据产生歧义。
+  if (timestamp === old.timestamp) history.unshift({ id: "other", type: "message", message: old });
+  const ctx = startupReplayContext(history, [
+    { type: "agent_start" },
+    { type: "message_end", message: { ...old, timestamp } },
+    { type: "agent_settled" },
+  ]);
+  try {
+    const opened = await ctx.manager.open("startup");
+    const replies = opened.entries.filter((entry) => entry.type === "assistant");
+    expect(replies.map(({ text }) => text)).toEqual(history.map(() => "同文回复").concat("同文回复"));
+    expect(replies.filter(({ id }) => id === "old")).toHaveLength(1);
+    expect(replies.at(-1)!.turnId).toBeDefined();
+    expect(replies.at(-1)!.turnId).not.toBe("turn-old");
+    expect(opened.entries.find(({ id }) => id === "turn-old")?.turnState).toBe("completed");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("启动回放保留无可归属的用户消息并记诊断", async () => {
+  const ctx = startupReplayContext([], [
+    { type: "message_end", message: { role: "user", content: [{ type: "text", text: "自主输入" }] } },
+  ]);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const opened = await ctx.manager.open("startup");
+    expect(opened.entries).toEqual([expect.objectContaining({ type: "user", text: "自主输入" })]);
+    expect(opened.entries[0]!.turnId).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/启动.*user.*startup/));
+  } finally {
+    warn.mockRestore();
     await ctx.manager.shutdown();
   }
 });

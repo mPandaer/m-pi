@@ -262,43 +262,73 @@ export async function readHistory(
 }
 
 /**
- * `message_end` 没有持久 ID。只把历史响应之前收到的消息与当前历史末尾按顺序对齐，
- * 用角色、内容（包括工具调用 ID）与终止原因核对。较早轮次里的同文回复不能算命中。
+ * 按消息身份对齐启动窗口。pi 会把同一消息（含原始 timestamp）写入历史，
+ * 但 message_end 没有持久 ID。同文、缺失或有歧义的时间戳都不足以去重。
  */
 export function matchStartupMessages(
   lines: readonly PiLine[], history: readonly PiEntry[], rebuilt: readonly ChatEntry[],
-): Map<PiLine, ChatEntry> {
+): { messages: Map<PiLine, ChatEntry>; turns: Map<PiLine, ChatEntry> } {
   const comparable = (message: UnknownRecord | null) => {
     if (message?.role !== "user" && message?.role !== "assistant") return null;
+    if (typeof message.timestamp !== "number" || !Number.isFinite(message.timestamp)) return null;
     const content = message.content ?? message.text;
     return {
-      role: message.role,
+      key: `${message.role}:${message.timestamp}`,
       content: typeof content === "string" ? [{ type: "text", text: content }] : content,
       stopReason: message.stopReason,
     };
   };
-  const persisted = history.flatMap((entry) => {
+  const persisted = new Map<string, { id: string; message: NonNullable<ReturnType<typeof comparable>> } | null>();
+  for (const entry of history) {
     const message = comparable(messageOf(entry));
-    return message === null ? [] : [{ id: entry.id, message }];
-  });
-  const observed = lines.flatMap((line) => {
-    if (line.kind !== "event" || line.name !== "message_end") return [];
-    const message = comparable(record(line.data.message) ?? record(line.data.entry));
-    return message === null ? [] : [{ line, message }];
-  });
-  const byId = new Map(rebuilt.map((entry) => [entry.id, entry]));
-  const matches = new Map<PiLine, ChatEntry>();
-  // pi 按相同次序发出消息结束事件并追加历史。用前缀对历史后缀，只消费每条持久消息一次。
-  for (let length = Math.min(observed.length, persisted.length); length > 0; length -= 1) {
-    const tail = persisted.slice(-length);
-    if (!tail.every(({ message }, index) => isDeepStrictEqual(message, observed[index]!.message))) continue;
-    tail.forEach(({ id }, index) => {
-      const entry = byId.get(id);
-      if (entry !== undefined) matches.set(observed[index]!.line, entry);
-    });
-    break;
+    if (message !== null) persisted.set(message.key, persisted.has(message.key) ? null : { id: entry.id, message });
   }
-  return matches;
+  type ObservedMessage = { line: PiLine; message: NonNullable<ReturnType<typeof comparable>> };
+  const observed = new Map<string, number>();
+  const groups = new Map<PiLine, ObservedMessage[]>();
+  let group: ObservedMessage[] | undefined;
+  for (const line of lines) {
+    if (line.kind !== "event") continue;
+    if (line.name === "agent_start") {
+      group = [];
+      groups.set(line, group);
+    } else if (line.name === "agent_settled") {
+      group = undefined;
+    } else if (line.name === "message_end") {
+      const message = comparable(record(line.data.message) ?? record(line.data.entry));
+      if (message === null) continue;
+      observed.set(message.key, (observed.get(message.key) ?? 0) + 1);
+      group?.push({ line, message });
+    }
+  }
+
+  const byId = new Map(rebuilt.map((entry) => [entry.id, entry]));
+  const candidates = [...groups].map(([start, group]) => {
+    const matches = group.flatMap(({ line, message }) => {
+      const saved = persisted.get(message.key);
+      if (observed.get(message.key) !== 1 || saved == null || !isDeepStrictEqual(saved.message, message)) return [];
+      const entry = byId.get(saved.id);
+      return entry?.turnId === undefined ? [] : [{ line, entry }];
+    });
+    const turnIds = new Set(matches.map(({ entry }) => entry.turnId!));
+    return { start, matches, turnIds };
+  });
+  // 同一启动边界只对应一条历史轮次，历史轮次也不能被两个启动边界认领。
+  const claims = new Map<string, number>();
+  for (const { turnIds } of candidates) {
+    for (const id of turnIds) claims.set(id, (claims.get(id) ?? 0) + 1);
+  }
+  const messages = new Map<PiLine, ChatEntry>();
+  const turns = new Map<PiLine, ChatEntry>();
+  for (const { start, matches, turnIds } of candidates) {
+    if (turnIds.size !== 1) continue;
+    const id = matches[0]!.entry.turnId!;
+    const turn = byId.get(id);
+    if (claims.get(id) !== 1 || turn === undefined) continue;
+    turns.set(start, turn);
+    for (const { line, entry } of matches) messages.set(line, entry);
+  }
+  return { messages, turns };
 }
 
 /** 重建历史时的一轮运行：条目 id 就是本轮 turnId，状态在最后按终止原因收束。 */
