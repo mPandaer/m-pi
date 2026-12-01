@@ -155,6 +155,7 @@ interface RpcSession {
   hasReloadHelper: boolean;
   /** 最近一次成功解析的上下文占用；从未取到时不设置。 */
   contextUsage?: ContextUsage | null;
+  statsRequest?: { proc: PiProcess; promise: Promise<UnknownRecord> };
   statsInFlight?: boolean;
   statsDirty?: boolean;
   /** 停止请求等待 pi 的 `agent_settled`；收到确认或进程退出时解除。 */
@@ -374,6 +375,18 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return session.state;
   };
 
+  /** 后台刷新和 /session 共用当前进程在飞的统计请求。 */
+  const requestStatsOnce = (session: RpcSession, proc: PiProcess): Promise<UnknownRecord> => {
+    const pending = session.statsRequest;
+    if (pending?.proc === proc) return pending.promise;
+
+    const promise = requestSessionStats(proc.client).finally(() => {
+      if (session.statsRequest?.promise === promise) session.statsRequest = undefined;
+    });
+    session.statsRequest = { proc, promise };
+    return promise;
+  };
+
   /**
    * 取一次上下文统计。同一会话只允许一个请求在飞；飞行中的重复触发只记脏标记，
    * 结束后补一次。回包前校验进程与会话仍有效，迟到的旧进程统计直接丢弃。
@@ -388,7 +401,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
     session.statsInFlight = true;
     try {
-      const stats = await requestSessionStats(proc.client);
+      const stats = await requestStatsOnce(session, proc);
       if (sessions.get(session.id) !== session || session.proc !== proc || proc.exited) return;
       const usage = parseContextUsage(stats.contextUsage);
       // 解析失败或字段缺失：保留上一次已知值，不产生错误 UI。
@@ -1457,7 +1470,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const session = await ensureRunning(sessionId);
       const proc = session.proc;
       if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
-      return requestSessionStats(proc.client);
+      return requestStatsOnce(session, proc);
     },
 
     async getModelState(sessionId) {

@@ -2793,6 +2793,39 @@ it("agent_settled 后刷新 contextUsage，回包缺失时保留旧值", async (
   }
 });
 
+it("open 与 getSessionStats 共享在飞请求，保留原始回包和后台补发", async () => {
+  const stats = { contextUsage: { tokens: 100, contextWindow: 1000 }, totalTokens: 250 };
+  const refreshedUsage = { tokens: 200, contextWindow: 1000, percent: 20 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", responseDelayMs: 80, response: stats },
+      { match: "get_session_stats", repeat: true, responseDelayMs: 80,
+        response: { contextUsage: refreshedUsage } },
+    ],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const [, rawStats] = await Promise.all([
+      ctx.manager.open(session.id),
+      ctx.manager.getSessionStats(session.id),
+      // 首次统计在飞时再次打开，触发一次后台补发。
+      ctx.manager.open(session.id),
+    ]);
+    await vi.waitFor(() => {
+      expect(ctx.manager.getSnapshot(session.id)!.state.contextUsage).toEqual(refreshedUsage);
+    });
+    const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
+      .trim().split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line) as { method: string });
+    expect(calls.filter((call) => call.method === "get_session_stats").length).toBeLessThanOrEqual(2);
+    expect(rawStats).toEqual(stats);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
 it("同一会话同时只允许一个统计请求在飞，重复触发只补一次", async () => {
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
