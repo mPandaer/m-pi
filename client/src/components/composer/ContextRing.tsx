@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import type { JSX } from "react";
 import type { ContextUsage } from "@shared/session.js";
 
@@ -33,11 +33,10 @@ function nonNegativeFinite(value: number | null): number | null {
 
 export function ContextRing({ usage }: ContextRingProps): JSX.Element | null {
   const tooltipId = useId();
-  const touch = useRef(false);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [clickedOpen, setClickedOpen] = useState(false);
-  const expanded = hovered || focused || clickedOpen;
+  const [explicit, setExplicit] = useState<boolean | null>(null);
+  const expanded = explicit ?? (hovered || focused);
   if (usage === undefined || usage === null) return null;
   const { contextWindow } = usage;
   if (!Number.isFinite(contextWindow) || contextWindow <= 0) return null;
@@ -66,26 +65,27 @@ export function ContextRing({ usage }: ContextRingProps): JSX.Element | null {
         aria-expanded={expanded}
         aria-describedby={expanded ? tooltipId : undefined}
         onPointerEnter={(event) => {
-          if (event.pointerType !== "touch") setHovered(true);
+          if (event.pointerType === "mouse") setHovered(true);
         }}
-        onPointerLeave={() => setHovered(false)}
+        onPointerLeave={(event) => {
+          setHovered(false);
+          // 触屏或笔的 pointerleave 可能早于 click，不能重置点按状态。
+          if (event.pointerType === "mouse") setExplicit(null);
+        }}
         onPointerDown={(event) => {
-          touch.current = event.pointerType === "touch";
-          if (touch.current) {
+          if (event.pointerType !== "mouse") {
             setHovered(false);
             setFocused(false);
           }
         }}
         onFocus={() => {
-          // 触屏点击可能保留焦点，提示的开合由点击状态决定。
-          if (!touch.current) setFocused(true);
+          if (explicit === null) setFocused(true);
         }}
         onBlur={() => {
-          touch.current = false;
           setFocused(false);
-          setClickedOpen(false);
+          setExplicit(null);
         }}
-        onClick={() => setClickedOpen((value) => !value)}
+        onClick={() => setExplicit((value) => value === true ? false : true)}
         className="inline-flex size-[22px] items-center justify-center rounded-full text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--mpi-focus)]"
       >
         <svg aria-hidden="true" viewBox="0 0 22 22" className={`size-[18px] ${waiting ? "opacity-40" : ""}`}>

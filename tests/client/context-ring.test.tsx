@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it } from "vitest";
 import { ContextRing, formatTokens } from "../../client/src/components/composer/ContextRing.js";
@@ -76,6 +76,63 @@ it("鼠标悬停和键盘聚焦时，展开状态与 tooltip 可见性一致", a
   await user.tab();
   expect(ring).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+});
+
+it("鼠标点击两次收起，悬停与焦点不再接管", async () => {
+  const user = userEvent.setup();
+  render(<ContextRing usage={{ tokens: 50000, contextWindow: 200000, percent: 25 }} />);
+  const ring = screen.getByRole("button", { name: /上下文/ });
+  await user.hover(ring);
+  await user.click(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  await user.click(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  await user.unhover(ring);
+  await user.hover(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+});
+
+it("触控笔点按按点按语义开合并清除悬停/焦点接管", () => {
+  render(<ContextRing usage={{ tokens: 50000, contextWindow: 200000, percent: 25 }} />);
+  const ring = screen.getByRole("button", { name: /上下文/ });
+  fireEvent.focus(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  fireEvent.pointerDown(ring, { pointerType: "pen", button: 0 });
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+  fireEvent.click(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  fireEvent.pointerDown(ring, { pointerType: "pen", button: 0 });
+  fireEvent.click(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+});
+
+it("触控笔离开早于 click 时仍能连续点开点关", () => {
+  render(<ContextRing usage={{ tokens: 50000, contextWindow: 200000, percent: 25 }} />);
+  const ring = screen.getByRole("button", { name: /上下文/ });
+  for (const expanded of ["true", "false"]) {
+    fireEvent.pointerDown(ring, { pointerType: "pen", button: 0 });
+    fireEvent.pointerUp(ring, { pointerType: "pen", button: 0 });
+    fireEvent.pointerOut(ring, { pointerType: "pen" });
+    fireEvent.click(ring);
+    expect(ring).toHaveAttribute("aria-expanded", expanded);
+  }
+});
+
+it("鼠标离开清除点击打开状态并恢复悬停开合", async () => {
+  const user = userEvent.setup();
+  render(<ContextRing usage={{ tokens: 50000, contextWindow: 200000, percent: 25 }} />);
+  const ring = screen.getByRole("button", { name: /上下文/ });
+  await user.hover(ring);
+  // 单独触发 click，不让浏览器焦点掩盖 pointerleave 的复位效果。
+  fireEvent.click(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  await user.unhover(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+  await user.hover(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  await user.unhover(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "false");
 });
 
 it("超出预算时保留真实百分比，只有进度弧截到 100%", async () => {
