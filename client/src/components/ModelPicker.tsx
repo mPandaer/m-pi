@@ -10,7 +10,7 @@ import {
   setNewSessionDefault,
 } from "../lib/api.js";
 import { useSessionStore } from "../store/session.js";
-import { ModelList, modelKey, type ModelGroup } from "./model-picker/ModelList.js";
+import { ModelList, modelKey } from "./model-picker/ModelList.js";
 import { ThinkingLevelList } from "./model-picker/ThinkingLevelList.js";
 
 export interface ModelAnchor {
@@ -87,35 +87,6 @@ function levelInfoFor(model: ModelOption | null, state: ModelState | null): Leve
   return { levels: deriveThinkingLevels(model), supported: true };
 }
 
-function buildModelGroups(state: ModelState): ModelGroup[] {
-  const byProvider = new Map<string, ModelOption[]>();
-  for (const model of modelsOf(state)) {
-    const list = byProvider.get(model.provider);
-    if (list === undefined) byProvider.set(model.provider, [model]);
-    else list.push(model);
-  }
-
-  const infos = new Map<string, ModelProviderInfo>(
-    providersOf(state).map((provider) => [provider.id, provider]),
-  );
-  const managed = providersOf(state).filter((provider) => provider.managed);
-  const external = providersOf(state)
-    .filter((provider) => !provider.managed)
-    .sort((a, b) => a.id.localeCompare(b.id));
-  const ordered = [...managed, ...external].map((provider) => provider.id);
-  const ids = [
-    ...ordered.filter((id) => byProvider.has(id)),
-    ...[...byProvider.keys()]
-      .filter((id) => !ordered.includes(id))
-      .sort((a, b) => a.localeCompare(b)),
-  ];
-
-  return ids.map((id) => ({
-    provider: infos.get(id) ?? { id, managed: false },
-    models: byProvider.get(id)!,
-  }));
-}
-
 function providersOf(state: ModelState): ModelProviderInfo[] {
   return Array.isArray(state.providers) ? state.providers : [];
 }
@@ -132,9 +103,19 @@ function matchesQuery(state: ModelState, model: ModelOption, query: string): boo
 }
 
 function visibleModels(state: ModelState, query: string): ModelOption[] {
-  return buildModelGroups(state)
-    .flatMap((group) => group.models)
-    .filter((model) => matchesQuery(state, model, query));
+  const managedOrder = [
+    ...providersOf(state).filter((provider) => provider.managed),
+    ...providersOf(state).filter((provider) => !provider.managed).sort((a, b) => a.id.localeCompare(b.id)),
+  ].map((provider) => provider.id);
+  const order = new Map(managedOrder.map((id, index) => [id, index] as const));
+  return modelsOf(state)
+    .filter((model) => matchesQuery(state, model, query))
+    .sort((a, b) => {
+      const left = order.get(a.provider) ?? Number.MAX_SAFE_INTEGER;
+      const right = order.get(b.provider) ?? Number.MAX_SAFE_INTEGER;
+      if (left !== right) return left - right;
+      return a.provider.localeCompare(b.provider);
+    });
 }
 
 export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
@@ -240,27 +221,18 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     };
   }, [onClose]);
 
+  const models = useMemo(() => state === null ? [] : visibleModels(state, query), [state, query]);
+
   // 状态加载/回执变化后，保证高亮项仍存在。
   useEffect(() => {
     if (state === null) return;
-    const models = visibleModels(state, query);
     const keys = models.map((model) => modelKey(model));
     if (highlightedRef.current !== null && keys.includes(highlightedRef.current)) return;
     const current = state.current ?? null;
     const currentKey = current === null ? null : modelKey(current);
     const next = currentKey !== null && keys.includes(currentKey) ? currentKey : keys[0] ?? null;
     highlight(next);
-  }, [state, query]);
-
-  const groups: ModelGroup[] = useMemo(() => {
-    if (state === null) return [];
-    return buildModelGroups(state)
-      .map((group) => ({
-        provider: group.provider,
-        models: group.models.filter((model) => matchesQuery(state, model, query)),
-      }))
-      .filter((group) => group.models.length > 0);
-  }, [state, query]);
+  }, [state, models]);
 
   const highlightedModel: ModelOption | null = useMemo(() => {
     if (state === null || highlightedKey === null) return null;
@@ -287,7 +259,6 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   function selectModel(model: ModelOption): void {
     setError(null);
     highlight(modelKey(model));
-    if (narrow) setNarrowView("levels");
 
     const current = currentState();
     if (sameModel(current?.current ?? null, model)) return;
@@ -372,8 +343,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   }
 
   function moveModel(delta: number): void {
-    if (state === null) return;
-    const keys = visibleModels(state, query).map((model) => modelKey(model));
+    const keys = models.map((model) => modelKey(model));
     if (keys.length === 0) return;
     const index = highlightedRef.current === null ? -1 : keys.indexOf(highlightedRef.current);
     if (index < 0) {
@@ -391,7 +361,9 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   }
 
   function activateModel(): void {
-    if (highlightedModel !== null) selectModel(highlightedModel);
+    if (highlightedModel === null) return;
+    if (narrow) setNarrowView("levels");
+    selectModel(highlightedModel);
   }
 
   function activateLevel(): void {
@@ -453,7 +425,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
 
   const modelList = (
     <ModelList
-      groups={groups}
+      models={models}
       query={query}
       unavailableLabel={unavailableLabel}
       currentKey={currentModel === null ? null : modelKey(currentModel)}

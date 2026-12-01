@@ -124,38 +124,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("按供应商分组、显示前缀，选中模型后切换思考级别", async () => {
-  const { setModel, setThinkingLevel } = installMocks();
-  seed();
-  const user = userEvent.setup();
-  renderPicker();
-
-  expect(modelsList().getByText("relay/m0")).toBeInTheDocument();
-  expect(modelsList().getByText("relay/m1")).toBeInTheDocument();
-  expect(modelsList().getByText("other/m2")).toBeInTheDocument();
-  expect(modelsList().getByText("Relay")).toBeInTheDocument();
-  expect(modelsList().getByText("other")).toBeInTheDocument();
-
-  await user.click(screen.getByRole("option", { name: /relay\/m1/ }));
-  expect(setModel).toHaveBeenCalledWith("s1", "relay", "m1");
-
-  await user.click(await screen.findByRole("option", { name: "high" }));
-  expect(setThinkingLevel).toHaveBeenCalledWith("s1", "high");
-});
-
-it("非当前模型按 thinkingLevelMap 推导级别：null 隐藏、xhigh 需映射", async () => {
+it("平铺模型列表：顺序沿用供应商排序，每行显示 provider/modelId，无分组标题", () => {
   installMocks();
   seed();
-  const user = userEvent.setup();
   renderPicker();
 
-  // 鼠标悬停只移动高亮，不触发切换。
-  await user.hover(screen.getByRole("option", { name: /relay\/m1/ }));
+  const options = within(screen.getByRole("listbox", { name: "模型" })).getAllByRole("option");
+  expect(options.map((option) => option.getAttribute("data-model-key")))
+    .toEqual(["relay/m0", "relay/m1", "other/m2"]);
+  // 分组标题不再渲染。
+  expect(screen.queryByText("Relay")).toBeNull();
+  expect(screen.queryByText("other")).toBeNull();
+  // 每行主标题保留完整 key。
+  expect(options[0]).toHaveAccessibleName(/relay\/m0/);
+  expect(options[0]).toHaveTextContent("relay/m0");
+});
 
-  expect(screen.queryByRole("option", { name: "off" })).toBeNull();
-  expect(screen.queryByRole("option", { name: "xhigh" })).toBeNull();
-  expect(screen.getByRole("option", { name: "medium" })).toBeInTheDocument();
-  expect(screen.getByRole("option", { name: "high" })).toBeInTheDocument();
+it("接管供应商在前，外部供应商按 id 排序，同一供应商内保持原顺序", () => {
+  installMocks();
+  seed({
+    models: [M2, M1, { provider: "alpha", modelId: "m3" }, M0],
+    providers: [PROVIDERS[1]!, PROVIDERS[0]!, { id: "alpha", managed: false }],
+  });
+  renderPicker();
+
+  expect(modelsList().getAllByRole("option").map((option) => option.getAttribute("data-model-key")))
+    .toEqual(["relay/m1", "relay/m0", "alpha/m3", "other/m2"]);
+});
+
+it("悬停非当前模型只做视觉高亮，不触发切换", async () => {
+  const { setModel } = installMocks();
+  seed();
+  const user = userEvent.setup();
+  renderPicker();
+  await user.hover(screen.getByRole("option", { name: /relay\/m1/ }));
+  expect(setModel).not.toHaveBeenCalled();
 });
 
 it("高亮非当前模型时，思考级别不显示当前生效的 ✓", async () => {
@@ -217,13 +220,13 @@ it("搜索匹配供应商显示名、id 与模型显示名", async () => {
   const search = screen.getByLabelText("搜索模型");
 
   await user.type(search, "Other Two");
-  expect(modelsList().queryByText("relay/m0")).toBeNull();
-  expect(modelsList().getByText("other/m2")).toBeInTheDocument();
+  expect(modelsList().queryByRole("option", { name: /relay\/m0/ })).toBeNull();
+  expect(modelsList().getByRole("option", { name: /other\/m2/ })).toBeInTheDocument();
 
   await user.clear(search);
   await user.type(search, "relay");
-  expect(modelsList().getByText("relay/m0")).toBeInTheDocument();
-  expect(modelsList().queryByText("other/m2")).toBeNull();
+  expect(modelsList().getByRole("option", { name: /relay\/m0/ })).toBeInTheDocument();
+  expect(modelsList().queryByRole("option", { name: /other\/m2/ })).toBeNull();
 });
 
 it("键盘 ↑/↓ 选模型、←/→ 切栏、Enter 应用、Esc 关闭", async () => {
@@ -320,25 +323,26 @@ it("点击外部关闭浮层", async () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-it("移动端单栏：选模型后切到级别列表", async () => {
+it("窄屏面板仍是同一份模型列表，点击行立即切换", async () => {
   const originalWidth = window.innerWidth;
   act(() => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 375 });
   });
   try {
-    installMocks();
+    const { setModel } = installMocks();
     seed();
     const user = userEvent.setup();
     renderPicker();
+    await user.click(screen.getByRole("option", { name: /relay\/m1/ }));
+    expect(setModel).toHaveBeenCalledWith("s1", "relay", "m1");
+    expect(screen.getByRole("listbox", { name: "模型" })).toBeInTheDocument();
 
-    const model = screen.getByRole("option", { name: /relay\/m1/ });
-    await user.click(model);
-
-    expect(await screen.findByRole("option", { name: "high" })).toBeInTheDocument();
-    expect(screen.queryByRole("listbox", { name: "模型" })).toBeNull();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("listbox", { name: "思考级别" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "返回模型列表" }));
-    expect(modelsList().getByText("relay/m0")).toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("listbox", { name: "思考级别" })).toBeInTheDocument();
   } finally {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
   }
