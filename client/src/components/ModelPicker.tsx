@@ -11,7 +11,7 @@ import {
 } from "../lib/api.js";
 import { beginDefaultWrite } from "../lib/default-writes.js";
 import { useSessionStore } from "../store/session.js";
-import { ModelList, modelKey } from "./model-picker/ModelList.js";
+import { ModelList, modelIdentity, modelKey } from "./model-picker/ModelList.js";
 import { ThinkingSlider, type ThinkingSliderHandle } from "./model-picker/ThinkingSlider.js";
 
 export interface ModelAnchor {
@@ -206,17 +206,17 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   // 状态加载/回执变化后，保证高亮项仍存在。
   useEffect(() => {
     if (state === null) return;
-    const keys = models.map((model) => modelKey(model));
+    const keys = models.map((model) => modelIdentity(model));
     if (highlightedRef.current !== null && keys.includes(highlightedRef.current)) return;
     const current = state.current ?? null;
-    const currentKey = current === null ? null : modelKey(current);
+    const currentKey = current === null ? null : modelIdentity(current);
     const next = currentKey !== null && keys.includes(currentKey) ? currentKey : keys[0] ?? null;
     highlight(next);
   }, [state, models]);
 
   const highlightedModel: ModelOption | null = useMemo(() => {
     if (state === null || highlightedKey === null) return null;
-    return modelsOf(state).find((model) => modelKey(model) === highlightedKey) ?? null;
+    return modelsOf(state).find((model) => modelIdentity(model) === highlightedKey) ?? null;
   }, [state, highlightedKey]);
 
   const currentModel = state?.current ?? null;
@@ -232,7 +232,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
 
   function selectModel(model: ModelOption): void {
     setError(null);
-    highlight(modelKey(model));
+    highlight(modelIdentity(model));
 
     if (!pending && sameModel(currentState()?.current ?? null, model)) return;
 
@@ -242,7 +242,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     }).catch((err: unknown) => {
       setError(errorMessage(err));
       const after = currentState()?.current ?? null;
-      highlight(after === null ? null : modelKey(after));
+      highlight(after === null ? null : modelIdentity(after));
     });
   }
 
@@ -303,7 +303,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   }
 
   function moveModel(delta: number): void {
-    const keys = models.map((model) => modelKey(model));
+    const keys = models.map((model) => modelIdentity(model));
     if (keys.length === 0) return;
     const index = highlightedRef.current === null ? -1 : keys.indexOf(highlightedRef.current);
     if (index < 0) {
@@ -413,8 +413,8 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
                 models={models}
                 query={query}
                 unavailableLabel={unavailableLabel}
-                currentKey={currentModel === null ? null : modelKey(currentModel)}
-                defaultKey={newDefault === null ? null : modelKey(newDefault)}
+                currentKey={currentModel === null ? null : modelIdentity(currentModel)}
+                defaultKey={newDefault === null ? null : modelIdentity(newDefault)}
                 highlightedKey={highlightedKey}
                 searchRef={searchRef}
                 active
@@ -427,7 +427,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
             <div className="shrink-0 border-t border-[var(--mpi-border)]">
               <ThinkingSlider
                 ref={sliderRef}
-                key={currentModel === null ? null : modelKey(currentModel)}
+                key={currentModel === null ? null : modelIdentity(currentModel)}
                 levels={currentLevels}
                 current={currentLevel}
                 pending={pending}

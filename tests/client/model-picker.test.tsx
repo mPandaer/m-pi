@@ -149,6 +149,41 @@ it("接管供应商在前，外部供应商按 id 排序，同一供应商内保
     .toEqual(["relay/m1", "relay/m0", "alpha/m3", "other/m2"]);
 });
 
+it("provider 或 modelId 含斜杠时两行仍是不同条目", () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const tricky: ModelState = {
+    models: [
+      { provider: "a/b", modelId: "c", label: "Slash One" },
+      { provider: "a", modelId: "b/c", label: "Slash Two" },
+    ],
+    current: { provider: "a/b", modelId: "c" },
+    thinkingLevels: ["low"],
+    currentThinkingLevel: "low",
+    providers: [{ id: "a/b", managed: false }, { id: "a", managed: false }],
+  };
+  useSessionStore.setState({ modelStates: new Map([["s1", tricky]]) });
+  renderPicker();
+
+  const options = screen.getAllByRole("option");
+  expect(options).toHaveLength(2);
+  // 显示 key 相同，但必须是两个不同条目。
+  expect(options.map((option) => option.getAttribute("data-model-key")))
+    .toEqual(["a/b/c", "a/b/c"]);
+  const slashOne = screen.getByRole("option", { name: /Slash One/ });
+  const slashTwo = screen.getByRole("option", { name: /Slash Two/ });
+  expect(slashOne).not.toBe(slashTwo);
+
+  const duplicateKeyWarnings = consoleError.mock.calls.filter((call) =>
+    call.some((arg) => typeof arg === "string" && /same key|unique "key"/i.test(arg)),
+  );
+  expect(duplicateKeyWarnings).toEqual([]);
+
+  expect(slashOne).toHaveAttribute("data-current", "true");
+  expect(slashTwo).not.toHaveAttribute("data-current");
+  expect(options.filter((option) => option.getAttribute("data-current") === "true"))
+    .toHaveLength(1);
+});
+
 it("悬停非当前模型只做视觉高亮，不触发切换", async () => {
   const { setModel } = installMocks();
   seed();

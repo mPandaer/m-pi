@@ -7,13 +7,13 @@ export interface ModelListProps {
   /** 当前模型不可用时的提示行；null 表示当前模型可用或没有当前模型。 */
   unavailableLabel: string | null;
   currentKey: string | null;
-  /** 新会话默认模型的 key；null 表示跟随 pi 默认。 */
+  /** 新会话默认模型的身份 key；null 表示跟随 pi 默认。 */
   defaultKey?: string | null;
   highlightedKey: string | null;
   searchRef: RefObject<HTMLInputElement | null>;
   active: boolean;
   onQueryChange(value: string): void;
-  onHighlight(key: string): void;
+  onHighlight(identity: string): void;
   onSelect(model: ModelOption): void;
   onActivate(): void;
 }
@@ -25,6 +25,11 @@ function formatContext(value: number): string {
 
 export function modelKey(model: { provider: string; modelId: string }): string {
   return `${model.provider}/${model.modelId}`;
+}
+
+/** 身份 key：provider 与 modelId 都可能含 `/`，显示 key 因此可能撞车，比较与 React key 用这个。 */
+export function modelIdentity(model: { provider: string; modelId: string }): string {
+  return `${model.provider}\u0000${model.modelId}`;
 }
 
 export function ModelList({
@@ -74,20 +79,21 @@ export function ModelList({
           <p className="px-2 py-3 text-sm text-neutral-500">没有匹配的模型</p>
         ) : (
           models.map((model) => {
+            const identity = modelIdentity(model);
             const key = modelKey(model);
-            const current = key === currentKey;
-            const isDefault = key === defaultKey;
-            const highlighted = key === highlightedKey;
+            const current = identity === currentKey;
+            const isDefault = identity === defaultKey;
+            const highlighted = identity === highlightedKey;
             return (
               <button
-                key={key}
+                key={identity}
                 type="button"
                 role="option"
                 aria-selected={highlighted}
                 aria-label={model.label === undefined ? key : `${key} ${model.label}`}
                 data-model-key={key}
                 data-current={current ? "true" : undefined}
-                onMouseEnter={() => onHighlight(key)}
+                onMouseEnter={() => onHighlight(identity)}
                 onClick={() => onSelect(model)}
                 className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left transition ${
                   highlighted ? "bg-neutral-800" : "hover:bg-neutral-800/60"
