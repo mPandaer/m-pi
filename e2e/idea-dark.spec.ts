@@ -205,7 +205,10 @@ test("窄屏复制失败标签完整落在视口内且不撑宽气泡", async ({
   const bubbleAfter = (await article.boundingBox())!;
   expect(Math.abs(bubbleAfter.width - bubbleBefore.width)).toBeLessThan(1);
   expect(bubbleAfter.height).toBe(bubbleBefore.height);
-  expect(Math.abs(box.x + box.width - (bubbleAfter.x + bubbleAfter.width))).toBeLessThan(1);
+  expect(box.x).toBeGreaterThanOrEqual(bubbleAfter.x);
+  expect(box.y).toBeGreaterThanOrEqual(bubbleAfter.y);
+  expect(box.x + box.width).toBeLessThanOrEqual(bubbleAfter.x + bubbleAfter.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(bubbleAfter.y + bubbleAfter.height);
   expect(box.y + box.height).toBeLessThan((await secondArticle.boundingBox())!.y);
   // 假 pi 会在两条用户消息之间回复，也检查紧邻第一条气泡的行。
   const nextRow = article.locator("xpath=ancestor::*[@data-chat-row-id][1]/following-sibling::*[1]");

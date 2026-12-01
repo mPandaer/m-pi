@@ -80,7 +80,7 @@ it("用户气泡复制失败时反馈不折行，按钮可访问名不变", asyn
   expect(copy).toHaveAccessibleName("复制消息");
 });
 
-it("用户气泡的复制失败反馈挂在气泡下方，按钮不被撑宽", async () => {
+it("用户气泡的复制失败反馈覆盖气泡内右下角，按钮不被撑宽", async () => {
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: { writeText: vi.fn().mockRejectedValue(new Error("拒绝")) },
@@ -93,7 +93,8 @@ it("用户气泡的复制失败反馈挂在气泡下方，按钮不被撑宽", a
   const failure = await screen.findByTestId("copy-failure");
   expect(failure).toHaveTextContent("复制失败");
   const article = screen.getByText("你好").closest("article");
-  expect(article?.nextElementSibling).toBe(failure);
+  expect(article).toContainElement(failure);
+  expect(failure).toHaveClass("bottom-1", "right-1");
   // 失败不再把按钮撑宽：成功与失败都是 28px 图标按钮。
   expect(copy.className).toContain("w-7");
   expect(screen.getByTestId("user-copy")).not.toContainElement(failure);
