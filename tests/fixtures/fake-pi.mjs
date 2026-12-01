@@ -159,8 +159,18 @@ const exitAfterEvents = scenario.exitAfterEvents === true;
 const exitCodeAfterEvents = typeof scenario.exitCodeAfterEvents === "number"
   ? scenario.exitCodeAfterEvents : 1;
 
-if (process.env.M_PI_LIVENESS_FD === "3" && scenario.liveness !== false) {
-  const socket = new Socket({ fd: 3 });
+function openLivenessSocket() {
+  if (process.env.M_PI_LIVENESS_FD !== "3" || scenario.liveness === false) return;
+  try {
+    return new Socket({ fd: 3 });
+  } catch {
+    // 继承来的环境变量可能没有对应的 socket/pipe。
+    return;
+  }
+}
+
+const socket = openLivenessSocket();
+if (socket) {
   socket.on("error", () => socket.destroy());
   const sample = () => {
     try {

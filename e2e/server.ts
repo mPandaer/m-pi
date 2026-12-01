@@ -464,7 +464,8 @@ const manager = createSessionManager({
   config,
   db,
   now: () => Date.now(),
-  launcher: { path: process.execPath, args: [FAKE_PI, scenarioPath] },
+  // 浏览器用例不测保活。即使从 m-pi 的 pi 会话启动，也剔除假 pi 的保活开关。
+  launcher: { path: "/usr/bin/env", args: ["-u", "M_PI_LIVENESS_FD", process.execPath, FAKE_PI, scenarioPath] },
 });
 manager.markInterruptedOnStartup();
 // 探针伪造为「读临时 models.json」：保存回读能看见刚写入的供应商，

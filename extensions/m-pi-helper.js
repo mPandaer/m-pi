@@ -5,12 +5,15 @@ const channelKey = Symbol.for("m-pi/session-liveness-channel/v1");
 
 // /reload 换扩展实例，但同一个进程只能接管一次 fd 3。
 function livenessChannel() {
-  if (globalThis[channelKey]) return globalThis[channelKey];
+  if (globalThis[channelKey] !== undefined) return globalThis[channelKey];
   let socket;
   try {
+    // Socket 会拒绝不存在、类型不支持或无法接管的 FD。
     socket = new Socket({ fd: 3 });
-  } catch {
-    return undefined;
+  } catch (error) {
+    process.stderr.write(`[m-pi] 忽略 M_PI_LIVENESS_FD：FD 3 不可用（${error.message}）\n`);
+    globalThis[channelKey] = null;
+    return null;
   }
   const channel = { sample: undefined, publish: undefined, report: undefined };
   const send = (message) => {
@@ -51,7 +54,8 @@ function livenessChannel() {
 }
 
 export default function (pi) {
-  if (process.env.M_PI_LIVENESS_FD === "3") {
+  const channel = process.env.M_PI_LIVENESS_FD === "3" ? livenessChannel() : null;
+  if (channel) {
     const providers = new Set();
     globalThis[registryKey] = {
       version: 1,
@@ -64,8 +68,6 @@ export default function (pi) {
     let release;
     pi.on("session_start", (_event, ctx) => {
       if (ctx.mode !== "rpc") return;
-      const channel = livenessChannel();
-      if (!channel) return;
       const sample = () => {
         try {
           if (!ctx.isIdle() || ctx.hasPendingMessages()) return "busy";
