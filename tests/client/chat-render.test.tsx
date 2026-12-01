@@ -56,6 +56,17 @@ it("快照会话与期望会话不一致时不渲染旧条目", () => {
   expect(screen.queryByText("旧会话消息")).not.toBeInTheDocument();
 });
 
+it("用户气泡的复制按钮绝对定位在气泡外，不再参与宽度", () => {
+  renderChat([{ id: "u", type: "user", text: "你好" }]);
+  const article = screen.getByText("你好").closest("article")!;
+  expect(article.className).not.toMatch(/\bgap-2\b/);
+  // 复制按钮的定位容器：绝对定位到气泡左侧，不再占据气泡内部宽度。
+  const copySlot = screen.getByTestId("user-copy");
+  expect(copySlot.className).toMatch(/\babsolute\b/);
+  expect(copySlot).toHaveStyle({ right: "calc(100% + 6px)" });
+  expect(within(copySlot).getByRole("button", { name: "复制消息" })).toBeInTheDocument();
+});
+
 it("助手正文中的绝对路径可点击，代码片段中的路径不转换", () => {
   render(
     <ChatView

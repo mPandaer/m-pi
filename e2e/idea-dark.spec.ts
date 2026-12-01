@@ -158,12 +158,14 @@ test("短消息正文不被复制按钮覆盖，键盘聚焦可见", async ({ pa
   const message = page.getByTestId("chat-scroll").getByText("你好", { exact: true });
   await expect(message).toBeVisible();
   const copy = page.getByRole("button", { name: "复制消息" }).first();
-  const [textBox, copyBox] = await Promise.all([message.boundingBox(), copy.boundingBox()]);
-  expect(copyBox!.x).toBeGreaterThanOrEqual(textBox!.x + textBox!.width);
+  const copySlot = page.getByTestId("user-copy").first();
+  const [textBox, copyBox] = await Promise.all([message.boundingBox(), copySlot.boundingBox()]);
+  // 按钮在气泡左侧：右边缘不越过正文左边缘，因此不会覆盖正文。
+  expect(copyBox!.x + copyBox!.width).toBeLessThanOrEqual(textBox!.x);
   await copy.press("Tab");
   await page.keyboard.press("Shift+Tab");
   await expect(copy).toBeFocused();
-  await expect(copy.locator("..")).toHaveCSS("opacity", "1");
+  await expect(copySlot).toHaveCSS("opacity", "1");
 });
 
 test("强制色模式下输入框可见键盘焦点", async ({ page, browserName }) => {
