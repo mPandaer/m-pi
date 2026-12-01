@@ -93,6 +93,27 @@ it("鼠标点击两次收起，悬停与焦点不再接管", async () => {
   expect(ring).toHaveAttribute("aria-expanded", "true");
 });
 
+it("鼠标连点未获得焦点时，Tab 聚焦恢复上下文提示", async () => {
+  const user = userEvent.setup();
+  render(<ContextRing usage={{ tokens: 50000, contextWindow: 200000, percent: 25 }} />);
+  const ring = screen.getByRole("button", { name: /上下文/ });
+  await user.hover(ring);
+  fireEvent.click(ring);
+  fireEvent.click(ring);
+  expect(ring).not.toHaveFocus();
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+
+  await user.tab();
+  expect(ring).toHaveFocus();
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("tooltip")).toBeVisible();
+  await user.unhover(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  await user.tab();
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+});
+
 it("触控笔点按按点按语义开合并清除悬停/焦点接管", () => {
   render(<ContextRing usage={{ tokens: 50000, contextWindow: 200000, percent: 25 }} />);
   const ring = screen.getByRole("button", { name: /上下文/ });
