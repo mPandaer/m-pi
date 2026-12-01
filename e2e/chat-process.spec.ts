@@ -272,7 +272,12 @@ test("普通列表：展开视口上方的执行过程后保持阅读位置", as
     await expect(feed.getByText("修复完成。")).toHaveCount(turn + 1, { timeout: 15_000 });
   }
   const before = await feed.evaluate((element) => element.scrollHeight);
-  await scrollTo(page, 600);
+  // 阅读位置必须明显高于贴底阈值（BOTTOM_THRESHOLD = 24px）：距底不足 24px 会被当成贴底，
+  // 展开时按“贴底”重新钉住底部，锚点就会被拉到新的底部而不是保持阅读位置。
+  const maxScroll = await feed.evaluate((element) => element.scrollHeight - element.clientHeight);
+  const readingTop = Math.round(maxScroll / 2);
+  expect(maxScroll - readingTop).toBeGreaterThan(24);
+  await scrollTo(page, readingTop);
   const anchor = await anchorRow(page);
 
   // 展开一个在视口上方的过程：上方行高真实变化。
