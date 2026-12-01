@@ -1,0 +1,108 @@
+import { useEffect, useId, useRef, useState } from "react";
+
+const COMMIT_DEBOUNCE_MS = 150;
+
+export interface ThinkingSliderProps {
+  levels: string[];
+  current: string | null;
+  pending: boolean;
+  onCommit(level: string): void;
+}
+
+export function ThinkingSlider({ levels, current, pending, onCommit }: ThinkingSliderProps) {
+  const id = useId();
+  const [draftIndex, setDraftIndex] = useState<number | null>(null);
+  const pointerId = useRef<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const currentIndex = current === null ? -1 : levels.indexOf(current);
+  const index = draftIndex ?? Math.max(0, currentIndex);
+  const levelsSignature = levels.join("|");
+
+  function cancelTimer(): void {
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+  }
+
+  // 回执（包括失败）和模型切换都使尚未提交的输入失效。
+  useEffect(() => {
+    setDraftIndex(null);
+    pointerId.current = null;
+    return cancelTimer;
+  }, [current, levelsSignature, pending]);
+
+  if (levels.length === 0) {
+    return <p data-testid="thinking-unsupported" className="px-3 py-2 text-xs text-[var(--mpi-muted)]">该模型不支持思考</p>;
+  }
+
+  function commit(position: number): void {
+    cancelTimer();
+    const level = levels[position];
+    if (!pending && level !== undefined && level !== current) onCommit(level);
+  }
+
+  function moveTo(position: number): void {
+    setDraftIndex(position);
+    if (pointerId.current !== null) return;
+    cancelTimer();
+    timer.current = setTimeout(() => commit(position), COMMIT_DEBOUNCE_MS);
+  }
+
+  return (
+    <div className="flex flex-col gap-1 px-3 py-2">
+      <div className="flex items-baseline justify-between">
+        <label htmlFor={id} className="text-xs font-medium tracking-wide text-[var(--mpi-muted)]">
+          思考强度
+        </label>
+        <span className="text-xs text-[var(--mpi-strong)]">{levels[index]}</span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={0}
+        max={levels.length - 1}
+        step={1}
+        value={index}
+        aria-valuetext={levels[index] ?? ""}
+        disabled={pending}
+        onChange={(event) => moveTo(event.currentTarget.valueAsNumber)}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          cancelTimer();
+          pointerId.current = event.pointerId;
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+        }}
+        onPointerUp={(event) => {
+          if (pointerId.current !== null && pointerId.current !== event.pointerId) return;
+          pointerId.current = null;
+          commit(event.currentTarget.valueAsNumber);
+        }}
+        onLostPointerCapture={(event) => {
+          if (pointerId.current !== event.pointerId) return;
+          pointerId.current = null;
+          setDraftIndex(null);
+        }}
+        className="h-6 w-full cursor-pointer accent-[var(--mpi-focus)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)] disabled:cursor-not-allowed disabled:opacity-40"
+      />
+      <div className="flex flex-wrap items-center justify-between">
+        {levels.map((level, position) => (
+          <button
+            key={level}
+            type="button"
+            aria-label={level}
+            aria-pressed={position === index}
+            disabled={pending}
+            onClick={() => {
+              setDraftIndex(position);
+              commit(position);
+            }}
+            className={`rounded px-1 text-[11px] transition disabled:cursor-not-allowed ${
+              position === index ? "text-[var(--mpi-strong)]" : "text-[var(--mpi-muted)] hover:text-[var(--mpi-strong)]"
+            }`}
+          >
+            {level}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}

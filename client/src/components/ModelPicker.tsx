@@ -11,7 +11,7 @@ import {
 } from "../lib/api.js";
 import { useSessionStore } from "../store/session.js";
 import { ModelList, modelKey } from "./model-picker/ModelList.js";
-import { ThinkingLevelList } from "./model-picker/ThinkingLevelList.js";
+import { ThinkingSlider } from "./model-picker/ThinkingSlider.js";
 
 export interface ModelAnchor {
   top: number;
@@ -28,10 +28,6 @@ export interface ModelPickerProps {
 }
 
 const NARROW_BREAKPOINT = 768;
-
-/** pi 默认在 `off`–`high` 之间可用的级别；`xhigh`/`max`/`ultra` 只在映射为字符串时出现。 */
-const DEFAULT_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high"];
-const MAPPED_ONLY_THINKING_LEVELS = ["xhigh", "max", "ultra"];
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
@@ -53,38 +49,6 @@ function modelsOf(state: ModelState | null): ModelOption[] {
 
 function thinkingLevelsOf(state: ModelState): string[] {
   return Array.isArray(state.thinkingLevels) ? state.thinkingLevels : [];
-}
-
-export function deriveThinkingLevels(model: ModelOption): string[] {
-  const map = model.thinkingLevelMap ?? {};
-  const levels: string[] = [];
-  for (const level of DEFAULT_THINKING_LEVELS) {
-    if (Object.prototype.hasOwnProperty.call(map, level) && map[level] === null) continue;
-    levels.push(level);
-  }
-  for (const level of MAPPED_ONLY_THINKING_LEVELS) {
-    if (typeof map[level] === "string") levels.push(level);
-  }
-  return levels;
-}
-
-interface LevelInfo {
-  levels: string[];
-  supported: boolean;
-}
-
-/** 当前模型以服务端可用级别为准；其他模型按 thinkingLevelMap 推导。 */
-function levelInfoFor(model: ModelOption | null, state: ModelState | null): LevelInfo {
-  if (model === null || state === null) return { levels: [], supported: false };
-  if (sameModel(model, state.current)) {
-    const levels = thinkingLevelsOf(state);
-    return {
-      levels,
-      supported: levels.length > 0 || model.reasoning !== false,
-    };
-  }
-  if (model.reasoning === false) return { levels: [], supported: false };
-  return { levels: deriveThinkingLevels(model), supported: true };
 }
 
 function providersOf(state: ModelState): ModelProviderInfo[] {
@@ -125,14 +89,12 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   const setThinkingLevel = useSessionStore((store) => store.setThinkingLevel);
 
   const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const [pendingCount, setPendingCount] = useState(0);
+  const pending = pendingCount > 0;
   const [newDefault, setNewDefault] = useState<NewSessionDefaults | null>(null);
   const [defaultPending, setDefaultPending] = useState(false);
   const [query, setQuery] = useState("");
-  const [activeColumn, setActiveColumn] = useState<"models" | "levels">("models");
-  const [narrowView, setNarrowView] = useState<"models" | "levels">("models");
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
-  const [levelIndex, setLevelIndex] = useState(0);
   const [viewport, setViewport] = useState(() => ({
     width: typeof window === "undefined" ? NARROW_BREAKPOINT : window.innerWidth,
     height: typeof window === "undefined" ? 800 : window.innerHeight,
@@ -155,9 +117,10 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   }
 
   function enqueue<T>(work: () => Promise<T>): Promise<T> {
-    const run = switchChain.current.then(work, work);
+    setPendingCount((count) => count + 1);
+    const run = switchChain.current.then(work);
     switchChain.current = run.then(() => undefined, () => undefined);
-    return run;
+    return run.finally(() => setPendingCount((count) => count - 1));
   }
 
   // 首次挂载时读取新会话默认模型；读取失败按「跟随 pi 默认」展示。
@@ -196,14 +159,13 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // 搜索框自动聚焦；回到模型列表时重新聚焦。`hasState` 让浮层自己加载完、
-  // ModelList 首次挂载后也补一次聚焦（否则键盘导航在首次加载后无法开始）。
+  // ModelList 首次挂载后补一次聚焦，加载态结束即可使用键盘导航。
   const hasState = state !== null;
   useEffect(() => {
     searchRef.current?.focus();
-  }, [narrow, narrowView, hasState]);
+  }, [narrow, hasState]);
 
-  // 点击浮层外部或按 Esc 关闭。
+  // 窄屏用遮罩关闭，避免一次点击同时触发 mousedown 和 click。
   useEffect(() => {
     const onMouseDown = (event: MouseEvent): void => {
       if (rootRef.current !== null && !rootRef.current.contains(event.target as Node)) {
@@ -213,13 +175,13 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") onClose();
     };
-    document.addEventListener("mousedown", onMouseDown);
+    if (!narrow) document.addEventListener("mousedown", onMouseDown);
     document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("mousedown", onMouseDown);
+      if (!narrow) document.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [onClose]);
+  }, [narrow, onClose]);
 
   const models = useMemo(() => state === null ? [] : visibleModels(state, query), [state, query]);
 
@@ -240,16 +202,10 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   }, [state, highlightedKey]);
 
   const currentModel = state?.current ?? null;
-  const levelInfo = levelInfoFor(highlightedModel, state);
   const currentLevel = state?.currentThinkingLevel ?? null;
-  const highlightedIsCurrent = sameModel(highlightedModel, currentModel);
-  const levelsSignature = levelInfo.levels.join("|");
-
-  useEffect(() => {
-    const index = currentLevel === null ? -1 : levelInfo.levels.indexOf(currentLevel);
-    setLevelIndex(highlightedIsCurrent && index >= 0 ? index : 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [highlightedKey, levelsSignature, highlightedIsCurrent, currentLevel]);
+  const currentLevels = state === null || currentModel === null || currentModel.reasoning === false
+    ? []
+    : thinkingLevelsOf(state);
 
   const unavailableLabel = currentModel !== null
     && !modelsOf(state).some((model) => sameModel(model, currentModel))
@@ -260,47 +216,25 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     setError(null);
     highlight(modelKey(model));
 
-    const current = currentState();
-    if (sameModel(current?.current ?? null, model)) return;
+    if (!pending && sameModel(currentState()?.current ?? null, model)) return;
 
-    setPending(true);
     void enqueue(async () => {
+      if (sameModel(currentState()?.current ?? null, model)) return;
       await setModel(sessionId, model.provider, model.modelId);
-    }).then(
-      () => setPending(false),
-      (err: unknown) => {
-        setError(errorMessage(err));
-        setPending(false);
-        const after = currentState()?.current ?? null;
-        highlight(after === null ? null : modelKey(after));
-      },
-    );
+    }).catch((err: unknown) => {
+      setError(errorMessage(err));
+      const after = currentState()?.current ?? null;
+      highlight(after === null ? null : modelKey(after));
+    });
   }
 
   function selectLevel(level: string): void {
     setError(null);
-    setPending(true);
     void enqueue(async () => {
-      let latest = currentState();
-      if (latest === null) return;
-
-      const targetKey = highlightedRef.current;
-      const target = targetKey === null
-        ? null
-        : modelsOf(latest).find((model) => modelKey(model) === targetKey) ?? null;
-      if (target !== null && !sameModel(latest.current, target)) {
-        await setModel(sessionId, target.provider, target.modelId);
-        latest = currentState() ?? latest;
-      }
-      if (latest.currentThinkingLevel === level) return;
+      const latest = currentState();
+      if (latest === null || !sameModel(latest.current, currentModel) || latest.currentThinkingLevel === level) return;
       await setThinkingLevel(sessionId, level);
-    }).then(
-      () => setPending(false),
-      (err: unknown) => {
-        setError(errorMessage(err));
-        setPending(false);
-      },
-    );
+    }).catch((err: unknown) => setError(errorMessage(err)));
   }
 
   function saveAsNewDefault(): void {
@@ -354,59 +288,24 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     highlight(keys[next]!);
   }
 
-  function moveLevel(delta: number): void {
-    const total = levelInfo.levels.length;
-    if (total === 0) return;
-    setLevelIndex((index) => Math.min(Math.max(index + delta, 0), total - 1));
-  }
-
   function activateModel(): void {
-    if (highlightedModel === null) return;
-    if (narrow) setNarrowView("levels");
-    selectModel(highlightedModel);
-  }
-
-  function activateLevel(): void {
-    const level = levelInfo.levels[levelIndex];
-    if (level !== undefined) selectLevel(level);
+    if (highlightedModel !== null) selectModel(highlightedModel);
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
-    if (event.key === "Escape") return; // 交给 document 监听统一关闭。
+    if (event.nativeEvent.isComposing) return;
+    const target = event.target;
+    if (target !== searchRef.current && !(target instanceof HTMLElement && target.closest('[role="option"]'))) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      const inLevels = narrow ? narrowView === "levels" : activeColumn === "levels";
-      if (inLevels) moveLevel(delta);
-      else moveModel(delta);
-      return;
-    }
-    if (event.key === "ArrowRight") {
+      moveModel(event.key === "ArrowDown" ? 1 : -1);
+    } else if (event.key === "Enter") {
       event.preventDefault();
-      if (narrow) {
-        if (narrowView === "models") setNarrowView("levels");
-      } else if (levelInfo.supported) {
-        setActiveColumn("levels");
-      }
-      return;
-    }
-    if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      if (narrow) setNarrowView("models");
-      else setActiveColumn("models");
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      const inLevels = narrow ? narrowView === "levels" : activeColumn === "levels";
-      if (inLevels) activateLevel();
-      else activateModel();
+      activateModel();
     }
   }
 
-  const popoverWidth = narrow
-    ? Math.min(viewport.width - 16, 420)
-    : Math.min(560, viewport.width - 16);
+  const popoverWidth = Math.min(430, viewport.width - 16);
   const left = Math.min(
     Math.max(8, anchor.left),
     Math.max(8, viewport.width - popoverWidth - 8),
@@ -414,129 +313,110 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
   const vertical = anchor.top > viewport.height / 2
     ? { bottom: Math.max(8, viewport.height - anchor.top + 8) }
     : { top: anchor.top + anchor.height + 8 };
-  const style: CSSProperties = {
-    position: "fixed",
-    left,
-    width: popoverWidth,
-    maxHeight: Math.max(200, viewport.height - 24),
-    zIndex: 50,
-    ...vertical,
-  };
-
-  const modelList = (
-    <ModelList
-      models={models}
-      query={query}
-      unavailableLabel={unavailableLabel}
-      currentKey={currentModel === null ? null : modelKey(currentModel)}
-      defaultKey={newDefault === null ? null : modelKey(newDefault)}
-      highlightedKey={highlightedKey}
-      searchRef={searchRef}
-      active={narrow ? narrowView === "models" : activeColumn === "models"}
-      onQueryChange={setQuery}
-      onHighlight={highlight}
-      onSelect={selectModel}
-      onActivate={() => setActiveColumn("models")}
-    />
-  );
-
-  const levelList = (
-    <ThinkingLevelList
-      model={highlightedModel}
-      levels={levelInfo.levels}
-      supported={levelInfo.supported}
-      // 只有高亮模型就是当前模型时，✓ 才表示当前生效级别。
-      current={highlightedIsCurrent ? currentLevel : null}
-      highlightedIndex={levelIndex}
-      active={narrow ? narrowView === "levels" : activeColumn === "levels"}
-      onHighlight={setLevelIndex}
-      onSelect={selectLevel}
-    />
-  );
+  const style: CSSProperties = narrow
+    ? { position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 50, maxHeight: "85vh" }
+    : { position: "fixed", left, width: popoverWidth, maxHeight: Math.max(200, viewport.height - 24), zIndex: 50, ...vertical };
 
   return (
-    <div
-      ref={rootRef}
-      role="dialog"
-      aria-label="模型与思考级别"
-      aria-busy={pending || undefined}
-      style={style}
-      onKeyDown={handleKeyDown}
-      className="flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900 text-neutral-100 shadow-2xl"
-    >
-      <div className="flex items-start justify-between gap-3 border-b border-neutral-800 px-3 py-2">
-        <div>
-          <h2 className="text-sm font-semibold tracking-tight">模型与思考级别</h2>
-          <p className="text-[11px] text-neutral-500">切换后下一轮对话生效。</p>
-        </div>
-        <button
-          type="button"
-          aria-label="关闭模型选择器"
+    <>
+      {narrow ? (
+        <div
+          data-testid="model-sheet-backdrop"
           onClick={onClose}
-          className="rounded px-2 py-0.5 text-sm text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
-        >
-          ×
-        </button>
-      </div>
+          className="fixed inset-0 z-40 bg-black/50"
+          aria-hidden="true"
+        />
+      ) : null}
+      <div
+        ref={rootRef}
+        role="dialog"
+        aria-label="模型与思考级别"
+        aria-busy={pending || undefined}
+        style={style}
+        onKeyDown={handleKeyDown}
+        className={`flex flex-col overflow-hidden border border-[var(--mpi-border)] bg-[var(--mpi-surface)] text-[var(--mpi-strong)] shadow-2xl ${
+          narrow ? "rounded-t-2xl rounded-b-none border-x-0 border-b-0 pb-[env(safe-area-inset-bottom)]" : "rounded-xl"
+        }`}
+      >
+        <div className="flex items-start gap-2 border-b border-[var(--mpi-border)] px-3 py-2">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold tracking-tight">模型与思考级别</h2>
+            <p className="truncate text-[11px] text-[var(--mpi-muted)]">
+              {currentModel === null ? "未选择模型" : `${modelKey(currentModel)} · 下一轮生效`}
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="关闭模型选择器"
+            onClick={onClose}
+            className="ml-auto shrink-0 rounded px-2 py-0.5 text-sm text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] hover:text-[var(--mpi-strong)]"
+          >
+            ×
+          </button>
+        </div>
 
-      {error === null ? null : (
-        <p role="alert" className="border-b border-red-900/50 bg-red-950/40 px-3 py-1.5 text-sm text-red-300">
-          {error}
-        </p>
-      )}
+        {error === null ? null : (
+          <p role="alert" className="border-b border-red-900/50 bg-red-950/40 px-3 py-1.5 text-sm text-red-300">
+            {error}
+          </p>
+        )}
 
-      {state === null ? (
-        error === null ? (
-          <p className="px-3 py-6 text-sm text-neutral-500">正在加载模型状态…</p>
-        ) : null
-      ) : narrow ? (
-        <div className="flex h-80 min-h-0 flex-col">
-          {narrowView === "models" ? (
-            modelList
-          ) : (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <button
-                type="button"
-                aria-label="返回模型列表"
-                onClick={() => setNarrowView("models")}
-                className="border-b border-neutral-800 px-2 py-1.5 text-left text-xs text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
-              >
-                ‹ 模型
-              </button>
-              {levelList}
+        {state === null ? (
+          error === null ? <p className="px-3 py-6 text-sm text-[var(--mpi-muted)]">正在加载模型状态…</p> : null
+        ) : (
+          <>
+            <div className={`flex min-h-0 flex-1 flex-col ${narrow ? "" : "max-h-64"}`}>
+              <ModelList
+                models={models}
+                query={query}
+                unavailableLabel={unavailableLabel}
+                currentKey={currentModel === null ? null : modelKey(currentModel)}
+                defaultKey={newDefault === null ? null : modelKey(newDefault)}
+                highlightedKey={highlightedKey}
+                searchRef={searchRef}
+                active
+                onQueryChange={setQuery}
+                onHighlight={highlight}
+                onSelect={selectModel}
+                onActivate={() => undefined}
+              />
             </div>
-          )}
-        </div>
-      ) : (
-        <div className="flex h-72 min-h-0">
-          <div className="flex min-w-0 flex-1 flex-col">{modelList}</div>
-          <div className="flex w-48 shrink-0 flex-col">{levelList}</div>
-        </div>
-      )}
+            <div className="shrink-0 border-t border-[var(--mpi-border)]">
+              <ThinkingSlider
+                key={currentModel === null ? null : modelKey(currentModel)}
+                levels={currentLevels}
+                current={currentLevel}
+                pending={pending}
+                onCommit={selectLevel}
+              />
+            </div>
+          </>
+        )}
 
-      <div className="flex items-center gap-2 border-t border-neutral-800 px-3 py-2">
-        <button
-          type="button"
-          onClick={saveAsNewDefault}
-          disabled={defaultPending || currentModel === null}
-          className="rounded border border-neutral-700 px-2 py-1 text-xs text-neutral-200 transition hover:bg-neutral-800 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          设为新会话默认
-        </button>
-        <button
-          type="button"
-          onClick={followPiDefault}
-          disabled={defaultPending}
-          className="rounded px-2 py-1 text-xs text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          跟随 pi 默认
-        </button>
-        <span className="ml-auto truncate text-[11px] text-neutral-500">
-          {newDefault === null
-            ? "新会话：跟随 pi 默认"
-            : `新会话：${modelKey(newDefault)}${newDefault.thinkingLevel === undefined ? "" : ` · ${newDefault.thinkingLevel}`}`}
-        </span>
+        <div className="flex items-center gap-2 border-t border-[var(--mpi-border)] px-3 py-2">
+          <button
+            type="button"
+            onClick={saveAsNewDefault}
+            disabled={defaultPending || currentModel === null}
+            className="rounded border border-[var(--mpi-border)] px-2 py-1 text-xs text-[var(--mpi-strong)] transition hover:bg-[var(--mpi-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            设为新会话默认
+          </button>
+          <button
+            type="button"
+            onClick={followPiDefault}
+            disabled={defaultPending}
+            className="rounded px-2 py-1 text-xs text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] hover:text-[var(--mpi-strong)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            跟随 pi 默认
+          </button>
+          <span className="ml-auto truncate text-[11px] text-[var(--mpi-muted)]">
+            {newDefault === null
+              ? "新会话：跟随 pi 默认"
+              : `新会话：${modelKey(newDefault)}${newDefault.thinkingLevel === undefined ? "" : ` · ${newDefault.thinkingLevel}`}`}
+          </span>
+        </div>
       </div>
-    </div>
+    </>
   );
 }

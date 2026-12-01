@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
@@ -161,18 +161,19 @@ it("悬停非当前模型只做视觉高亮，不触发切换", async () => {
   expect(setModel).not.toHaveBeenCalled();
 });
 
-it("高亮非当前模型时，思考级别不显示当前生效的 ✓", async () => {
-  installMocks();
-  seed();
+it("悬停非当前模型后，点击档位仍只编辑当前模型", async () => {
+  const { setModel, setThinkingLevel } = installMocks();
+  seed({ thinkingLevels: ["low", "high"] });
   const user = userEvent.setup();
   renderPicker();
 
-  // 当前模型 M0、当前级别 low：唯一选项带 ✓。
-  expect(screen.getByRole("option", { name: "low" }).textContent).toContain("✓");
-
   await user.hover(screen.getByRole("option", { name: /relay\/m1/ }));
-  // M1 不是当前模型，即使同一级别也不该显示 ✓。
-  expect(screen.getByRole("option", { name: "low" }).textContent).not.toContain("✓");
+  const slider = screen.getByRole("slider", { name: "思考强度" });
+  expect(slider).toHaveAttribute("max", "1");
+  expect(slider).toHaveAttribute("aria-valuetext", "low");
+  await user.click(screen.getByRole("button", { name: "high" }));
+  expect(setThinkingLevel).toHaveBeenCalledWith("s1", "high");
+  expect(setModel).not.toHaveBeenCalled();
 });
 
 it("setModel 拒绝时保留旧选择并显示错误", async () => {
@@ -229,7 +230,7 @@ it("搜索匹配供应商显示名、id 与模型显示名", async () => {
   expect(modelsList().queryByRole("option", { name: /other\/m2/ })).toBeNull();
 });
 
-it("键盘 ↑/↓ 选模型、←/→ 切栏、Enter 应用、Esc 关闭", async () => {
+it("键盘 ↑/↓ 移动模型高亮、Enter 应用、Esc 关闭", async () => {
   const { setModel, setThinkingLevel } = installMocks();
   seed();
   const { onClose } = renderPicker();
@@ -238,28 +239,125 @@ it("键盘 ↑/↓ 选模型、←/→ 切栏、Enter 应用、Esc 关闭", asyn
   const search = screen.getByLabelText("搜索模型");
   expect(search).toHaveFocus();
 
-  await user.keyboard("{ArrowDown}{Enter}");
-  await waitFor(() => expect(setModel).toHaveBeenCalledWith("s1", "relay", "m1"));
+  await user.keyboard("{ArrowRight}{ArrowDown}");
+  expect(modelsList().getByRole("option", { name: /relay\/m1/ })).toHaveAttribute("aria-selected", "true");
+  expect(setModel).not.toHaveBeenCalled();
+  await user.keyboard("{Enter}");
+  expect(setModel).toHaveBeenCalledWith("s1", "relay", "m1");
+  expect(setThinkingLevel).not.toHaveBeenCalled();
 
-  await user.keyboard("{ArrowRight}{ArrowDown}{Enter}");
-  await waitFor(() => expect(setThinkingLevel).toHaveBeenCalledWith("s1", "medium"));
-
-  await user.keyboard("{ArrowLeft}{ArrowUp}{Escape}");
+  await user.keyboard("{Escape}");
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-it("非推理模型右栏显示“不支持思考”", () => {
-  installMocks();
-  const plain: ModelOption = { provider: "relay", modelId: "plain", reasoning: false };
-  seed({
-    models: [plain],
-    current: plain,
-    thinkingLevels: [],
-    currentThinkingLevel: null,
-  });
+it("滑杆按当前模型的服务端级别生成档位，拖动后只在松手时提交一次", async () => {
+  vi.useFakeTimers();
+  try {
+    const { setThinkingLevel, setModel } = installMocks();
+    seed({ thinkingLevels: ["low", "medium", "high"], currentThinkingLevel: "low" });
+    renderPicker();
+
+    const slider = screen.getByRole("slider", { name: "思考强度" });
+    expect(slider).toHaveAttribute("aria-valuetext", "low");
+    expect(slider).toHaveAttribute("max", "2");
+
+    fireEvent.pointerDown(slider, { button: 0, pointerId: 1 });
+    fireEvent.change(slider, { target: { value: "1" } });
+    fireEvent.change(slider, { target: { value: "2" } });
+    expect(slider).toHaveAttribute("aria-valuetext", "high");
+    await act(async () => vi.advanceTimersByTime(300));
+    expect(setThinkingLevel).not.toHaveBeenCalled();
+    await act(async () => fireEvent.pointerUp(slider, { pointerId: 1 }));
+    await act(async () => vi.advanceTimersByTime(150));
+    expect(setThinkingLevel).toHaveBeenCalledTimes(1);
+    expect(setThinkingLevel).toHaveBeenCalledWith("s1", "high");
+    expect(setModel).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("键盘方向键调级别并按 150ms 去抖合并提交", async () => {
+  vi.useFakeTimers();
+  try {
+    const { setModel, setThinkingLevel } = installMocks();
+    seed({ thinkingLevels: ["low", "medium", "high"], currentThinkingLevel: "low" });
+    renderPicker();
+    const slider = screen.getByRole("slider", { name: "思考强度" });
+    // jsdom 不会执行 range 的原生键盘默认行为，补发默认行为产生的 change。
+    expect(fireEvent.keyDown(slider, { key: "ArrowUp" })).toBe(true);
+    fireEvent.change(slider, { target: { value: "1" } });
+    fireEvent.keyUp(slider, { key: "ArrowUp" });
+    await act(async () => vi.advanceTimersByTime(100));
+    expect(fireEvent.keyDown(slider, { key: "End" })).toBe(true);
+    fireEvent.change(slider, { target: { value: "2" } });
+    fireEvent.keyUp(slider, { key: "End" });
+    await act(async () => vi.advanceTimersByTime(149));
+    expect(setThinkingLevel).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(setThinkingLevel).toHaveBeenCalledTimes(1);
+    expect(setThinkingLevel).toHaveBeenCalledWith("s1", "high");
+    expect(setModel).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("点击档位文字立即提交该档位", async () => {
+  const { setThinkingLevel } = installMocks();
+  seed({ thinkingLevels: ["low", "medium", "high"], currentThinkingLevel: "low" });
+  const user = userEvent.setup();
+  renderPicker();
+  await user.click(screen.getByRole("button", { name: "medium" }));
+  expect(setThinkingLevel).toHaveBeenCalledWith("s1", "medium");
+  await user.click(screen.getByRole("button", { name: "medium" }));
+  expect(setThinkingLevel).toHaveBeenCalledTimes(1);
+});
+
+it("切换模型后滑杆显示服务端返回的 currentThinkingLevel，不自动提交", async () => {
+  const { setModel, setThinkingLevel } = installMocks();
+  seed({ thinkingLevels: ["low", "medium", "high"], currentThinkingLevel: "low" });
   renderPicker();
 
-  expect(screen.getByText("不支持思考")).toBeInTheDocument();
+  vi.useFakeTimers();
+  try {
+    const slider = screen.getByRole("slider", { name: "思考强度" });
+    fireEvent.change(slider, { target: { value: "1" } });
+    await act(async () => fireEvent.click(screen.getByRole("option", { name: /relay\/m1/ })));
+    // installMocks 只更新 current 与 thinkingLevels，手工模拟 pi 夹取后的级别。
+    act(() => {
+      const state = useSessionStore.getState().modelStates.get("s1")!;
+      useSessionStore.setState({ modelStates: new Map([["s1", { ...state, currentThinkingLevel: "high" }]]) });
+    });
+    await act(async () => vi.advanceTimersByTime(150));
+
+    expect(screen.getByRole("slider", { name: "思考强度" })).toHaveAttribute("aria-valuetext", "high");
+    expect(setThinkingLevel).not.toHaveBeenCalled();
+    expect(setModel).toHaveBeenCalledWith("s1", "relay", "m1");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("提交思考级别失败时恢复服务端级别并显示错误", async () => {
+  installMocks({ rejectLevel: new Error("级别不可用") });
+  seed({ thinkingLevels: ["low", "medium", "high"] });
+  const user = userEvent.setup();
+  renderPicker();
+
+  await user.click(screen.getByRole("button", { name: "medium" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("级别不可用");
+  expect(screen.getByRole("slider", { name: "思考强度" })).toHaveAttribute("aria-valuetext", "low");
+});
+
+it("不支持思考的模型显示禁用滑杆", () => {
+  installMocks();
+  const plain: ModelOption = { provider: "relay", modelId: "plain", reasoning: false };
+  seed({ models: [plain], current: plain, thinkingLevels: [], currentThinkingLevel: null });
+  renderPicker();
+  expect(screen.getByText("该模型不支持思考")).toBeInTheDocument();
+  expect(screen.queryByRole("slider", { name: "思考强度" })).toBeNull();
 });
 
 it("模型状态加载失败时显示错误", async () => {
@@ -323,26 +421,26 @@ it("点击外部关闭浮层", async () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-it("窄屏面板仍是同一份模型列表，点击行立即切换", async () => {
+it("窄屏时面板渲染为底部面板，遮罩点击关闭", async () => {
   const originalWidth = window.innerWidth;
   act(() => {
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 375 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
   });
   try {
     const { setModel } = installMocks();
     seed();
+    const onClose = vi.fn();
+    renderPicker(onClose);
+    const dialog = screen.getByRole("dialog", { name: "模型与思考级别" });
+    expect(dialog).toHaveStyle({ position: "fixed", left: "0px", right: "0px", bottom: "0px" });
+    expect(dialog.style.maxHeight).toBe("85vh");
     const user = userEvent.setup();
-    renderPicker();
     await user.click(screen.getByRole("option", { name: /relay\/m1/ }));
     expect(setModel).toHaveBeenCalledWith("s1", "relay", "m1");
-    expect(screen.getByRole("listbox", { name: "模型" })).toBeInTheDocument();
-
-    await user.keyboard("{ArrowRight}");
-    expect(screen.getByRole("listbox", { name: "思考级别" })).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "返回模型列表" }));
-    await user.keyboard("{Enter}");
-    expect(screen.getByRole("listbox", { name: "思考级别" })).toBeInTheDocument();
+    expect(modelsList().getByRole("option", { name: /relay\/m1/ })).toBeInTheDocument();
+    expect(screen.getByRole("slider", { name: "思考强度" })).toBeInTheDocument();
+    await user.click(screen.getByTestId("model-sheet-backdrop"));
+    expect(onClose).toHaveBeenCalledTimes(1);
   } finally {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
   }
