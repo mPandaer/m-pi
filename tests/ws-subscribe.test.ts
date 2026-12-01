@@ -324,3 +324,20 @@ function waitForMessage(
     socket.on("message", onMessage);
   });
 }
+
+it("sessionUpdate 摘要不带 contextUsage", async () => {
+  const { ctx, socket, session } = await setup();
+  try {
+    socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+    await nextOfType(socket, "snapshot");
+    const received: any[] = [];
+    socket.on("message", (data) => received.push(JSON.parse(String(data))));
+    await ctx.manager.prompt(session.id, "hi");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const updates = received.filter((message) => message.type === "sessionUpdate");
+    expect(updates.length).toBeGreaterThan(0);
+    expect(updates.every((message) => message.contextUsage === undefined)).toBe(true);
+  } finally {
+    await ctx.close();
+  }
+});

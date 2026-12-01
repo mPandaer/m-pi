@@ -8,6 +8,7 @@ import {
   statusFromEvents,
   type ChatEntry,
   type CommandInfo,
+  type ContextUsage,
   type ExtensionRequest,
   type ModelOption,
   type ModelState,
@@ -41,6 +42,7 @@ import {
   setModel as requestSetModel,
   setThinkingLevel as requestSetThinkingLevel,
 } from "./commands.js";
+import { parseContextUsage } from "./context-usage.js";
 import {
   beginStopTurn,
   beginTurnCandidate,
@@ -151,6 +153,10 @@ interface RpcSession {
   awaitingPromptResponse: boolean;
   promptRequestId?: number;
   hasReloadHelper: boolean;
+  /** 最近一次成功解析的上下文占用；从未取到时不设置。 */
+  contextUsage?: ContextUsage | null;
+  statsInFlight?: boolean;
+  statsDirty?: boolean;
   /** 停止请求等待 pi 的 `agent_settled`；收到确认或进程退出时解除。 */
   stopWait?: () => void;
   /** `abort` 发往 pi 的结果；清理完成后由关闭流程决定是否上报。 */
@@ -363,8 +369,41 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       lastReadAt: row?.lastReadAt ?? null,
       error: view.error,
       needsAction: view.pendingExtensions.length > 0,
+      contextUsage: session.contextUsage ?? null,
     };
     return session.state;
+  };
+
+  /**
+   * 取一次上下文统计。同一会话只允许一个请求在飞；飞行中的重复触发只记脏标记，
+   * 结束后补一次。回包前校验进程与会话仍有效，迟到的旧进程统计直接丢弃。
+   */
+  const refreshContextUsage = async (session: RpcSession): Promise<void> => {
+    if (session.closing || session.replayingStartup) return;
+    const proc = session.proc;
+    if (proc === undefined || proc.exited) return;
+    if (session.statsInFlight === true) {
+      session.statsDirty = true;
+      return;
+    }
+    session.statsInFlight = true;
+    try {
+      const stats = await requestSessionStats(proc.client);
+      if (sessions.get(session.id) !== session || session.proc !== proc || proc.exited) return;
+      const usage = parseContextUsage(stats.contextUsage);
+      // 解析失败或字段缺失：保留上一次已知值，不产生错误 UI。
+      if (usage === null) return;
+      session.contextUsage = usage;
+      emitOps(session, true);
+    } catch {
+      // 统计失败只影响环形展示，不能影响对话与模型切换。
+    } finally {
+      session.statsInFlight = false;
+      if (session.statsDirty === true) {
+        session.statsDirty = false;
+        void refreshContextUsage(session);
+      }
+    }
   };
 
   const emitOps = (session: RpcSession, force = false): void => {
@@ -545,6 +584,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         immediate = true;
         // 完成发生在后台会话时也要通知列表刷新（未读/运行态）。
         sessionsChanged = true;
+        void refreshContextUsage(session);
       } else if (decoded.name === "session_info_changed" && typeof decoded.data.name === "string") {
         session.title = decoded.data.name;
         updateSession(db, session.id, { title: session.title });
@@ -554,6 +594,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       if (decoded.name === "message_end" || decoded.name === "tool_execution_end"
         || decoded.name === "compaction_end" || decoded.name === "extension_error"
         || decoded.name === "notify" || decoded.name === "entry_appended") {
+        if (decoded.name === "compaction_end") void refreshContextUsage(session);
         immediate = true;
       }
     } else if (decoded.kind === "extension") {
@@ -701,6 +742,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
     if (session.proc !== undefined && !session.proc.exited) {
       touch(session);
+      void refreshContextUsage(session);
       return snapshot(session);
     }
 
@@ -810,6 +852,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       session.openingCancelled = undefined;
     }
     touch(session);
+    void refreshContextUsage(session);
     return snapshot(session);
   };
 
@@ -1406,6 +1449,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const proc = session.proc;
       if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
       await proc.client.send("prompt", { message: "/m-pi:reload" });
+      void refreshContextUsage(session);
       return refreshCommands(sessionId);
     },
 
@@ -1445,6 +1489,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
       await requestSetModel(proc.client, provider, modelId);
       emitOps(session, true);
+      void refreshContextUsage(session);
     },
 
     async setThinkingLevel(sessionId, level) {

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
+import type { PatchOp } from "../src/shared/session.js";
 import { openDatabase } from "../src/server/db.js";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { getSession, insertSession, updateSession } from "../src/server/repositories/sessions.js";
@@ -2721,6 +2722,97 @@ it("没有消息证据的启动工具不能凭同 ID 认领已结束的历史轮
       expect.objectContaining({ turnId: "turn-call", toolPhase: "finished", details: expect.objectContaining({ output: "历史" }) }),
       expect.objectContaining({ id: active!.id, turnId: turn!.id, toolPhase: "finished", details: { output: "本轮" } }),
     ]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("打开会话后缓存 contextUsage，并随 state.patch 推送", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [{
+      match: "get_session_stats", repeat: true,
+      response: { contextUsage: { tokens: 1000, contextWindow: 8000, percent: 12.5 } },
+    }],
+  } });
+  const ops: PatchOp[] = [];
+  const unsubscribe = ctx.manager.subscribe((event) => {
+    if (event.type === "ops") ops.push(...event.ops);
+  });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.open(session.id);
+    await vi.waitFor(() => {
+      expect(ctx.manager.getSnapshot(session.id)!.state.contextUsage)
+        .toEqual({ tokens: 1000, contextWindow: 8000, percent: 12.5 });
+      expect(ops).toContainEqual({
+        op: "state.patch",
+        state: expect.objectContaining({
+          contextUsage: { tokens: 1000, contextWindow: 8000, percent: 12.5 },
+        }),
+      });
+    });
+  } finally {
+    unsubscribe();
+    await ctx.manager.shutdown();
+  }
+});
+
+it("agent_settled 后刷新 contextUsage，回包缺失时保留旧值", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", response: { contextUsage: { tokens: 100, contextWindow: 1000, percent: 10 } } },
+      { match: "get_session_stats", repeat: true, response: {} },
+      { match: "prompt", response: { disposition: "started" }, events: [
+        { type: "agent_start" }, { type: "agent_settled" },
+      ] },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+    ],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.open(session.id);
+    await vi.waitFor(() => {
+      expect(ctx.manager.getSnapshot(session.id)!.state.contextUsage?.tokens).toBe(100);
+    });
+    await ctx.manager.prompt(session.id, "hi");
+    // 第二轮统计回包为空：解析失败，保留上一次已知值，不写 null 也不报错。
+    await vi.waitFor(() => {
+      const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
+        .trim().split("\n").filter(Boolean)
+        .map((line) => JSON.parse(line) as { method: string });
+      expect(calls.filter((call) => call.method === "get_session_stats").length).toBeGreaterThanOrEqual(2);
+    });
+    expect(ctx.manager.getSnapshot(session.id)!.state.contextUsage?.tokens).toBe(100);
+    expect(ctx.manager.getSnapshot(session.id)!.state.error).toBeNull();
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("同一会话同时只允许一个统计请求在飞，重复触发只补一次", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [{ match: "get_session_stats", repeat: true, responseDelayMs: 60,
+      response: { contextUsage: { tokens: 10, contextWindow: 100, percent: 10 } } }],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    // 创建完成后，并发打开同一会话三次。
+    await Promise.all([ctx.manager.open(session.id), ctx.manager.open(session.id), ctx.manager.open(session.id)]);
+    await vi.waitFor(() => {
+      expect(ctx.manager.getSnapshot(session.id)!.state.contextUsage?.tokens).toBe(10);
+    });
+    const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
+      .trim().split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line) as { method: string });
+    // 只验证请求数上界，避免依赖回包与补发的精确时序。
+    expect(calls.filter((call) => call.method === "get_session_stats").length).toBeLessThanOrEqual(3);
+    expect(ctx.manager.getSnapshot(session.id)!.state.error).toBeNull();
   } finally {
     await ctx.manager.shutdown();
   }
