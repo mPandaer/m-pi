@@ -702,7 +702,7 @@ it("触屏接触时，流式追加与视口变化不会在开始拖动前钉底"
   }
 });
 
-it("静止触点取消后补偿视口缩小，继续跟随底部", () => {
+it.each(["直接取消", "取消后重触", "手指移动但对话未滚动"])("%s时补偿视口缩小，继续跟随底部", (scenario) => {
   vi.useFakeTimers();
   let viewportChanged: ResizeObserverCallback | undefined;
   vi.stubGlobal("ResizeObserver", class {
@@ -719,8 +719,20 @@ it("静止触点取消后补偿视口缩小，继续跟随底部", () => {
     layout.viewport = 280;
     act(() => viewportChanged?.([], {} as ResizeObserver));
     expect(feed.scrollTop).toBe(720);
+    if (scenario === "手指移动但对话未滚动") {
+      fireEvent.touchMove(feed, { changedTouches: [{ identifier: 1, clientX: 80, clientY: 100 }] });
+    }
     touch.end(true);
     expect(feed.scrollTop).toBe(720);
+    if (scenario === "取消后重触") {
+      act(() => vi.advanceTimersByTime(60));
+      const second = touchContact(feed, 2);
+      second.start();
+      second.end();
+      // 超过第一次取消的期限，但第二次抬手后尚未安静 160ms。
+      act(() => vi.advanceTimersByTime(120));
+      expect(feed.scrollTop).toBe(720);
+    }
     act(() => vi.advanceTimersByTime(300));
     expect.soft(feed.scrollTop).toBe(840);
     expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
@@ -756,6 +768,37 @@ it("触屏拖动取消后，安静期从最后一次惯性滚动算起，随后�
     layout.heights.set("e1", 140);
     rerender(view());
     expect(feed.scrollTop).toBe(750);
+    expect(offsetOf(anchor)).toBe(offset);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("滚动后的静止重触仍从实际阅读位置重新捕获锚点", () => {
+  vi.useFakeTimers();
+  try {
+    const view = (count: number) => <ChatView sessionId="s1" expectedSessionId="s1" entries={makeEntries(count)} />;
+    const { rerender } = render(view(20));
+    const feed = screen.getByTestId("chat-scroll");
+    const first = touchContact(feed);
+    first.start();
+    scrollTo(500);
+    rerender(view(21));
+    first.end();
+    act(() => vi.advanceTimersByTime(60));
+    const second = touchContact(feed, 2);
+    second.start();
+    second.end();
+    fireEvent(feed, new Event("scrollend"));
+    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+    act(() => vi.advanceTimersByTime(300));
+    expect(feed.scrollTop).toBe(500);
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeVisible();
+    const anchor = firstVisibleRow();
+    const offset = offsetOf(anchor);
+    layout.heights.set("e1", 96);
+    rerender(view(21));
+    expect(feed.scrollTop).toBe(540);
     expect(offsetOf(anchor)).toBe(offset);
   } finally {
     vi.useRealTimers();

@@ -129,8 +129,8 @@ interface TouchGesture {
   node: HTMLElement;
   contacts: Map<number, { x: number; y: number }>;
   listeners: AbortController;
-  moved: boolean;
-  scrolled: boolean;
+  waitAfterRelease: boolean;
+  scroll: "none" | "beforeRetouch" | "current";
   needsCorrection: boolean;
   timer: ReturnType<typeof setTimeout> | null;
 }
@@ -281,8 +281,8 @@ export function useAutoScroll<T extends HTMLElement>(
     if (touchRef.current !== gesture || gesture.contacts.size > 0 || element === null
       || element !== gesture.node || element !== attachedRef.current) return;
     clearTouch();
-    if (!gesture.moved && !gesture.scrolled) {
-      // 轻触或静止取消保留接触前的锚点或贴底状态。
+    if (gesture.scroll === "none") {
+      // 对话没有滚动时，保留接触前的锚点或贴底状态。
       if (gesture.needsCorrection) contentResized();
     } else {
       capturePosition(element);
@@ -300,7 +300,7 @@ export function useAutoScroll<T extends HTMLElement>(
     if (element === null || element !== attachedRef.current) return;
     const gesture = touchRef.current;
     if (gesture?.node === element) {
-      gesture.scrolled = true;
+      gesture.scroll = "current";
       waitForTouchQuiet(gesture);
       return;
     }
@@ -321,7 +321,7 @@ export function useAutoScroll<T extends HTMLElement>(
       for (const contact of Array.from(event.changedTouches)) {
         const start = gesture.contacts.get(contact.identifier);
         if (start && Math.hypot(contact.clientX - start.x, contact.clientY - start.y) >= TOUCH_MOVE_THRESHOLD) {
-          gesture.moved = true;
+          gesture.waitAfterRelease = true;
         }
       }
       return;
@@ -331,7 +331,7 @@ export function useAutoScroll<T extends HTMLElement>(
       ended = gesture.contacts.delete(contact.identifier) || ended;
     }
     if (!ended || gesture.contacts.size > 0) return;
-    if (event.type === "touchend" && !gesture.moved && !gesture.scrolled) {
+    if (event.type === "touchend" && !gesture.waitAfterRelease && gesture.scroll === "none") {
       finishTouch(gesture);
     } else {
       waitForTouchQuiet(gesture);
@@ -345,16 +345,17 @@ export function useAutoScroll<T extends HTMLElement>(
     if (element === null || element !== event.currentTarget || target === null) return;
     let gesture = touchRef.current;
     if (gesture === null || gesture.contacts.size === 0) {
-      const interruptedInertia = gesture !== null;
+      const previous = gesture;
       clearTouch();
       cancelCorrection();
+      // 重触时另起安静期，保留这一串触摸中的实际滚动和待补偿的布局变化。
       gesture = {
         node: element,
         contacts: new Map(),
         listeners: new AbortController(),
-        moved: interruptedInertia,
-        scrolled: false,
-        needsCorrection: false,
+        waitAfterRelease: previous !== null,
+        scroll: previous !== null && previous.scroll !== "none" ? "beforeRetouch" : "none",
+        needsCorrection: previous?.needsCorrection ?? false,
         timer: null,
       };
       touchRef.current = gesture;
@@ -372,7 +373,7 @@ export function useAutoScroll<T extends HTMLElement>(
   const touchScrollEnded = useCallback(() => {
     const gesture = touchRef.current;
     // 前一轮惯性的 scrollend 可能迟到；当前手势至少要收到自己的 scroll。
-    if (gesture?.scrolled) finishTouch(gesture);
+    if (gesture?.scroll === "current") finishTouch(gesture);
   }, [finishTouch]);
 
   // 用户手势可立即打断正在复核的程序化滚动。
