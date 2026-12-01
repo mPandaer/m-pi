@@ -30,7 +30,7 @@ import {
   type PiLauncher,
   type PiProcess,
 } from "../rpc/process.js";
-import { entriesToChat, matchStartupMessages, readHistory, readState } from "./history.js";
+import { matchStartupMessages, readHistory, readState, rebuildHistory } from "./history.js";
 import {
   compact as compactSession,
   fetchCommandTable,
@@ -651,7 +651,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         const history = await readHistory(proc.client, undefined, state.leafId);
         // 重建的数据先暂存：装视图之前还有 async 步骤（命令表、标题写回），
         // 这期间视图仍是旧的，读它的补丁与并发 open 拿到的也是一致的旧视图。
-        const rebuilt = entriesToChat(history.entries);
+        const rebuilt = rebuildHistory(history.entries);
         const commandTable = await readCommandTable(session);
 
         // spec 4.8：上次未写回 pi 的标题，在下次打开时补写。
@@ -674,7 +674,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
 
         session.pendingOps = [];
         session.view = createViewState();
-        session.view.entries = rebuilt;
+        session.view.entries = rebuilt.entries;
         session.view.cursor = history.cursor;
         session.view.error = row?.lastError ?? null;
         session.replayingStartup = true;

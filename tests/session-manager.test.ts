@@ -2008,11 +2008,15 @@ it.each([true, false])("重建合并自主运行与扩展请求，历史已含�
   }
 });
 
-function startupReplayContext(history: Array<Record<string, unknown>>, events: Array<Record<string, unknown>>) {
+function startupReplayContext(
+  history: Array<Record<string, unknown>>,
+  events: Array<Record<string, unknown>>,
+  subsequentSteps: Array<Record<string, unknown>> = [],
+) {
   const sessionFile = "/tmp/fake-startup-replay.jsonl";
   const ctx = context({ scenario: {
     state: { sessionFile },
-    steps: [{ match: "get_entries", response: { entries: history }, events, oneChunk: true }],
+    steps: [{ match: "get_entries", response: { entries: history }, events, oneChunk: true }, ...subsequentSteps],
   } });
   insertSession(ctx.db, {
     id: "startup", sessionFile, projectPath: ctx.projectPath,
@@ -2149,6 +2153,33 @@ it("两个启动边界认领同一轮时，已唯一匹配的消息仍各自消�
     expect(opened.entries.filter(({ type }) => type === "assistant").map(({ id }) => id)).toEqual(["saved-0", "saved-1"]);
     expect(opened.entries.filter(({ type }) => type === "assistant").map(({ turnId }) => turnId))
       .toEqual(["turn-saved-0", "turn-saved-0"]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("历史只到 toolUse 的运行跨过重建提交后可正常停止", async () => {
+  const message = {
+    role: "assistant", stopReason: "toolUse", timestamp: 1767225601000,
+    content: [{ type: "toolCall", id: "startup-call", name: "read", arguments: {} }],
+  };
+  const ctx = startupReplayContext([{ id: "saved", type: "message", message }], [
+    { type: "agent_start" }, { type: "message_end", message },
+  ], [
+    { match: "get_commands", events: [{ type: "tool_execution_start", toolCallId: "startup-call" }] },
+    { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+  ]);
+  try {
+    const opened = await ctx.manager.open("startup");
+    expect(opened.state.status).toBe("running");
+    expect(opened.entries.find(({ toolCallId }) => toolCallId === "startup-call"))
+      .toMatchObject({ turnId: "turn-saved", toolPhase: "running" });
+    await ctx.manager.abort("startup");
+    const stopped = ctx.manager.getSnapshot("startup")!;
+    expect(stopped.entries.find(({ id }) => id === "turn-saved")?.turnState).toBe("stopped");
+    expect(stopped.entries.find(({ toolCallId }) => toolCallId === "startup-call"))
+      .toMatchObject({ turnId: "turn-saved", toolPhase: "unknown" });
+    expect(opened.entries.find(({ id }) => id === "turn-saved")?.turnState).toBe("running");
   } finally {
     await ctx.manager.shutdown();
   }

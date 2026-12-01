@@ -258,7 +258,8 @@ function collectStartupGroups(lines: readonly PiLine[], historyBoundary: number)
  * 轮次认领只消费消息匹配的结果，不能反过来改变它。
  */
 export function matchStartupMessages(
-  lines: readonly PiLine[], historyBoundary: number, history: readonly PiEntry[], rebuilt: readonly ChatEntry[],
+  lines: readonly PiLine[], historyBoundary: number, history: readonly PiEntry[],
+  { entries: rebuilt, openTurnId }: RebuiltHistory,
 ): { messages: Map<PiLine, ChatEntry>; turns: Map<PiLine, ChatEntry> } {
   const persisted = new Map<string, Array<{ id: string; content: unknown }>>();
   for (const entry of history) {
@@ -302,7 +303,10 @@ export function matchStartupMessages(
     const [id] = turnIds;
     if (turnIds.size !== 1 || id === undefined || claims.get(id) !== 1) continue;
     const turn = byId.get(id);
-    if (turn?.type === "turn") turns.set(group.start, turn);
+    if (turn?.type !== "turn") continue;
+    // 历史尾部只有 toolUse 时没有终态证据。已认领的启动边界负责收束该轮。
+    if (id === openTurnId) turn.turnState = "running";
+    turns.set(group.start, turn);
   }
   return { messages, turns };
 }
@@ -322,7 +326,16 @@ interface RebuiltTurn {
  * 工具按 `toolCallId` 跟随发起它的调用块。终止原因缺失的旧条目与没有调用块的工具
  * 结果都无法证明归属，保持独立展示。
  */
+interface RebuiltHistory {
+  entries: ChatEntry[];
+  openTurnId: string | null;
+}
+
 export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
+  return rebuildHistory(entries).entries;
+}
+
+export function rebuildHistory(entries: PiEntry[]): RebuiltHistory {
   const toolIds = new Set(entries.map((entry) => entry.id));
   const chat: ChatEntry[] = [];
   const turns = new Map<string, RebuiltTurn>();
@@ -411,5 +424,5 @@ export function entriesToChat(entries: PiEntry[]): ChatEntry[] {
       merged.add(entry);
     }
   }
-  return chat.filter((entry) => !merged.has(entry));
+  return { entries: chat.filter((entry) => !merged.has(entry)), openTurnId };
 }
