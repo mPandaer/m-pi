@@ -113,3 +113,33 @@ test("150px 高的模型面板可滚动切换模型和思考强度", async ({ pa
   await dialog.getByRole("button", { name: "high" }).click();
   await expect(trigger).toContainText("high");
 });
+
+test("思考强度提交期间保留滑杆和档位按钮的键盘焦点", async ({ page }) => {
+  await login(page);
+  await ensureProject(page);
+  await newSession(page);
+
+  const trigger = page.getByTestId("composer-model");
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "模型与思考级别" });
+  const slider = dialog.getByRole("slider", { name: "思考强度" });
+  await slider.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(dialog).toHaveAttribute("aria-busy", "true");
+  await expect(slider).toBeFocused();
+  // 在回包等待中按键不会覆盖正在提交的档位或另发请求。
+  await page.keyboard.press("End");
+  await expect(trigger).toContainText("medium");
+  await expect(dialog).not.toHaveAttribute("aria-busy", "true");
+  await expect(slider).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(trigger).toContainText("low");
+
+  const high = dialog.getByRole("button", { name: "high" });
+  await high.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveAttribute("aria-busy", "true");
+  await expect(high).toBeFocused();
+  await expect(trigger).toContainText("high");
+  await expect(high).toBeFocused();
+});

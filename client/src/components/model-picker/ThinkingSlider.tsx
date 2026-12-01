@@ -66,9 +66,20 @@ export function ThinkingSlider({ levels, current, pending, onCommit }: ThinkingS
         step={1}
         value={index}
         aria-valuetext={levels[index] ?? ""}
-        disabled={pending}
-        onChange={(event) => moveTo(event.currentTarget.valueAsNumber)}
+        aria-disabled={pending || undefined}
+        onKeyDown={(event) => {
+          if (pending && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
+            event.preventDefault();
+          }
+        }}
+        onChange={(event) => {
+          if (!pending) moveTo(event.currentTarget.valueAsNumber);
+        }}
         onPointerDown={(event) => {
+          if (pending) {
+            event.preventDefault();
+            return;
+          }
           if (event.button !== 0 || pointerId.current !== null) return;
           cancelTimer();
           pointerId.current = event.pointerId;
@@ -84,7 +95,7 @@ export function ThinkingSlider({ levels, current, pending, onCommit }: ThinkingS
           pointerId.current = null;
           setDraftIndex(null);
         }}
-        className="h-6 w-full cursor-pointer accent-[var(--mpi-focus)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)] disabled:cursor-not-allowed disabled:opacity-40"
+        className="h-6 w-full cursor-pointer accent-[var(--mpi-focus)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)] aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
       />
       <div className="flex flex-wrap items-center justify-between">
         {levels.map((level, position) => (
@@ -93,12 +104,13 @@ export function ThinkingSlider({ levels, current, pending, onCommit }: ThinkingS
             type="button"
             aria-label={level}
             aria-pressed={position === index}
-            disabled={pending}
+            aria-disabled={pending || undefined}
             onClick={() => {
+              if (pending) return;
               setDraftIndex(position);
               void commit(position);
             }}
-            className={`rounded px-1 text-[11px] transition disabled:cursor-not-allowed ${
+            className={`rounded px-1 text-[11px] transition aria-disabled:cursor-not-allowed ${
               position === index ? "text-[var(--mpi-strong)]" : "text-[var(--mpi-muted)] hover:text-[var(--mpi-strong)]"
             }`}
           >

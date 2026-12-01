@@ -111,6 +111,7 @@ const scenario = {
       repeat: true,
       response: { levels: ["low", "medium", "high"] },
     },
+    { match: "set_thinking_level", repeat: true, responseDelayMs: 450 },
     {
       match: "get_session_stats",
       repeat: true,
