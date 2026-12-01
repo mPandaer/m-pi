@@ -702,6 +702,36 @@ it("触屏接触时，流式追加与视口变化不会在开始拖动前钉底"
   }
 });
 
+it("静止触点取消后补偿视口缩小，继续跟随底部", () => {
+  vi.useFakeTimers();
+  let viewportChanged: ResizeObserverCallback | undefined;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: ResizeObserverCallback) { viewportChanged = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  try {
+    const view = (count: number) => <ChatView sessionId="s1" expectedSessionId="s1" entries={makeEntries(count)} />;
+    const { rerender } = render(view(20));
+    const feed = screen.getByTestId("chat-scroll");
+    const touch = touchContact(feed);
+    touch.start();
+    layout.viewport = 280;
+    act(() => viewportChanged?.([], {} as ResizeObserver));
+    expect(feed.scrollTop).toBe(720);
+    touch.end(true);
+    expect(feed.scrollTop).toBe(720);
+    act(() => vi.advanceTimersByTime(300));
+    expect.soft(feed.scrollTop).toBe(840);
+    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+    rerender(view(21));
+    expect(feed.scrollTop).toBe(896);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
 it("触屏拖动取消后，安静期从最后一次惯性滚动算起，随后保持新的阅读锚点", () => {
   vi.useFakeTimers();
   try {
@@ -711,7 +741,7 @@ it("触屏拖动取消后，安静期从最后一次惯性滚动算起，随后�
     scrollTo(500);
     const touch = touchContact(rowById("e10")!);
     touch.start();
-    scrollTo(530);
+    // 浏览器可先取消触点，再发送原生滚动事件。
     touch.end(true);
     for (const top of [560, 590, 620, 650, 680, 710]) {
       act(() => vi.advanceTimersByTime(50));
@@ -833,6 +863,52 @@ it("触屏原目标已卸载时仍能收尾并捕获实际可见行", () => {
     rerender(view());
     expect(feed.scrollTop).toBe(704);
     expect(offsetOf(reading)).toBe(offset);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["拖动", "惯性"])("触屏%s跨过虚拟化门槛时保持当前偏移及渲染窗口", (phase) => {
+  vi.useFakeTimers();
+  try {
+    const entries = makeEntries(201);
+    for (const entry of entries) layout.heights.set(entry.id, 96);
+    const view = (count: number) => <ChatView sessionId="s1" expectedSessionId="s1" entries={entries.slice(0, count)} />;
+    const { rerender } = render(view(200));
+    const feed = screen.getByTestId("chat-scroll");
+    Object.defineProperty(feed, "offsetHeight", { configurable: true, value: VIEWPORT_HEIGHT });
+    scrollTo(3600);
+    const touch = touchContact(feed);
+    touch.start();
+    scrollTo(3840);
+    if (phase === "惯性") touch.end();
+
+    // jsdom 不实现 scrollTo，沿用夹位模型，同时分别记录两种 JS 写入。
+    const writes: Array<[string, number]> = [];
+    const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+    Object.defineProperty(feed, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop.get!.call(feed),
+      set: (top: number) => {
+        writes.push(["scrollTop", top]);
+        scrollTop.set!.call(feed, top);
+      },
+    });
+    Object.defineProperty(feed, "scrollTo", {
+      configurable: true,
+      value: ({ top }: ScrollToOptions) => {
+        if (top === undefined) return;
+        writes.push(["scrollTo", top]);
+        scrollTop.set!.call(feed, top);
+      },
+    });
+
+    rerender(view(201));
+    expect(screen.getByTestId("virtual-entries")).toBeInTheDocument();
+    expect.soft(writes).toEqual([]);
+    expect.soft(feed.scrollTop).toBe(3840);
+    expect(feed.querySelector('[data-chat-row-id="e41"]')).not.toBeNull();
+    expect(feed.querySelector('[data-chat-row-id="e1"]')).toBeNull();
   } finally {
     vi.useRealTimers();
   }

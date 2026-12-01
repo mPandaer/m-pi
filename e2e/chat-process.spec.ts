@@ -790,13 +790,14 @@ for (const snapshotContainsReply of [false, true]) {
   });
 }
 
-/** 只观察属性写入并原样转发。原生触滚走浏览器内部路径，只产生 scroll 事件。 */
+/** 观察 scrollTop 和 scrollTo 写入并原样转发。原生触滚只产生 scroll 事件。 */
 async function observeTouchScroll(feed: Locator) {
   return feed.evaluateHandle((element) => {
     const native = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+    const scrollTo = element.scrollTo;
     let initial = element.scrollTop;
     const positions: number[] = [];
-    const writes: number[] = [];
+    const writes: Array<{ method: "scrollTop" | "scrollTo"; args: unknown[] }> = [];
     let lastScroll = performance.now();
     let releasedAt = 0;
     let releasedTop = initial;
@@ -822,8 +823,15 @@ async function observeTouchScroll(feed: Locator) {
       configurable: true,
       get: () => native.get!.call(element),
       set: (value: number) => {
-        if (target !== null) writes.push(value);
+        if (target !== null) writes.push({ method: "scrollTop", args: [value] });
         native.set!.call(element, value);
+      },
+    });
+    Object.defineProperty(element, "scrollTo", {
+      configurable: true,
+      value(this: HTMLElement, ...args: [options?: ScrollToOptions] | [x: number, y: number]) {
+        if (target !== null) writes.push({ method: "scrollTo", args });
+        Reflect.apply(scrollTo, this, args);
       },
     });
     return {
@@ -834,6 +842,7 @@ async function observeTouchScroll(feed: Locator) {
       get quietFor() { return releasedAt ? performance.now() - Math.max(lastScroll, releasedAt) : 0; },
       stop() {
         Reflect.deleteProperty(element, "scrollTop");
+        Reflect.deleteProperty(element, "scrollTo");
         element.removeEventListener("scroll", onScroll);
         element.removeEventListener("touchstart", onContact, true);
         target?.removeEventListener("touchend", onRelease);

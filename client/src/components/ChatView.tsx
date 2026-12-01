@@ -100,7 +100,7 @@ export function ChatView({
     return virtualRef.current !== null;
   }, [rows]);
   const last = all[all.length - 1];
-  const { atBottom, scrollToBottom, contentResized, windowChanged } = useAutoScroll(
+  const { atBottom, scrollToBottom, contentResized, windowChanged, isTouchScrolling } = useAutoScroll(
     scrollRef,
     [sessionId, all.length, last?.id, last?.text, last?.thinking],
     {
@@ -149,6 +149,7 @@ export function ChatView({
                 expanded={expanded}
                 onToggle={toggleRow}
                 scrollRef={scrollRef}
+                isTouchScrolling={isTouchScrolling}
                 controllerRef={virtualRef}
                 onOpenPath={handleOpenPath}
                 onContentResize={contentResized}

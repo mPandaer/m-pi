@@ -32,6 +32,8 @@ export interface AutoScrollResult {
   contentResized(): void;
   /** 窗口迁移只用于完成已经请求挂载的锚点。 */
   windowChanged(): void;
+  /** 虚拟列表写入前同步检查触屏是否仍持有滚动。 */
+  isTouchScrolling(): boolean;
 }
 
 /**
@@ -149,6 +151,7 @@ export function useAutoScroll<T extends HTMLElement>(
   const atBottomRef = useRef(true);
   const attachedRef = useRef<T | null>(null);
   const touchRef = useRef<TouchGesture | null>(null);
+  const isTouchScrolling = useCallback(() => touchRef.current !== null, []);
   const anchorRef = useRef<ScrollAnchor | null>(null);
   const resizeRef = useRef<{ node: T; observer: ResizeObserver } | null>(null);
   // 最近一次看到的滚动高度：贴底时只有内容变高才重新钉底，避免顶掉用户的滚动。
@@ -198,38 +201,6 @@ export function useAutoScroll<T extends HTMLElement>(
     gesture.listeners.abort();
     if (gesture.timer !== null) clearTimeout(gesture.timer);
   }, []);
-
-  const finishTouch = useCallback((gesture: TouchGesture) => {
-    const element = ref.current;
-    if (touchRef.current !== gesture || gesture.contacts.size > 0 || element === null
-      || element !== gesture.node || element !== attachedRef.current) return;
-    clearTouch();
-    capturePosition(element);
-  }, [capturePosition, clearTouch, ref]);
-
-  const waitForTouchQuiet = useCallback((gesture: TouchGesture) => {
-    if (gesture.contacts.size > 0) return;
-    if (gesture.timer !== null) clearTimeout(gesture.timer);
-    gesture.timer = setTimeout(() => finishTouch(gesture), TOUCH_QUIET_MS);
-  }, [finishTouch]);
-
-  const update = useCallback(() => {
-    const element = ref.current;
-    if (element === null || element !== attachedRef.current) return;
-    const gesture = touchRef.current;
-    if (gesture?.node === element) {
-      gesture.scrolled = true;
-      waitForTouchQuiet(gesture);
-      return;
-    }
-    if (revealPendingRef.current !== null || verifyRef.current !== null) return;
-    if (alignedTopRef.current === element.scrollTop) {
-      alignedTopRef.current = null;
-      return;
-    }
-    cancelVerify();
-    capturePosition(element);
-  }, [cancelVerify, capturePosition, ref, waitForTouchQuiet]);
 
   const cancelCorrection = useCallback(() => {
     optionsRef.current.cancelReveal?.();
@@ -305,6 +276,43 @@ export function useAutoScroll<T extends HTMLElement>(
     if (pending !== null && element !== null && findRow(element, pending) !== null) contentResized();
   }, [contentResized, ref]);
 
+  const finishTouch = useCallback((gesture: TouchGesture) => {
+    const element = ref.current;
+    if (touchRef.current !== gesture || gesture.contacts.size > 0 || element === null
+      || element !== gesture.node || element !== attachedRef.current) return;
+    clearTouch();
+    if (!gesture.moved && !gesture.scrolled) {
+      // 轻触或静止取消保留接触前的锚点或贴底状态。
+      if (gesture.needsCorrection) contentResized();
+    } else {
+      capturePosition(element);
+    }
+  }, [capturePosition, clearTouch, contentResized, ref]);
+
+  const waitForTouchQuiet = useCallback((gesture: TouchGesture) => {
+    if (gesture.contacts.size > 0) return;
+    if (gesture.timer !== null) clearTimeout(gesture.timer);
+    gesture.timer = setTimeout(() => finishTouch(gesture), TOUCH_QUIET_MS);
+  }, [finishTouch]);
+
+  const update = useCallback(() => {
+    const element = ref.current;
+    if (element === null || element !== attachedRef.current) return;
+    const gesture = touchRef.current;
+    if (gesture?.node === element) {
+      gesture.scrolled = true;
+      waitForTouchQuiet(gesture);
+      return;
+    }
+    if (revealPendingRef.current !== null || verifyRef.current !== null) return;
+    if (alignedTopRef.current === element.scrollTop) {
+      alignedTopRef.current = null;
+      return;
+    }
+    cancelVerify();
+    capturePosition(element);
+  }, [cancelVerify, capturePosition, ref, waitForTouchQuiet]);
+
   const trackTouch = useCallback((input: Event) => {
     const event = input as TouchEvent;
     const gesture = touchRef.current;
@@ -324,13 +332,11 @@ export function useAutoScroll<T extends HTMLElement>(
     }
     if (!ended || gesture.contacts.size > 0) return;
     if (event.type === "touchend" && !gesture.moved && !gesture.scrolled) {
-      // 轻触保留原锚点，接下来的 click 仍可正常校正展开/折叠。
-      clearTouch();
-      if (gesture.needsCorrection) contentResized();
+      finishTouch(gesture);
     } else {
       waitForTouchQuiet(gesture);
     }
-  }, [clearTouch, contentResized, ref, waitForTouchQuiet]);
+  }, [finishTouch, ref, waitForTouchQuiet]);
 
   const touchStarted = useCallback((input: Event) => {
     const event = input as TouchEvent;
@@ -463,5 +469,5 @@ export function useAutoScroll<T extends HTMLElement>(
     if (atBottomRef.current && touchRef.current === null) scrollToBottom();
   }, deps);
 
-  return { atBottom, scrollToBottom, contentResized, windowChanged };
+  return { atBottom, scrollToBottom, contentResized, windowChanged, isTouchScrolling };
 }

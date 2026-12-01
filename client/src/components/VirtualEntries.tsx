@@ -1,4 +1,4 @@
-import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
+import { elementScroll, useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef } from "react";
 import type { RefObject } from "react";
 import type { ChatRow } from "../lib/chat-rows.js";
@@ -22,6 +22,7 @@ export interface VirtualEntriesProps {
   onToggle(id: string, open: boolean): void;
   /** ChatView 的滚动容器，虚拟列表与自动贴底共用。 */
   scrollRef: RefObject<HTMLElement | null>;
+  isTouchScrolling?: () => boolean;
   /** 外层按行 id 请求挂载时使用。 */
   controllerRef?: RefObject<VirtualEntriesController | null>;
   onOpenPath?: (path: string) => void;
@@ -36,6 +37,7 @@ export function VirtualEntries({
   expanded,
   onToggle,
   scrollRef,
+  isTouchScrolling,
   controllerRef,
   onOpenPath,
   onContentResize,
@@ -44,6 +46,12 @@ export function VirtualEntries({
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
+    // 200 → 201 条可能在触屏滚动期间挂载。先读取现有偏移以渲染当前窗口，
+    // 并拦截 TanStack 挂载时的 scrollTo（即使写入同一个值也可能打断惯性）。
+    initialOffset: () => scrollRef.current?.scrollTop ?? 0,
+    scrollToFn: (offset, options, instance) => {
+      if (!isTouchScrolling?.()) elementScroll(offset, options, instance);
+    },
     estimateSize: () => ESTIMATED_ROW_HEIGHT,
     overscan: 8,
     getItemKey: (index) => rows[index]?.id ?? index,
