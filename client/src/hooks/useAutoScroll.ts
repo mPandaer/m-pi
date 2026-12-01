@@ -136,6 +136,24 @@ interface TouchGesture {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
+function observeTouchOffset(gesture: TouchGesture, source: "geometry" | "scroll"): void {
+  const { node, lastTop } = gesture;
+  const top = node.scrollTop;
+  if (top === lastTop) return;
+  const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+  // 越界旧偏移被夹到新底部时立即记录，避免 scroll 迟到时滚动范围已扩大。
+  // 高度取整与 scrollTop 之间可能有亚像素差。
+  if (lastTop > maxTop && top < lastTop && Math.abs(top - maxTop) <= 1) {
+    gesture.needsCorrection = true;
+  } else if (source === "scroll") {
+    gesture.scroll = "current";
+  } else {
+    // 几何通知只确认夹位。其余位移由 scroll 事件确认。
+    return;
+  }
+  gesture.lastTop = top;
+}
+
 /**
  * 会话滚动区跟随逻辑。
  *
@@ -259,8 +277,10 @@ export function useAutoScroll<T extends HTMLElement>(
   const contentResized = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
-    if (touchRef.current !== null) {
-      touchRef.current.needsCorrection = true;
+    const gesture = touchRef.current;
+    if (gesture !== null) {
+      if (gesture.node === element) observeTouchOffset(gesture, "geometry");
+      gesture.needsCorrection = true;
       return;
     }
     if (atBottomRef.current) {
@@ -301,18 +321,7 @@ export function useAutoScroll<T extends HTMLElement>(
     if (element === null || element !== attachedRef.current) return;
     const gesture = touchRef.current;
     if (gesture?.node === element) {
-      const top = element.scrollTop;
-      if (top !== gesture.lastTop) {
-        const maxTop = Math.max(0, element.scrollHeight - element.clientHeight);
-        // 布局缩小滚动范围时，浏览器会把越界的旧偏移夹到新底部。
-        // scroll 可能比 ResizeObserver 先到，且高度取整与 scrollTop 有亚像素差。
-        if (gesture.lastTop > maxTop && top < gesture.lastTop && Math.abs(top - maxTop) <= 1) {
-          gesture.needsCorrection = true;
-        } else {
-          gesture.scroll = "current";
-        }
-        gesture.lastTop = top;
-      }
+      observeTouchOffset(gesture, "scroll");
       waitForTouchQuiet(gesture);
       return;
     }
@@ -458,9 +467,11 @@ export function useAutoScroll<T extends HTMLElement>(
   useLayoutEffect(() => {
     const element = ref.current;
     if (element === null) return;
-    if (touchRef.current !== null) {
+    const gesture = touchRef.current;
+    if (gesture !== null) {
+      if (gesture.node === element) observeTouchOffset(gesture, "geometry");
       if (!atBottomRef.current || Math.abs(element.scrollHeight - heightRef.current) > ANCHOR_EPSILON) {
-        touchRef.current.needsCorrection = true;
+        gesture.needsCorrection = true;
       }
       return;
     }

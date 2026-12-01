@@ -708,6 +708,8 @@ it.each([
   ["手指移动但对话未滚动", 720, 840, 896],
   ["视口夹位后取消", 600, 840, 896],
   ["视口夹位后继续上滚", 560, 560, 560],
+  ["视口夹位事件迟到后取消", 600, 840, 896],
+  ["视口夹位事件迟到且合并真实上滚", 560, 560, 560],
 ] as const)("%s时按实际滚动决定是否继续贴底", (scenario, beforeSettle, afterSettle, afterAppend) => {
   vi.useFakeTimers();
   let viewportChanged: ResizeObserverCallback | undefined;
@@ -721,17 +723,26 @@ it.each([
     const { rerender } = render(view(20));
     const feed = screen.getByTestId("chat-scroll");
     const touch = touchContact(feed);
+    expect(feed.scrollTop).toBe(720);
     touch.start();
-    if (scenario === "视口夹位后取消" || scenario === "视口夹位后继续上滚") {
+    const delayed = scenario.startsWith("视口夹位事件迟到");
+    if (scenario.startsWith("视口夹位")) {
       layout.viewport = 520;
-      // 模拟浏览器夹位：滚动事件可能先于 ResizeObserver 回调抵达。
-      scrollTo(720);
+      // 模拟浏览器夹位，分别覆盖 scroll 先到和视口恢复后才到两种顺序。
+      scrollOffsets.set(feed, feed.scrollHeight - feed.clientHeight);
       expect(feed.scrollTop).toBe(600);
+      if (!delayed) fireEvent.scroll(feed);
       act(() => viewportChanged?.([], {} as ResizeObserver));
       if (scenario === "视口夹位后继续上滚") scrollTo(560);
     }
     layout.viewport = 280;
     act(() => viewportChanged?.([], {} as ResizeObserver));
+    if (delayed) {
+      expect(feed.scrollHeight - feed.clientHeight).toBe(840);
+      expect(feed.scrollTop).toBe(600);
+      if (scenario === "视口夹位事件迟到且合并真实上滚") scrollOffsets.set(feed, 560);
+      fireEvent.scroll(feed);
+    }
     expect(feed.scrollTop).toBe(beforeSettle);
     if (scenario === "手指移动但对话未滚动") {
       fireEvent.touchMove(feed, { changedTouches: [{ identifier: 1, clientX: 80, clientY: 100 }] });
@@ -750,7 +761,7 @@ it.each([
     act(() => vi.advanceTimersByTime(300));
     expect.soft(feed.scrollTop).toBe(afterSettle);
     expect.soft(screen.queryByRole("button", { name: "回到底部" }) === null)
-      .toBe(scenario !== "视口夹位后继续上滚");
+      .toBe(afterSettle === feed.scrollHeight - feed.clientHeight);
     rerender(view(21));
     expect(feed.scrollTop).toBe(afterAppend);
   } finally {
