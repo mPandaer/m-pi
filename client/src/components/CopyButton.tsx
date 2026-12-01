@@ -53,18 +53,24 @@ function CheckIcon(): JSX.Element {
   );
 }
 
+export type CopyState = "idle" | "copied" | "failed";
+
 export interface CopyButtonProps {
   text: string;
   label?: string;
   className?: string;
+  onStateChange?(state: CopyState): void;
 }
 
 /**
  * 复制图标按钮：成功短暂显示对勾并通过读屏状态提示，失败给出可见反馈。
  * 图标按钮保留可访问名称与悬停提示。
  */
-export function CopyButton({ text, label = "复制", className }: CopyButtonProps) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+export function CopyButton({ text, label = "复制", className, onStateChange }: CopyButtonProps) {
+  const [state, setState] = useState<CopyState>("idle");
+  const showInlineFailure = state === "failed" && onStateChange === undefined;
+
+  useEffect(() => { onStateChange?.(state); }, [state, onStateChange]);
 
   useEffect(() => {
     if (state === "idle") return;
@@ -88,12 +94,12 @@ export function CopyButton({ text, label = "复制", className }: CopyButtonProp
         className={
           className
           ?? `inline-flex h-7 items-center justify-center rounded text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] hover:text-[var(--mpi-strong)] ${
-            state === "failed" ? "gap-1 px-2" : "w-7"
+            showInlineFailure ? "gap-1 px-2" : "w-7"
           }`
         }
       >
         {state === "copied" ? <CheckIcon /> : <CopyIcon />}
-        {state === "failed" ? <span className="text-xs text-red-300">复制失败</span> : null}
+        {showInlineFailure ? <span className="text-xs text-red-300">复制失败</span> : null}
       </button>
       <span role="status" className="sr-only">
         {state === "copied" ? "已复制" : ""}

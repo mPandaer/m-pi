@@ -74,10 +74,29 @@ it("用户气泡复制失败时反馈不折行，按钮可访问名不变", asyn
 
   const copy = screen.getByRole("button", { name: "复制消息" });
   fireEvent.click(copy);
-  expect(await screen.findByText("复制失败")).toBeVisible();
-  // 失败标签把按钮撞宽时不能折行：容器禁止换行，按钮从右锚点向左展开，不向竖向溢出。
-  expect(screen.getByTestId("user-copy").className).toContain("whitespace-nowrap");
+  const failure = await screen.findByText("复制失败");
+  expect(failure).toBeVisible();
+  expect(failure.className).toContain("whitespace-nowrap");
   expect(copy).toHaveAccessibleName("复制消息");
+});
+
+it("用户气泡的复制失败反馈挂在气泡下方，按钮不被撑宽", async () => {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn().mockRejectedValue(new Error("拒绝")) },
+  });
+  Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
+  renderChat([{ id: "u", type: "user", text: "你好" }]);
+
+  const copy = screen.getByRole("button", { name: "复制消息" });
+  fireEvent.click(copy);
+  const failure = await screen.findByTestId("copy-failure");
+  expect(failure).toHaveTextContent("复制失败");
+  expect(failure.className).toContain("top-full");
+  expect(failure.className).toContain("right-0");
+  // 失败不再把按钮撑宽：成功与失败都是 28px 图标按钮。
+  expect(copy.className).toContain("w-7");
+  expect(screen.getByTestId("user-copy")).not.toContainElement(failure);
 });
 
 it("助手正文中的绝对路径可点击，代码片段中的路径不转换", () => {
