@@ -34,3 +34,12 @@ it("超过 100 的 percent 保留真实值，只在展示时截断", () => {
   expect(parseContextUsage({ tokens: 300000, contextWindow: 200000, percent: 150 }))
     .toEqual({ tokens: 300000, contextWindow: 200000, percent: 150 });
 });
+
+it("补齐 percent 时不在中间乘法处溢出", () => {
+  const large = parseContextUsage({ tokens: 1e306, contextWindow: 1 });
+  expect(large).not.toBeNull();
+  expect(Number.isFinite(large!.percent!)).toBe(true);
+  expect(large!.percent!).toBeGreaterThan(1e307);
+
+  expect(parseContextUsage({ tokens: Number.MAX_VALUE, contextWindow: 1 })?.percent).toBeNull();
+});
