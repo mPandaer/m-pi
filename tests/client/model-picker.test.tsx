@@ -583,6 +583,25 @@ it("窄屏面板随软键盘改变的 visualViewport 缩放和移动", () => {
   }
 });
 
+it.each([390, 1024])("仅窄屏底部面板显示装饰拖动条（宽度 %s）", (width) => {
+  vi.stubGlobal("innerWidth", width);
+  try {
+    installMocks();
+    seed();
+    renderPicker();
+    const dialog = screen.getByRole("dialog", { name: "模型与思考级别" });
+    const grabber = within(dialog).queryByTestId("model-sheet-grabber");
+    if (width < 768) {
+      expect(grabber).toHaveAttribute("aria-hidden", "true");
+      expect(dialog.firstElementChild).toBe(grabber);
+    } else {
+      expect(grabber).toBeNull();
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("窄屏时面板渲染为底部面板，遮罩点击关闭", async () => {
   const originalWidth = window.innerWidth;
   act(() => {

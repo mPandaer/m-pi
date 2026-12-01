@@ -370,6 +370,13 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
           narrow ? "rounded-t-2xl rounded-b-none border-x-0 border-b-0 pb-[env(safe-area-inset-bottom)]" : "rounded-xl"
         }`}
       >
+        {narrow ? (
+          <div
+            aria-hidden="true"
+            data-testid="model-sheet-grabber"
+            className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-[var(--mpi-muted)] opacity-40"
+          />
+        ) : null}
         <div className="flex shrink-0 items-start gap-2 border-b border-[var(--mpi-border)] px-3 py-2">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold tracking-tight">模型与思考级别</h2>
