@@ -92,8 +92,8 @@ it("用户气泡的复制失败反馈挂在气泡下方，按钮不被撑宽", a
   fireEvent.click(copy);
   const failure = await screen.findByTestId("copy-failure");
   expect(failure).toHaveTextContent("复制失败");
-  expect(failure.className).toContain("top-full");
-  expect(failure.className).toContain("right-0");
+  const article = screen.getByText("你好").closest("article");
+  expect(article?.nextElementSibling).toBe(failure);
   // 失败不再把按钮撑宽：成功与失败都是 28px 图标按钮。
   expect(copy.className).toContain("w-7");
   expect(screen.getByTestId("user-copy")).not.toContainElement(failure);

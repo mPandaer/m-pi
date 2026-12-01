@@ -22,24 +22,26 @@ function UserBubble({ entry }: { entry: ChatEntry }) {
   const handleCopyStateChange = useCallback((state: CopyState) => setFailed(state === "failed"), []);
 
   return (
-    <article className="group relative ml-auto w-fit max-w-[90%] rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2">
-      <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--mpi-strong)]">{entry.text}</div>
-      <div
-        data-testid="user-copy"
-        className="absolute top-1/2 -translate-y-1/2 whitespace-nowrap opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
-        style={{ right: "calc(100% + 6px)" }}
-      >
-        <CopyButton text={entry.text} label="复制消息" onStateChange={handleCopyStateChange} />
-      </div>
+    <div className="flex flex-col items-end">
+      <article className="group relative ml-auto w-fit max-w-[90%] rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2">
+        <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--mpi-strong)]">{entry.text}</div>
+        <div
+          data-testid="user-copy"
+          className="absolute top-1/2 -translate-y-1/2 whitespace-nowrap opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+          style={{ right: "calc(100% + 6px)" }}
+        >
+          <CopyButton text={entry.text} label="复制消息" onStateChange={handleCopyStateChange} />
+        </div>
+      </article>
       {failed ? (
         <span
           data-testid="copy-failure"
-          className="pointer-events-none absolute right-0 top-full mt-1 whitespace-nowrap rounded border border-red-900/50 bg-red-950/80 px-1.5 py-0.5 text-xs text-red-300"
+          className="pointer-events-none mt-1 whitespace-nowrap rounded border border-red-900/50 bg-red-950/80 px-1.5 py-0.5 text-xs text-red-300"
         >
           复制失败
         </span>
       ) : null}
-    </article>
+    </div>
   );
 }
 

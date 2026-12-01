@@ -183,18 +183,33 @@ test("窄屏复制失败标签完整落在视口内且不撑宽气泡", async ({
   await ensureProject(page);
   await newSession(page);
   const text = "这是一条会占满气泡宽度的用户消息".repeat(4);
-  await page.getByLabel("输入消息").fill(text);
-  await page.keyboard.press("Enter");
-  const article = page.getByTestId("chat-scroll").locator("article").filter({ hasText: text }).first();
+  const secondText = "第二条用户消息";
+  const input = page.getByLabel("输入消息");
+  const feed = page.getByTestId("chat-scroll");
+  await input.fill(text);
+  await input.press("Enter");
+  await expect(feed.getByText("流式回复", { exact: true })).toBeVisible();
+  await expect(input).toBeEditable();
+  await input.fill(secondText);
+  await input.press("Enter");
+  const article = feed.locator("article").filter({ hasText: text });
+  const secondArticle = feed.locator("article").filter({ hasText: secondText });
+  await expect(secondArticle).toBeVisible();
   const bubbleBefore = (await article.boundingBox())!;
   await article.getByRole("button", { name: "复制消息" }).click();
-  const failure = page.getByTestId("copy-failure");
+  const failure = feed.getByTestId("copy-failure");
   await expect(failure).toBeVisible();
   const box = (await failure.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(390);
   const bubbleAfter = (await article.boundingBox())!;
   expect(Math.abs(bubbleAfter.width - bubbleBefore.width)).toBeLessThan(1);
+  expect(bubbleAfter.height).toBe(bubbleBefore.height);
+  expect(Math.abs(box.x + box.width - (bubbleAfter.x + bubbleAfter.width))).toBeLessThan(1);
+  expect(box.y + box.height).toBeLessThan((await secondArticle.boundingBox())!.y);
+  // 假 pi 会在两条用户消息之间回复，也检查紧邻第一条气泡的行。
+  const nextRow = article.locator("xpath=ancestor::*[@data-chat-row-id][1]/following-sibling::*[1]");
+  expect(box.y + box.height).toBeLessThan((await nextRow.boundingBox())!.y);
 });
 
 test("强制色模式下输入框可见键盘焦点", async ({ page, browserName }) => {
