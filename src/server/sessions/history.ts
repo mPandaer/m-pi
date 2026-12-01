@@ -215,38 +215,30 @@ export async function readHistory(
   return { entries: branch, cursor: leafId ?? last };
 }
 
-/**
- * 按消息身份对齐启动窗口。pi 会把同一消息（含原始 timestamp）写入历史，
- * 但 message_end 没有持久 ID。同文、缺失或有歧义的时间戳都不足以去重。
- */
-export function matchStartupMessages(
-  lines: readonly PiLine[], historyBoundary: number, history: readonly PiEntry[], rebuilt: readonly ChatEntry[],
-): { messages: Map<PiLine, ChatEntry>; turns: Map<PiLine, ChatEntry> } {
-  const comparable = (message: UnknownRecord | null) => {
-    if (message?.role !== "user" && message?.role !== "assistant") return null;
-    if (typeof message.timestamp !== "number" || !Number.isFinite(message.timestamp)) return null;
-    const content = message.content ?? message.text;
-    return {
-      key: `${message.role}:${message.timestamp}`,
-      content: typeof content === "string" ? [{ type: "text", text: content }] : content,
-      stopReason: message.stopReason,
-    };
+/** 内容等价后才计入同一角色及时间戳下的候选。 */
+function startupMessage(message: UnknownRecord | null) {
+  if (message?.role !== "user" && message?.role !== "assistant") return null;
+  if (typeof message.timestamp !== "number" || !Number.isFinite(message.timestamp)) return null;
+  const content = message.content ?? message.text;
+  if (content === undefined) return null;
+  return {
+    key: `${message.role}:${message.timestamp}`,
+    content: typeof content === "string" ? [{ type: "text", text: content }] : content,
   };
-  const persisted = new Map<string, { id: string; message: NonNullable<ReturnType<typeof comparable>> } | null>();
-  for (const entry of history) {
-    const message = comparable(messageOf(entry));
-    if (message !== null) persisted.set(message.key, persisted.has(message.key) ? null : { id: entry.id, message });
-  }
-  type ObservedMessage = { line: PiLine; message: NonNullable<ReturnType<typeof comparable>> };
-  const observed = new Map<string, number>();
-  type StartupGroup = { messages: ObservedMessage[]; toolCallIds: Set<string> };
-  const groups = new Map<PiLine, StartupGroup>();
+}
+
+type MessageIdentity = NonNullable<ReturnType<typeof startupMessage>>;
+type StartupGroup = { start: PiLine; messages: Array<{ line: PiLine; identity: MessageIdentity }>; toolCallIds: Set<string> };
+
+/** 回执之后的消息不可能重叠。窗口中的事件以 agent_start 划分。 */
+function collectStartupGroups(lines: readonly PiLine[], historyBoundary: number): StartupGroup[] {
+  const groups: StartupGroup[] = [];
   let group: StartupGroup | undefined;
   for (const [index, line] of lines.entries()) {
     if (line.kind !== "event") continue;
     if (line.name === "agent_start") {
-      group = { messages: [], toolCallIds: new Set() };
-      groups.set(line, group);
+      group = { start: line, messages: [], toolCallIds: new Set() };
+      groups.push(group);
     } else if (line.name === "agent_settled") {
       group = undefined;
     } else if (line.name === "tool_execution_start" || line.name === "tool_execution_update"
@@ -254,49 +246,63 @@ export function matchStartupMessages(
       const id = line.data.toolCallId ?? line.data.id;
       if (typeof id === "string") group?.toolCallIds.add(id);
     } else if (line.name === "message_end" && index < historyBoundary) {
-      const message = comparable(record(line.data.message) ?? record(line.data.entry));
-      if (message === null) continue;
-      observed.set(message.key, (observed.get(message.key) ?? 0) + 1);
-      group?.messages.push({ line, message });
+      const identity = startupMessage(record(line.data.message) ?? record(line.data.entry));
+      if (identity !== null) group?.messages.push({ line, identity });
     }
   }
+  return groups;
+}
 
-  const byId = new Map(rebuilt.map((entry) => [entry.id, entry]));
-  const tools = new Map<string, ChatEntry | null>();
-  for (const entry of rebuilt) {
-    if (entry.toolCallId !== undefined) {
-      tools.set(entry.toolCallId, tools.has(entry.toolCallId) ? null : entry);
-    }
+/**
+ * 启动回放以消息为单位消重。pi 保留原始 message.timestamp，但事件不携带持久 ID。
+ * 轮次认领只消费消息匹配的结果，不能反过来改变它。
+ */
+export function matchStartupMessages(
+  lines: readonly PiLine[], historyBoundary: number, history: readonly PiEntry[], rebuilt: readonly ChatEntry[],
+): { messages: Map<PiLine, ChatEntry>; turns: Map<PiLine, ChatEntry> } {
+  const persisted = new Map<string, Array<{ id: string; content: unknown }>>();
+  for (const entry of history) {
+    const identity = startupMessage(messageOf(entry));
+    if (identity === null) continue;
+    const bucket = persisted.get(identity.key) ?? [];
+    bucket.push({ id: entry.id, content: identity.content });
+    persisted.set(identity.key, bucket);
   }
-  const candidates = [...groups].map(([start, group]) => {
-    const matches = group.messages.flatMap(({ line, message }) => {
-      const saved = persisted.get(message.key);
-      if (observed.get(message.key) !== 1 || saved == null || !isDeepStrictEqual(saved.message, message)) return [];
-      const entry = byId.get(saved.id);
-      return entry?.turnId === undefined ? [] : [{ line, entry }];
-    });
-    const turnIds = new Set(matches.map(({ entry }) => entry.turnId!));
-    for (const id of group.toolCallIds) {
-      const turnId = tools.get(id)?.turnId;
-      if (turnId !== undefined) turnIds.add(turnId);
+  const byId = new Map(rebuilt.map((entry) => [entry.id, entry]));
+  const messages = new Map<PiLine, ChatEntry>();
+  const candidates = collectStartupGroups(lines, historyBoundary).map((group) => {
+    const turnIds = new Set<string>();
+    for (const { line, identity } of group.messages) {
+      const same = (candidate: MessageIdentity) => candidate.key === identity.key
+        && isDeepStrictEqual(candidate.content, identity.content);
+      const observed = group.messages.filter((candidate) => same(candidate.identity));
+      const saved = persisted.get(identity.key)?.filter((candidate) => isDeepStrictEqual(candidate.content, identity.content));
+      if (observed.length !== 1 || saved?.length !== 1) continue;
+      const entry = byId.get(saved[0]!.id);
+      if (entry === undefined) continue;
+      messages.set(line, entry);
+      if (entry.turnId !== undefined) turnIds.add(entry.turnId);
     }
-    return { start, matches, turnIds };
+    return { group, turnIds };
   });
-  // 同一启动边界只对应一条历史轮次，历史轮次也不能被两个启动边界认领。
   const claims = new Map<string, number>();
-  for (const { turnIds } of candidates) {
+  for (const { group, turnIds } of candidates) {
+    // 工具证据只能补充一个尚无消息证据的轮次认领，且要先在该轮内唯一命中。
+    if (turnIds.size === 0) {
+      const toolTurns = new Set(rebuilt.filter((entry) => entry.type === "tool" && entry.turnId !== undefined
+        && entry.toolCallId !== undefined && group.toolCallIds.has(entry.toolCallId)).map((entry) => entry.turnId!));
+      for (const id of toolTurns) {
+        if ([...group.toolCallIds].some((callId) => findToolEntry(rebuilt, id, callId).entry !== undefined)) turnIds.add(id);
+      }
+    }
     for (const id of turnIds) claims.set(id, (claims.get(id) ?? 0) + 1);
   }
-  const messages = new Map<PiLine, ChatEntry>();
   const turns = new Map<PiLine, ChatEntry>();
-  for (const { start, matches, turnIds } of candidates) {
-    if (turnIds.size !== 1) continue;
+  for (const { group, turnIds } of candidates) {
     const [id] = turnIds;
-    if (id === undefined) continue;
+    if (turnIds.size !== 1 || id === undefined || claims.get(id) !== 1) continue;
     const turn = byId.get(id);
-    if (claims.get(id) !== 1 || turn === undefined) continue;
-    turns.set(start, turn);
-    for (const { line, entry } of matches) messages.set(line, entry);
+    if (turn?.type === "turn") turns.set(group.start, turn);
   }
   return { messages, turns };
 }

@@ -2100,3 +2100,56 @@ it.each([
     }
   },
 );
+
+it("启动消重先比完整内容，同毫秒的不同回复各保留一次", async () => {
+  const history = ["第一条", "第二条"].map((content, index) => ({
+    id: `saved-${index}`, type: "message", message: {
+      role: "assistant", content, timestamp: 1767225601000, stopReason: index === 0 ? "toolUse" : "stop",
+    },
+  }));
+  const ctx = startupReplayContext(history, [
+    { type: "agent_start" }, ...history.map(({ message }) => ({ type: "message_end", message })),
+    { type: "agent_settled" },
+  ]);
+  try {
+    const opened = await ctx.manager.open("startup");
+    expect(opened.entries.filter(({ type }) => type === "assistant").map(({ id, text }) => [id, text]))
+      .toEqual(history.map(({ id, message }) => [id, message.content]));
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("启动消重不会用 stopReason 否决唯一落盘消息", async () => {
+  const message = { role: "assistant", content: "已保存", timestamp: 1767225601000, stopReason: "error" };
+  const ctx = startupReplayContext([{ id: "saved", type: "message", message }], [
+    { type: "agent_start" }, { type: "message_end", message: { ...message, stopReason: "stop" } },
+    { type: "agent_settled" },
+  ]);
+  try {
+    const opened = await ctx.manager.open("startup");
+    expect(opened.entries.filter(({ type }) => type === "assistant").map(({ id }) => id)).toEqual(["saved"]);
+    expect(opened.entries.find(({ id }) => id === "turn-saved")?.turnState).toBe("error");
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("两个启动边界认领同一轮时，已唯一匹配的消息仍各自消重", async () => {
+  const history = ["继续", "结束"].map((content, index) => ({
+    id: `saved-${index}`, type: "message", message: {
+      role: "assistant", content, timestamp: 1767225601000 + index, stopReason: index === 0 ? "toolUse" : "stop",
+    },
+  }));
+  const ctx = startupReplayContext(history, history.flatMap(({ message }) => [
+    { type: "agent_start" }, { type: "message_end", message }, { type: "agent_settled" },
+  ]));
+  try {
+    const opened = await ctx.manager.open("startup");
+    expect(opened.entries.filter(({ type }) => type === "assistant").map(({ id }) => id)).toEqual(["saved-0", "saved-1"]);
+    expect(opened.entries.filter(({ type }) => type === "assistant").map(({ turnId }) => turnId))
+      .toEqual(["turn-saved-0", "turn-saved-0"]);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});

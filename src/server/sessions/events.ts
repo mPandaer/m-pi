@@ -506,6 +506,14 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
         return [{ op: "entry.upsert", entry: { ...entry } }];
       }
       if (message.role !== "assistant") return [];
+      if (startup?.persistedMessage !== undefined) {
+        // 历史消息已在视图中，丢弃回放草稿与重复声明。
+        const pending = state.currentAssistantId;
+        state.currentAssistantId = null;
+        state.activeBlocks.clear();
+        if (pending !== null) state.entries = state.entries.filter((item) => item.id !== pending);
+        return [];
+      }
       const ops: PatchOp[] = [];
       // 真实 pi 的失败 assistant 消息 content 为空，错误在 stopReason/errorMessage 上。
       const stopReason = typeof message.stopReason === "string" ? message.stopReason : "";
@@ -526,14 +534,6 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
       const content = message.content === undefined ? message.text : message.content;
       const parsed = readAssistantContent(content);
       for (const call of parsed.tools) ops.push(...addToolCall(state, call));
-      if (startup?.persistedMessage !== undefined) {
-        // 历史正文已经在正确的位置。移除回放中的临时草稿，保留工具和错误事件的效果。
-        const pending = state.currentAssistantId;
-        state.currentAssistantId = null;
-        state.activeBlocks.clear();
-        if (pending !== null) state.entries = state.entries.filter((item) => item.id !== pending);
-        return ops;
-      }
       const id = state.currentAssistantId ?? `assistant-${randomUUID()}`;
       const existing = findEntry(state, id);
       state.currentAssistantId = null;
