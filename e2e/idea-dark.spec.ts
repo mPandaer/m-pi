@@ -215,6 +215,37 @@ test("窄屏复制失败标签完整落在视口内且不撑宽气泡", async ({
   expect(box.y + box.height).toBeLessThan((await nextRow.boundingBox())!.y);
 });
 
+test("窄屏单字消息的复制失败标签不会露出气泡", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error("denied")) },
+    });
+    Document.prototype.execCommand = () => false;
+  });
+  await login(page);
+  await page.getByRole("button", { name: "打开项目列表" }).click();
+  await ensureProject(page);
+  await newSession(page);
+  const input = page.getByLabel("输入消息");
+  await input.fill("好");
+  await input.press("Enter");
+  const article = page.getByTestId("chat-scroll").locator("article").filter({
+    has: page.getByText("好", { exact: true }),
+  });
+  await expect(article).toBeVisible();
+  const bubbleBefore = (await article.boundingBox())!;
+  await article.getByRole("button", { name: "复制消息" }).click();
+  const failure = article.getByTestId("copy-failure");
+  await expect(failure).toBeVisible();
+  const chip = (await failure.boundingBox())!;
+  const bubble = (await article.boundingBox())!;
+  expect(chip.x).toBeGreaterThanOrEqual(bubble.x);
+  expect(chip.x + chip.width).toBeLessThanOrEqual(bubble.x + bubble.width);
+  expect(bubble.width).toBe(bubbleBefore.width);
+});
+
 test("强制色模式下输入框可见键盘焦点", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "仅 Chromium 支持强制色媒体模拟");
   await login(page);

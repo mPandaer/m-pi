@@ -22,7 +22,7 @@ function UserBubble({ entry }: { entry: ChatEntry }) {
   const handleCopyStateChange = useCallback((state: CopyState) => setFailed(state === "failed"), []);
 
   return (
-    <article className="group relative ml-auto w-fit max-w-[90%] rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2">
+    <article className="group relative ml-auto w-fit min-w-[5rem] max-w-[90%] rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2">
       <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--mpi-strong)]">{entry.text}</div>
       <div
         data-testid="user-copy"
@@ -34,7 +34,7 @@ function UserBubble({ entry }: { entry: ChatEntry }) {
       {failed ? (
         <span
           data-testid="copy-failure"
-          className="pointer-events-none absolute bottom-1 right-1 whitespace-nowrap rounded border border-red-900/50 bg-red-950/90 px-1.5 py-0.5 text-xs text-red-300"
+          className="pointer-events-none absolute bottom-1 right-1 max-w-[calc(100%-0.5rem)] [overflow-wrap:anywhere] rounded border border-red-900/50 bg-red-950/90 px-1.5 py-0.5 text-xs text-red-300"
         >
           复制失败
         </span>

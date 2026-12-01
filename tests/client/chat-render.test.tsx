@@ -67,7 +67,7 @@ it("用户气泡的复制按钮绝对定位在气泡外，不再参与宽度", (
   expect(within(copySlot).getByRole("button", { name: "复制消息" })).toBeInTheDocument();
 });
 
-it("用户气泡复制失败时反馈不折行，按钮可访问名不变", async () => {
+it("用户气泡复制失败时复制槽不折行，按钮可访问名不变", async () => {
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error("拒绝")) } });
   Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
   renderChat([{ id: "u", type: "user", text: "你好" }]);
@@ -76,24 +76,25 @@ it("用户气泡复制失败时反馈不折行，按钮可访问名不变", asyn
   fireEvent.click(copy);
   const failure = await screen.findByText("复制失败");
   expect(failure).toBeVisible();
-  expect(failure.className).toContain("whitespace-nowrap");
+  expect(screen.getByTestId("user-copy")).toHaveClass("whitespace-nowrap");
   expect(copy).toHaveAccessibleName("复制消息");
 });
 
-it("用户气泡的复制失败反馈覆盖气泡内右下角，按钮不被撑宽", async () => {
+it("单字用户气泡的复制失败反馈覆盖气泡内右下角，按钮不被撑宽", async () => {
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: { writeText: vi.fn().mockRejectedValue(new Error("拒绝")) },
   });
   Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
-  renderChat([{ id: "u", type: "user", text: "你好" }]);
+  renderChat([{ id: "u", type: "user", text: "好" }]);
 
   const copy = screen.getByRole("button", { name: "复制消息" });
   fireEvent.click(copy);
   const failure = await screen.findByTestId("copy-failure");
   expect(failure).toHaveTextContent("复制失败");
-  const article = screen.getByText("你好").closest("article");
+  const article = screen.getByText("好").closest("article");
   expect(article).toContainElement(failure);
+  expect(article).toHaveClass("min-w-[5rem]");
   expect(failure).toHaveClass("bottom-1", "right-1");
   // 失败不再把按钮撑宽：成功与失败都是 28px 图标按钮。
   expect(copy.className).toContain("w-7");
