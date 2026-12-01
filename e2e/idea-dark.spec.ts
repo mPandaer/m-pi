@@ -159,9 +159,10 @@ test("短消息正文不被复制按钮覆盖，键盘聚焦可见", async ({ pa
   await expect(message).toBeVisible();
   const copy = page.getByRole("button", { name: "复制消息" }).first();
   const copySlot = page.getByTestId("user-copy").first();
-  const [textBox, copyBox] = await Promise.all([message.boundingBox(), copySlot.boundingBox()]);
-  // 按钮在气泡左侧：右边缘不越过正文左边缘，因此不会覆盖正文。
-  expect(copyBox!.x + copyBox!.width).toBeLessThanOrEqual(textBox!.x);
+  // 以气泡本体（article）为基准：按钮整体在气泡左侧，不侵入气泡内边距，也不覆盖正文。
+  const bubble = message.locator("xpath=ancestor::article");
+  const [bubbleBox, copyBox] = await Promise.all([bubble.boundingBox(), copySlot.boundingBox()]);
+  expect(copyBox!.x + copyBox!.width).toBeLessThanOrEqual(bubbleBox!.x);
   await copy.press("Tab");
   await page.keyboard.press("Shift+Tab");
   await expect(copy).toBeFocused();

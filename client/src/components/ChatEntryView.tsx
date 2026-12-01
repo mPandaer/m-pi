@@ -31,7 +31,7 @@ export const ChatEntryView = memo(function ChatEntryView({
           <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--mpi-strong)]">{entry.text}</div>
           <div
             data-testid="user-copy"
-            className="absolute top-1/2 -translate-y-1/2 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+            className="absolute top-1/2 -translate-y-1/2 whitespace-nowrap opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
             style={{ right: "calc(100% + 6px)" }}
           >
             <CopyButton text={entry.text} label="复制消息" />
