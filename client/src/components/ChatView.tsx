@@ -100,7 +100,7 @@ export function ChatView({
     return virtualRef.current !== null;
   }, [rows]);
   const last = all[all.length - 1];
-  const { atBottom, scrollToBottom, contentResized } = useAutoScroll(
+  const { atBottom, scrollToBottom, contentResized, windowChanged } = useAutoScroll(
     scrollRef,
     [sessionId, all.length, last?.id, last?.text, last?.thinking],
     {
@@ -152,6 +152,7 @@ export function ChatView({
                 controllerRef={virtualRef}
                 onOpenPath={handleOpenPath}
                 onContentResize={contentResized}
+                onWindowChange={windowChanged}
               />
             ) : (
               <div data-testid="chat-entries" className="space-y-3">

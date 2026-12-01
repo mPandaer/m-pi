@@ -1,5 +1,5 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useMemo } from "react";
+import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
+import { useEffect, useMemo, useRef } from "react";
 import type { RefObject } from "react";
 import type { ChatRow } from "../lib/chat-rows.js";
 import { ChatRowView } from "./ChatEntryView.js";
@@ -25,8 +25,10 @@ export interface VirtualEntriesProps {
   /** 外层按行 id 请求挂载时使用。 */
   controllerRef?: RefObject<VirtualEntriesController | null>;
   onOpenPath?: (path: string) => void;
-  /** 实测行高、位置或渲染区间变化时通知调用方做贴底/锚点校正。 */
+  /** 实测行高、位置或行结构变化时通知调用方校正。 */
   onContentResize?: () => void;
+  /** 仅窗口成员变化，用于完成待挂载锚点。 */
+  onWindowChange?: () => void;
 }
 
 export function VirtualEntries({
@@ -37,6 +39,7 @@ export function VirtualEntries({
   controllerRef,
   onOpenPath,
   onContentResize,
+  onWindowChange,
 }: VirtualEntriesProps) {
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -51,8 +54,11 @@ export function VirtualEntries({
 
   const totalSize = virtualizer.getTotalSize();
   const items = virtualizer.getVirtualItems();
-  // 等量增减也会改变中间行的位置，即使总高度和挂载区间都没变。
-  const geometry = JSON.stringify(items.map(({ key, start, size }) => [key, start, size]));
+  const previousLayout = useRef<{
+    rows: ChatRow[];
+    totalSize: number;
+    itemsByKey: Map<VirtualItem["key"], { start: number; size: number }>;
+  } | null>(null);
 
   const controller = useMemo<VirtualEntriesController>(() => ({
     revealIndex(index: number) {
@@ -81,8 +87,24 @@ export function VirtualEntries({
   }, [virtualizer]);
 
   useEffect(() => {
-    onContentResize?.();
-  }, [totalSize, geometry, onContentResize]);
+    const previous = previousLayout.current;
+    const itemsByKey = new Map(items.map(({ key, start, size }) => [key, { start, size }]));
+    previousLayout.current = { rows, totalSize, itemsByKey };
+    // 整段行模型只在输入变更时比较。滚动只比较当前和上一帧的挂载项。
+    const structureChanged = previous === null || (rows !== previous.rows && (
+      rows.length !== previous.rows.length || rows.some((row, index) => row.id !== previous.rows[index]?.id)
+    ));
+    // 等量增减时总高不变，比较仍挂载的同一行以检测位置和尺寸变化。
+    const geometryChanged = previous !== null && items.some(({ key, start, size }) => {
+      const before = previous.itemsByKey.get(key);
+      return before !== undefined && (before.start !== start || before.size !== size);
+    });
+    if (structureChanged || totalSize !== previous?.totalSize || geometryChanged) {
+      onContentResize?.();
+    } else if (items.length !== previous.itemsByKey.size || items.some(({ key }) => !previous.itemsByKey.has(key))) {
+      onWindowChange?.();
+    }
+  }, [items, totalSize, rows, onContentResize, onWindowChange]);
 
   return (
     <div

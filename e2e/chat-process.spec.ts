@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type CDPSession, type Locator, type Page } from "@playwright/test";
 import { CHAT_PROCESS, CHAT_PROCESS_EXPECTED, STOP_LATE_EVENT_DELAY_MS } from "../tests/fixtures/chat-process.js";
 import type { ClientMessage, ServerMessage } from "../src/shared/ws.js";
 import { ensureProject, login, newSession } from "./helpers/workspace.js";
@@ -308,8 +308,10 @@ test("虚拟列表：展开视口上方的执行过程后锚点仍在视口内",
   expect(summaryAtTop).toBeDefined();
   const process = feed.locator(`[data-chat-row-id="${summaryAtTop!.id}"]`).getByRole("button", { name: /执行过程/ });
   await process.focus();
-  await scrollTo(page, Math.round(summaryAtTop!.bottom) + 40);
+  // 留足可见区域，避免 2px 校正容差把仅擦边的锚点裁出视口。
+  await scrollTo(page, Math.round(summaryAtTop!.bottom) + 12);
   const anchor = await anchorRow(page);
+  expect(anchor.bottom).toBeGreaterThan(8);
   await page.setViewportSize({ width: 1150, height: 640 });
   await expect.poll(async () => {
     const restored = await rowById(page, anchor.id);
@@ -787,3 +789,178 @@ for (const snapshotContainsReply of [false, true]) {
     }
   });
 }
+
+/** 只观察属性写入并原样转发。原生触滚走浏览器内部路径，只产生 scroll 事件。 */
+async function observeTouchScroll(feed: Locator) {
+  return feed.evaluateHandle((element) => {
+    const native = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+    let initial = element.scrollTop;
+    const positions: number[] = [];
+    const writes: number[] = [];
+    let lastScroll = performance.now();
+    let releasedAt = 0;
+    let releasedTop = initial;
+    let target: EventTarget | null = null;
+    const onScroll = () => {
+      if (target === null) return;
+      positions.push(element.scrollTop);
+      lastScroll = performance.now();
+    };
+    const onRelease = () => {
+      releasedAt = performance.now();
+      releasedTop = element.scrollTop;
+    };
+    const onContact = (event: TouchEvent) => {
+      target = event.target;
+      initial = element.scrollTop;
+      positions.push(initial);
+      target?.addEventListener("touchend", onRelease, { once: true });
+    };
+    element.addEventListener("scroll", onScroll);
+    element.addEventListener("touchstart", onContact, { capture: true, once: true });
+    Object.defineProperty(element, "scrollTop", {
+      configurable: true,
+      get: () => native.get!.call(element),
+      set: (value: number) => {
+        if (target !== null) writes.push(value);
+        native.set!.call(element, value);
+      },
+    });
+    return {
+      get initial() { return initial; },
+      positions,
+      writes,
+      get releasedTop() { return releasedTop; },
+      get quietFor() { return releasedAt ? performance.now() - Math.max(lastScroll, releasedAt) : 0; },
+      stop() {
+        Reflect.deleteProperty(element, "scrollTop");
+        element.removeEventListener("scroll", onScroll);
+        element.removeEventListener("touchstart", onContact, true);
+        target?.removeEventListener("touchend", onRelease);
+      },
+    };
+  });
+}
+
+async function beginDrag(feed: Locator, cdp: CDPSession, direction: 1 | -1) {
+  const box = (await feed.boundingBox())!;
+  const x = Math.round(box.x + box.width / 2);
+  const step = Math.min(15, Math.floor((box.height - 60) / 22));
+  const start = Math.round(box.y + box.height / 2 + 11 * step * direction);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: start }] });
+  return async () => {
+    // 给 Chromium 输入采样时间，避免 CI 的 CDP 往返延迟改变最后几帧的甩动速度。
+    let timestamp = Date.now() / 1000;
+    for (let i = 1; i <= 22; i++) {
+      timestamp += 0.016;
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        timestamp,
+        touchPoints: [{ x, y: start - i * step * direction }],
+      });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", timestamp: timestamp + 0.008, touchPoints: [] });
+  };
+}
+
+test.describe("触屏滚动", () => {
+  test.use({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+
+  let touchFrames: ServerMessage[];
+  test.beforeEach(async ({ page }) => {
+    touchFrames = captureServerFrames(page);
+    await login(page);
+    await page.getByRole("button", { name: "打开项目列表" }).tap();
+    await ensureProject(page);
+    await newTrackedSession(page);
+    await send(page, "长对话滚动样例");
+    const feed = page.getByTestId("chat-scroll");
+    await expect(feed.getByTestId("virtual-entries")).toBeAttached();
+    await expect(feed.getByText("历史消息 205")).toBeVisible();
+    await expect(page.getByTestId("composer").getByRole("button", { name: "停止" })).toHaveCount(0);
+  });
+
+  for (const direction of [1, -1] as const) {
+    test(`从历史中部${direction === 1 ? "向后" : "向前"}拖动、抬手惯性与停止`, async ({ page }) => {
+      const feed = page.getByTestId("chat-scroll");
+      const startTop = direction === 1 ? 2600 : 3700;
+      const back = page.getByRole("button", { name: "回到底部" });
+      await expect.poll(async () => {
+        if (!(await back.isVisible())) await scrollTo(page, startTop);
+        return back.isVisible();
+      }).toBe(true);
+      const cdp = await page.context().newCDPSession(page);
+      const trace = await observeTouchScroll(feed);
+      try {
+        const moveAndRelease = await beginDrag(feed, cdp, direction);
+        await moveAndRelease();
+        await expect.poll(() => trace.evaluate((log) => log.quietFor)).toBeGreaterThan(200);
+        const { initial, releasedTop, positions, writes } = await trace.evaluate((log) => ({
+          initial: log.initial, releasedTop: log.releasedTop, positions: log.positions, writes: log.writes,
+        }));
+        const reversals = positions.filter((top, i) => i > 0 && (top - positions[i - 1]!) * direction < -2);
+        const stopped = positions.at(-1)!;
+        expect.soft((releasedTop - initial) * direction, "拖动期间发生明显位移").toBeGreaterThan(140);
+        expect.soft(reversals, "没有大于 2px 的反向跳动").toEqual([]);
+        expect.soft(writes, "拖动和惯性期间没有程序写入").toEqual([]);
+        expect.soft((stopped - releasedTop) * direction, "抬手后仍有同向惯性位移").toBeGreaterThan(12);
+        const reading = await anchorRow(page);
+        // 再观察一个安静期，检查采样停止后同一行及其偏移没有回弹。
+        const checkAt = await page.evaluate(() => performance.now() + 200);
+        await expect.poll(() => page.evaluate((until) => performance.now() >= until, checkAt)).toBe(true);
+        const restored = await rowById(page, reading.id);
+        expect(restored?.intersects).toBe(true);
+        expect(Math.abs(restored!.top - reading.top)).toBeLessThanOrEqual(2);
+        expect(Math.abs(await feed.evaluate((el) => el.scrollTop) - stopped)).toBeLessThanOrEqual(2);
+        await expect(page.getByRole("button", { name: "回到底部" })).toBeVisible();
+      } finally {
+        await trace.evaluate((log) => log.stop());
+        await trace.dispose();
+        await cdp.detach();
+      }
+    });
+  }
+
+  test("长会话底部流式增长时上翻，停下继续阅读，点回底后继续跟随", async ({ page }) => {
+    const feed = page.getByTestId("chat-scroll");
+    const back = page.getByRole("button", { name: "回到底部" });
+    const distance = () => feed.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+    await send(page, "限速流式");
+    const stop = page.getByTestId("composer").getByRole("button", { name: "停止" });
+    await expect(stop).toBeVisible();
+    await expect(feed.getByText(/限速流式0/)).toBeVisible();
+    await expect.poll(distance).toBeLessThanOrEqual(2);
+    const initialHeight = await feed.evaluate((el) => el.scrollHeight);
+    const cdp = await page.context().newCDPSession(page);
+    const trace = await observeTouchScroll(feed);
+    try {
+      const moveAndRelease = await beginDrag(feed, cdp, -1);
+      // 等待本次触点接触期间尾行实测增长。测试依赖真实流式数据，不依赖定时猜测。
+      await expect.poll(() => feed.evaluate((el) => el.scrollHeight)).toBeGreaterThan(initialHeight);
+      await moveAndRelease();
+      await expect.poll(() => trace.evaluate((log) => log.quietFor)).toBeGreaterThan(200);
+      expect.soft(await trace.evaluate((log) => log.writes), "接触、拖动和惯性期间没有程序写入").toEqual([]);
+      await expect(back).toBeVisible();
+      expect(await distance()).toBeGreaterThan(140);
+      const reading = await anchorRow(page);
+      const height = await feed.evaluate((el) => el.scrollHeight);
+      // 用观察到的后续 patch 证明停下之后仍有流式正文到达。
+      const marker = touchFrames.length;
+      await expect.poll(() => touchFrames.slice(marker).some((frame) => frame.type === "patch"
+        && frame.ops.some((op) => op.op === "entry.append" && op.field === "text"))).toBe(true);
+      const restored = await rowById(page, reading.id);
+      expect(restored?.intersects).toBe(true);
+      expect(Math.abs(restored!.top - reading.top)).toBeLessThanOrEqual(2);
+      await back.tap();
+      await expect(stop).toBeVisible();
+      await expect.poll(() => feed.evaluate((el) => el.scrollHeight)).toBeGreaterThan(height);
+      await expect.poll(distance).toBeLessThanOrEqual(2);
+      await expect(feed.getByText(/限速流式199/)).toBeVisible();
+      await expect.poll(distance).toBeLessThanOrEqual(2);
+    } finally {
+      await trace.evaluate((log) => log.stop());
+      await trace.dispose();
+      await cdp.detach();
+    }
+  });
+});

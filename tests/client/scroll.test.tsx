@@ -3,6 +3,8 @@ import { act, fireEvent, render, renderHook, screen, within } from "@testing-lib
 import type { RefObject } from "react";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry } from "@shared/session.js";
+import { VirtualEntries } from "../../client/src/components/VirtualEntries.js";
+import { projectChatRows } from "../../client/src/lib/chat-rows.js";
 import { ChatView } from "../../client/src/components/ChatView.js";
 import { resetChatDisclosure, setChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
 import { useAutoScroll } from "../../client/src/hooks/useAutoScroll.js";
@@ -139,6 +141,7 @@ const ROW_TOLERANCE = 2;
 
 interface Layout {
   heights: Map<string, number>;
+  viewport: number;
 }
 
 let layout: Layout;
@@ -206,7 +209,7 @@ function makeRect(top: number, height: number): DOMRect {
 
 beforeAll(() => {
   Element.prototype.getBoundingClientRect = function getBoundingClientRect(this: Element): DOMRect {
-    if (isScroller(this)) return makeRect(0, VIEWPORT_HEIGHT);
+    if (isScroller(this)) return makeRect(0, layout.viewport);
     const scroller = scrollerElement();
     if (scroller !== null && this instanceof HTMLElement && scroller.contains(this)) {
       const id = this.dataset.chatRowId;
@@ -231,21 +234,21 @@ beforeAll(() => {
         scrollOffsets.set(this, value);
         return;
       }
-      const max = Math.max(0, contentHeight(this) - VIEWPORT_HEIGHT);
+      const max = Math.max(0, contentHeight(this) - layout.viewport);
       scrollOffsets.set(this, Math.max(0, Math.min(value, max)));
     },
   });
   Object.defineProperty(Element.prototype, "scrollHeight", {
     configurable: true,
     get(this: Element) {
-      if (isScroller(this)) return Math.max(contentHeight(this), VIEWPORT_HEIGHT);
+      if (isScroller(this)) return Math.max(contentHeight(this), layout.viewport);
       return nativeScrollHeight.get!.call(this);
     },
   });
   Object.defineProperty(Element.prototype, "clientHeight", {
     configurable: true,
     get(this: Element) {
-      if (isScroller(this)) return VIEWPORT_HEIGHT;
+      if (isScroller(this)) return layout.viewport;
       return nativeClientHeight.get!.call(this);
     },
   });
@@ -262,7 +265,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  layout = { heights: new Map() };
+  layout = { heights: new Map(), viewport: VIEWPORT_HEIGHT };
   resetChatDisclosure();
 });
 
@@ -651,10 +654,213 @@ it("虚拟 reveal 估算到底但目标未挂载，实测增高后仍对齐原�
     layout.heights.set("head", 760);
     layout.heights.set("tail", 650);
     container.insertBefore(anchor, tail);
-    act(() => result.current.contentResized());
+    act(() => result.current.windowChanged());
     expect(offsetOf(anchor)).toBe(before);
     expect(result.current.atBottom).toBe(false);
   } finally {
     container.remove();
+  }
+});
+
+function touchContact(target: HTMLElement, id = 1) {
+  const contact = { identifier: id, target, clientX: 50, clientY: 100 };
+  return {
+    start: () => fireEvent.touchStart(target, { touches: [contact], changedTouches: [contact] }),
+    end: (cancel = false) => fireEvent[cancel ? "touchCancel" : "touchEnd"](target, {
+      touches: [], changedTouches: [contact],
+    }),
+  };
+}
+
+it("触屏接触时，流式追加与视口变化不会在开始拖动前钉底", () => {
+  let viewportChanged: ResizeObserverCallback | undefined;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: ResizeObserverCallback) { viewportChanged = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  try {
+    const view = (count: number) => <ChatView sessionId="s1" expectedSessionId="s1" entries={makeEntries(count)} />;
+    const { rerender } = render(view(20));
+    const feed = screen.getByTestId("chat-scroll");
+    const touch = touchContact(feed);
+    const bottom = feed.scrollTop;
+    touch.start();
+    rerender(view(22));
+    expect.soft(feed.scrollTop).toBe(bottom);
+    layout.viewport = 280;
+    act(() => viewportChanged?.([], {} as ResizeObserver));
+    expect(feed.scrollTop).toBe(bottom);
+    scrollTo(bottom - 16);
+    touch.end();
+    fireEvent(feed, new Event("scrollend"));
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "回到底部" }));
+    expect(feed.scrollHeight - feed.clientHeight - feed.scrollTop).toBe(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("触屏拖动取消后，安静期从最后一次惯性滚动算起，随后保持新的阅读锚点", () => {
+  vi.useFakeTimers();
+  try {
+    const view = () => <ChatView sessionId="s1" expectedSessionId="s1" entries={makeEntries(30)} />;
+    const { rerender } = render(view());
+    const feed = screen.getByTestId("chat-scroll");
+    scrollTo(500);
+    const touch = touchContact(rowById("e10")!);
+    touch.start();
+    scrollTo(530);
+    touch.end(true);
+    for (const top of [560, 590, 620, 650, 680, 710]) {
+      act(() => vi.advanceTimersByTime(50));
+      scrollTo(top);
+    }
+    layout.heights.set("e1", 100);
+    rerender(view());
+    expect(feed.scrollTop).toBe(710);
+    act(() => vi.advanceTimersByTime(300));
+    const anchor = firstVisibleRow();
+    const offset = offsetOf(anchor);
+    layout.heights.set("e1", 140);
+    rerender(view());
+    expect(feed.scrollTop).toBe(750);
+    expect(offsetOf(anchor)).toBe(offset);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("重新触摸并反向拖动时，前一次惯性收尾不能抢走当前手势", () => {
+  vi.useFakeTimers();
+  try {
+    const view = () => <ChatView sessionId="s1" expectedSessionId="s1" entries={makeEntries(30)} />;
+    const { rerender } = render(view());
+    const feed = screen.getByTestId("chat-scroll");
+    scrollTo(410);
+    const first = touchContact(feed);
+    first.start();
+    scrollTo(520);
+    first.end();
+    act(() => vi.advanceTimersByTime(60));
+    const second = touchContact(feed, 2);
+    second.start();
+    scrollTo(460);
+    fireEvent(feed, new Event("scrollend"));
+    act(() => vi.advanceTimersByTime(300));
+    layout.heights.set("e1", 90);
+    rerender(view());
+    expect(feed.scrollTop).toBe(460);
+    second.end();
+    fireEvent(feed, new Event("scrollend"));
+    const anchor = firstVisibleRow();
+    const offset = offsetOf(anchor);
+    layout.heights.set("e1", 130);
+    rerender(view());
+    expect(offsetOf(anchor)).toBe(offset);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("触屏安静期卸载后清除待执行工作，新会话正常贴底", () => {
+  vi.useFakeTimers();
+  try {
+    const oldView = render(<ChatView sessionId="old" expectedSessionId="old" entries={makeEntries(20)} />);
+    const oldFeed = screen.getByTestId("chat-scroll");
+    scrollTo(150);
+    const touch = touchContact(oldFeed);
+    touch.start();
+    scrollTo(200);
+    touch.end(true);
+    oldView.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    render(<ChatView sessionId="new" expectedSessionId="new" entries={makeEntries(22)} />);
+    const feed = screen.getByTestId("chat-scroll");
+    act(() => vi.advanceTimersByTime(300));
+    expect(oldFeed.scrollTop).toBe(200);
+    expect(feed.scrollTop).toBe(feed.scrollHeight - feed.clientHeight);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("轻触折叠仍会把阅读锚点对齐到过程摘要", () => {
+  render(<ChatView sessionId="s1" expectedSessionId="s1" entries={conversation(10)} />);
+  const summary = rowById("process-turn0")!;
+  const toggle = within(summary).getByRole("button", { name: /执行过程/ });
+  fireEvent.click(toggle);
+  scrollTo(120);
+  expect(firstVisibleRow()).toHaveAttribute("data-chat-parent-id", "process-turn0");
+  const tap = touchContact(toggle);
+  tap.start();
+  tap.end();
+  fireEvent.click(toggle);
+  expect(offsetOf(summary)).toBe(0);
+});
+
+
+it("没有布局变化的轻触不改变容差内的滚动位置", () => {
+  render(<ChatView sessionId="s1" expectedSessionId="s1" entries={makeEntries(20)} />);
+  const feed = screen.getByTestId("chat-scroll");
+  scrollTo(feed.scrollHeight - feed.clientHeight - 16);
+  const before = feed.scrollTop;
+  const tap = touchContact(feed);
+  tap.start();
+  tap.end();
+  expect(feed.scrollTop).toBe(before);
+});
+
+it("触屏原目标已卸载时仍能收尾并捕获实际可见行", () => {
+  vi.useFakeTimers();
+  try {
+    const view = () => <ChatView sessionId="s1" expectedSessionId="s1" entries={makeEntries(30)} />;
+    const { rerender } = render(view());
+    const feed = screen.getByTestId("chat-scroll");
+    scrollTo(500);
+    const target = document.createElement("span");
+    firstVisibleRow().append(target);
+    const touch = touchContact(target);
+    touch.start();
+    scrollTo(660);
+    target.remove();
+    touch.end();
+    fireEvent(feed, new Event("scrollend"));
+    const reading = firstVisibleRow();
+    const offset = offsetOf(reading);
+    layout.heights.set("e1", 100);
+    rerender(view());
+    expect(feed.scrollTop).toBe(704);
+    expect(offsetOf(reading)).toBe(offset);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("虚拟列表只迁移挂载窗口时不请求阅读位置校正", () => {
+  const feed = document.createElement("div");
+  feed.dataset.testid = "chat-scroll";
+  Object.defineProperty(feed, "offsetHeight", { configurable: true, value: VIEWPORT_HEIGHT });
+  document.body.append(feed);
+  const entries = makeEntries(220);
+  // 等于虚拟列表的估算高，首次测量新挂载的行不会改变任何几何。
+  for (const entry of entries) layout.heights.set(entry.id, 96);
+  const expanded = new Set<string>();
+  const onContentResize = vi.fn();
+  const view = render(<VirtualEntries rows={projectChatRows(entries, expanded)} expanded={expanded}
+    onToggle={() => {}} scrollRef={{ current: feed }} onContentResize={onContentResize} />, { container: feed });
+  try {
+    expect(feed.querySelector('[data-chat-row-id="e1"]')).not.toBeNull();
+    const total = feed.scrollHeight;
+    onContentResize.mockClear();
+    scrollTo(3840);
+    expect(feed.querySelector('[data-chat-row-id="e1"]')).toBeNull();
+    expect(feed.querySelector('[data-chat-row-id="e41"]')).not.toBeNull();
+    expect(feed.scrollHeight).toBe(total);
+    expect(onContentResize).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    feed.remove();
   }
 });

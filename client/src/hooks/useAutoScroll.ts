@@ -7,6 +7,10 @@ export const BOTTOM_THRESHOLD = 24;
 /** 小于该值的偏移差不再回写滚动位置，避免亚像素抖动。 */
 const ANCHOR_EPSILON = 0.5;
 
+// 兼容没有 scrollend 或取消后没有派发 scrollend 的浏览器。
+const TOUCH_QUIET_MS = 160;
+const TOUCH_MOVE_THRESHOLD = 8;
+
 export interface AutoScrollOptions {
   /** 检查尚未挂载的目标是否仍在当前行模型中。 */
   hasRow?(id: string): boolean;
@@ -26,6 +30,8 @@ export interface AutoScrollResult {
   scrollToBottom(): void;
   /** 内容几何变化后调用：贴底时重新钉住底部，阅读态按锚点校正。 */
   contentResized(): void;
+  /** 窗口迁移只用于完成已经请求挂载的锚点。 */
+  windowChanged(): void;
 }
 
 /**
@@ -117,6 +123,16 @@ function alignAnchor(
   return null;
 }
 
+interface TouchGesture {
+  node: HTMLElement;
+  contacts: Map<number, { x: number; y: number }>;
+  listeners: AbortController;
+  moved: boolean;
+  scrolled: boolean;
+  needsCorrection: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 /**
  * 会话滚动区跟随逻辑。
  *
@@ -132,6 +148,7 @@ export function useAutoScroll<T extends HTMLElement>(
   const [atBottom, setAtBottom] = useState(true);
   const atBottomRef = useRef(true);
   const attachedRef = useRef<T | null>(null);
+  const touchRef = useRef<TouchGesture | null>(null);
   const anchorRef = useRef<ScrollAnchor | null>(null);
   const resizeRef = useRef<{ node: T; observer: ResizeObserver } | null>(null);
   // 最近一次看到的滚动高度：贴底时只有内容变高才重新钉底，避免顶掉用户的滚动。
@@ -166,22 +183,53 @@ export function useAutoScroll<T extends HTMLElement>(
     alignedTopRef.current = null;
   }, []);
 
+  const capturePosition = useCallback((element: T) => {
+    const next = distanceFromBottom(element) < BOTTOM_THRESHOLD;
+    atBottomRef.current = next;
+    setAtBottom(next);
+    anchorRef.current = next ? null : captureAnchor(element);
+    heightRef.current = element.scrollHeight;
+  }, []);
+
+  const clearTouch = useCallback(() => {
+    const gesture = touchRef.current;
+    touchRef.current = null;
+    if (gesture === null) return;
+    gesture.listeners.abort();
+    if (gesture.timer !== null) clearTimeout(gesture.timer);
+  }, []);
+
+  const finishTouch = useCallback((gesture: TouchGesture) => {
+    const element = ref.current;
+    if (touchRef.current !== gesture || gesture.contacts.size > 0 || element === null
+      || element !== gesture.node || element !== attachedRef.current) return;
+    clearTouch();
+    capturePosition(element);
+  }, [capturePosition, clearTouch, ref]);
+
+  const waitForTouchQuiet = useCallback((gesture: TouchGesture) => {
+    if (gesture.contacts.size > 0) return;
+    if (gesture.timer !== null) clearTimeout(gesture.timer);
+    gesture.timer = setTimeout(() => finishTouch(gesture), TOUCH_QUIET_MS);
+  }, [finishTouch]);
+
   const update = useCallback(() => {
     const element = ref.current;
-    if (element === null) return;
+    if (element === null || element !== attachedRef.current) return;
+    const gesture = touchRef.current;
+    if (gesture?.node === element) {
+      gesture.scrolled = true;
+      waitForTouchQuiet(gesture);
+      return;
+    }
     if (revealPendingRef.current !== null || verifyRef.current !== null) return;
     if (alignedTopRef.current === element.scrollTop) {
       alignedTopRef.current = null;
       return;
     }
     cancelVerify();
-    const next = distanceFromBottom(element) < BOTTOM_THRESHOLD;
-    atBottomRef.current = next;
-    setAtBottom(next);
-    // 虚拟列表的测高可以降低总高度，此时仍要记录滚动后真正相交的行。
-    anchorRef.current = next ? null : captureAnchor(element);
-    if (next) heightRef.current = element.scrollHeight;
-  }, [cancelVerify, ref]);
+    capturePosition(element);
+  }, [cancelVerify, capturePosition, ref, waitForTouchQuiet]);
 
   const cancelCorrection = useCallback(() => {
     optionsRef.current.cancelReveal?.();
@@ -192,15 +240,16 @@ export function useAutoScroll<T extends HTMLElement>(
   const scrollToBottom = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
+    clearTouch();
     cancelCorrection();
     anchorRef.current = null;
     pinBottom();
-  }, [cancelCorrection, pinBottom, ref]);
+  }, [cancelCorrection, clearTouch, pinBottom, ref]);
 
   const align = useCallback(() => {
     const element = ref.current;
     const anchor = anchorRef.current;
-    if (element === null || anchor === null) return;
+    if (element === null || touchRef.current !== null || anchor === null) return;
     const { hasRow, revealRow, cancelReveal, rebuiltRowIds } = optionsRef.current;
     const resolveId = (id: string) => hasRow?.(id) === false ? rebuiltRowIds?.get(id) ?? id : id;
     const target = { ...anchor, id: resolveId(anchor.id), parentId: anchor.parentId === null ? null : resolveId(anchor.parentId) };
@@ -238,6 +287,10 @@ export function useAutoScroll<T extends HTMLElement>(
   const contentResized = useCallback(() => {
     const element = ref.current;
     if (element === null) return;
+    if (touchRef.current !== null) {
+      touchRef.current.needsCorrection = true;
+      return;
+    }
     if (atBottomRef.current) {
       pinBottom();
       return;
@@ -246,7 +299,75 @@ export function useAutoScroll<T extends HTMLElement>(
     verifyAnchor();
   }, [align, pinBottom, ref, verifyAnchor]);
 
-  useEffect(() => cancelCorrection, [cancelCorrection]);
+  const windowChanged = useCallback(() => {
+    const pending = revealPendingRef.current;
+    const element = ref.current;
+    if (pending !== null && element !== null && findRow(element, pending) !== null) contentResized();
+  }, [contentResized, ref]);
+
+  const trackTouch = useCallback((input: Event) => {
+    const event = input as TouchEvent;
+    const gesture = touchRef.current;
+    if (gesture === null || ref.current !== gesture.node) return;
+    if (event.type === "touchmove") {
+      for (const contact of Array.from(event.changedTouches)) {
+        const start = gesture.contacts.get(contact.identifier);
+        if (start && Math.hypot(contact.clientX - start.x, contact.clientY - start.y) >= TOUCH_MOVE_THRESHOLD) {
+          gesture.moved = true;
+        }
+      }
+      return;
+    }
+    let ended = false;
+    for (const contact of Array.from(event.changedTouches)) {
+      ended = gesture.contacts.delete(contact.identifier) || ended;
+    }
+    if (!ended || gesture.contacts.size > 0) return;
+    if (event.type === "touchend" && !gesture.moved && !gesture.scrolled) {
+      // 轻触保留原锚点，接下来的 click 仍可正常校正展开/折叠。
+      clearTouch();
+      if (gesture.needsCorrection) contentResized();
+    } else {
+      waitForTouchQuiet(gesture);
+    }
+  }, [clearTouch, contentResized, ref, waitForTouchQuiet]);
+
+  const touchStarted = useCallback((input: Event) => {
+    const event = input as TouchEvent;
+    const element = ref.current;
+    const target = event.target;
+    if (element === null || element !== event.currentTarget || target === null) return;
+    let gesture = touchRef.current;
+    if (gesture === null || gesture.contacts.size === 0) {
+      const interruptedInertia = gesture !== null;
+      clearTouch();
+      cancelCorrection();
+      gesture = {
+        node: element,
+        contacts: new Map(),
+        listeners: new AbortController(),
+        moved: interruptedInertia,
+        scrolled: false,
+        needsCorrection: false,
+        timer: null,
+      };
+      touchRef.current = gesture;
+    }
+    for (const contact of Array.from(event.changedTouches)) {
+      gesture.contacts.set(contact.identifier, { x: contact.clientX, y: contact.clientY });
+    }
+    // touchend/cancel 回到原触点。虚拟窗口卸载触点所在行后，事件不再冒泡至容器。
+    const listenerOptions = { passive: true, signal: gesture.listeners.signal };
+    target.addEventListener("touchmove", trackTouch, listenerOptions);
+    target.addEventListener("touchend", trackTouch, listenerOptions);
+    target.addEventListener("touchcancel", trackTouch, listenerOptions);
+  }, [cancelCorrection, clearTouch, ref, trackTouch]);
+
+  const touchScrollEnded = useCallback(() => {
+    const gesture = touchRef.current;
+    // 前一轮惯性的 scrollend 可能迟到；当前手势至少要收到自己的 scroll。
+    if (gesture?.scrolled) finishTouch(gesture);
+  }, [finishTouch]);
 
   // 用户手势可立即打断正在复核的程序化滚动。
   const interruptForKey = useCallback((event: Event) => {
@@ -259,9 +380,10 @@ export function useAutoScroll<T extends HTMLElement>(
     element[method]("scroll", update, { passive: true });
     element[method]("wheel", cancelCorrection, { passive: true });
     element[method]("pointerdown", cancelCorrection, { passive: true });
-    element[method]("touchstart", cancelCorrection, { passive: true });
+    element[method]("touchstart", touchStarted, { passive: true });
+    if ("onscrollend" in element) element[method]("scrollend", touchScrollEnded, { passive: true });
     element[method]("keydown", interruptForKey);
-  }, [cancelCorrection, interruptForKey, update]);
+  }, [cancelCorrection, interruptForKey, touchScrollEnded, touchStarted, update]);
 
   useEffect(() => {
     const element = ref.current;
@@ -269,6 +391,7 @@ export function useAutoScroll<T extends HTMLElement>(
     if (attachedRef.current === element) return;
     if (attachedRef.current !== null) {
       listen(attachedRef.current, false);
+      clearTouch();
       cancelCorrection();
     }
     attachedRef.current = element;
@@ -281,8 +404,10 @@ export function useAutoScroll<T extends HTMLElement>(
     () => () => {
       if (attachedRef.current !== null) listen(attachedRef.current, false);
       attachedRef.current = null;
+      clearTouch();
+      cancelCorrection();
     },
-    [listen],
+    [cancelCorrection, clearTouch, listen],
   );
 
   // 视口高度变化（窗口缩放、软键盘、输入区变高）不会触发重渲染，单独监听。
@@ -294,8 +419,7 @@ export function useAutoScroll<T extends HTMLElement>(
     resizeRef.current = null;
     if (element === null || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (atBottomRef.current) scrollToBottom();
-      else contentResized();
+      if (ref.current === element && attachedRef.current === element) contentResized();
     });
     observer.observe(element);
     resizeRef.current = { node: element, observer };
@@ -314,6 +438,12 @@ export function useAutoScroll<T extends HTMLElement>(
   useLayoutEffect(() => {
     const element = ref.current;
     if (element === null) return;
+    if (touchRef.current !== null) {
+      if (!atBottomRef.current || Math.abs(element.scrollHeight - heightRef.current) > ANCHOR_EPSILON) {
+        touchRef.current.needsCorrection = true;
+      }
+      return;
+    }
     if (atBottomRef.current) {
       anchorRef.current = null;
       // 展开、收起和虚拟测高都可能只改内容高度而不改容器尺寸：
@@ -330,8 +460,8 @@ export function useAutoScroll<T extends HTMLElement>(
 
   // deps 由调用方保证稳定，仅在新内容到达时触发。
   useEffect(() => {
-    if (atBottomRef.current) scrollToBottom();
+    if (atBottomRef.current && touchRef.current === null) scrollToBottom();
   }, deps);
 
-  return { atBottom, scrollToBottom, contentResized };
+  return { atBottom, scrollToBottom, contentResized, windowChanged };
 }
