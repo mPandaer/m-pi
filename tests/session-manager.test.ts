@@ -2762,7 +2762,6 @@ it("打开会话后缓存 contextUsage，并随 state.patch 推送", async () =>
 it("agent_settled 后刷新 contextUsage，回包缺失时保留旧值", async () => {
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
-    callsFile: "calls.jsonl",
     steps: [
       { match: "get_session_stats", response: { contextUsage: { tokens: 100, contextWindow: 1000, percent: 10 } } },
       { match: "get_session_stats", repeat: true, response: {} },
@@ -2772,23 +2771,25 @@ it("agent_settled 后刷新 contextUsage，回包缺失时保留旧值", async (
       { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
     ],
   } });
+  const patches: Partial<SessionState>[] = [];
+  const unsubscribe = ctx.manager.subscribe((event) => {
+    if (event.type !== "ops") return;
+    for (const op of event.ops) {
+      if (op.op === "state.patch") patches.push(op.state);
+    }
+  });
   try {
     const session = await ctx.manager.create({ projectPath: ctx.projectPath });
     await ctx.manager.open(session.id);
-    await vi.waitFor(() => {
-      expect(ctx.manager.getSnapshot(session.id)!.state.contextUsage?.tokens).toBe(100);
-    });
+    await expect.poll(() => patches.at(-1)?.contextUsage?.contextWindow).toBe(1000);
     await ctx.manager.prompt(session.id, "hi");
-    // 第二轮统计回包为空：解析失败，保留上一次已知值，不写 null 也不报错。
-    await vi.waitFor(() => {
-      const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
-        .trim().split("\n").filter(Boolean)
-        .map((line) => JSON.parse(line) as { method: string });
-      expect(calls.filter((call) => call.method === "get_session_stats").length).toBeGreaterThanOrEqual(2);
-    });
-    expect(ctx.manager.getSnapshot(session.id)!.state.contextUsage?.tokens).toBe(100);
-    expect(ctx.manager.getSnapshot(session.id)!.state.error).toBeNull();
+    const patchCount = patches.length;
+    // 空统计回包本身不广播；等待排在统计请求之后的 RPC 回执来生成新补丁。
+    await ctx.manager.setThinkingLevel(session.id, "low");
+    await expect.poll(() => patches.slice(patchCount).at(-1)?.contextUsage?.contextWindow).toBe(1000);
+    expect(patches.at(-1)?.error).toBeNull();
   } finally {
+    unsubscribe();
     await ctx.manager.shutdown();
   }
 });
@@ -3002,23 +3003,33 @@ it("同一会话同时只允许一个统计请求在飞，重复触发只补一�
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
     callsFile: "calls.jsonl",
-    steps: [{ match: "get_session_stats", repeat: true, responseDelayMs: 60,
-      response: { contextUsage: { tokens: 10, contextWindow: 100, percent: 10 } } }],
+    steps: [
+      { match: "get_session_stats", responseDelayMs: 60,
+        response: { contextUsage: { tokens: 10, contextWindow: 1000, percent: 1 } } },
+      { match: "get_session_stats", repeat: true, responseDelayMs: 60,
+        response: { contextUsage: { tokens: 20, contextWindow: 2000, percent: 1 } } },
+    ],
   } });
+  const patches: Partial<SessionState>[] = [];
+  const unsubscribe = ctx.manager.subscribe((event) => {
+    if (event.type !== "ops") return;
+    for (const op of event.ops) {
+      if (op.op === "state.patch") patches.push(op.state);
+    }
+  });
   try {
     const session = await ctx.manager.create({ projectPath: ctx.projectPath });
     // 创建完成后，并发打开同一会话三次。
     await Promise.all([ctx.manager.open(session.id), ctx.manager.open(session.id), ctx.manager.open(session.id)]);
-    await vi.waitFor(() => {
-      expect(ctx.manager.getSnapshot(session.id)!.state.contextUsage?.tokens).toBe(10);
-    });
+    await expect.poll(() => patches.at(-1)?.contextUsage?.contextWindow).toBe(2000);
     const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
       .trim().split("\n").filter(Boolean)
       .map((line) => JSON.parse(line) as { method: string });
     // 只验证请求数上界，避免依赖回包与补发的精确时序。
-    expect(calls.filter((call) => call.method === "get_session_stats").length).toBeLessThanOrEqual(3);
+    expect(calls.filter((call) => call.method === "get_session_stats").length).toBeLessThanOrEqual(2);
     expect(ctx.manager.getSnapshot(session.id)!.state.error).toBeNull();
   } finally {
+    unsubscribe();
     await ctx.manager.shutdown();
   }
 });
