@@ -63,6 +63,56 @@ it("createSession 在列表刷新完成前选中新会话并写入 localStorage"
   expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(created.id);
 });
 
+it("loadLists 不让新建时的旧响应清掉首次 prompt 后已落库的会话选择", async () => {
+  const created = summary("s-new", "2026-12-02T00:00:00.000Z");
+  const saved = { ...created, sessionFile: "/p/a/s-new.jsonl" };
+  useAppStore.setState({ initialSelectionResolved: true });
+
+  let finishOldProjects!: (response: Response) => void;
+  const oldProjects = new Promise<Response>((resolve) => { finishOldProjects = resolve; });
+  let persisted = false;
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/sessions" && init?.method === "POST") return Response.json({ session: created });
+    if (url === "/api/projects") return persisted ? Response.json({ projects: [] }) : oldProjects;
+    return Response.json({ sessions: persisted ? [saved] : [] });
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  const creation = useAppStore.getState().createSession(created.projectPath);
+  try {
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/sessions", expect.objectContaining({ method: "GET" })));
+    expect(useAppStore.getState().optimisticIds).toEqual([created.id]);
+
+    persisted = true;
+    await useAppStore.getState().loadLists();
+    expect(useAppStore.getState().sessions).toEqual([saved]);
+    expect(useAppStore.getState().optimisticIds).toEqual([]);
+  } finally {
+    finishOldProjects(Response.json({ projects: [] }));
+    await creation;
+  }
+  expect(useAppStore.getState().selectedSessionId).toBe(saved.id);
+  expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(saved.id);
+  expect(useAppStore.getState().sessions).toEqual([saved]);
+});
+
+it("createSession 在 POST 成功但列表 GET 失败后仍返回已选中的乐观会话", async () => {
+  const created = summary("s-new", "2026-12-02T00:00:00.000Z");
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/sessions" && init?.method === "POST") return Response.json({ session: created });
+    if (url === "/api/projects") return Response.json({ projects: [] });
+    return Response.json({ error: { code: "internal" } }, { status: 500 });
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  await expect(useAppStore.getState().createSession(created.projectPath)).resolves.toEqual(created);
+  expect(fetch).toHaveBeenCalledWith("/api/sessions", expect.objectContaining({ method: "GET" }));
+  expect(useAppStore.getState().sessions).toEqual([created]);
+  expect(useAppStore.getState().optimisticIds).toEqual([created.id]);
+  expect(useAppStore.getState().selectedSessionId).toBe(created.id);
+  expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(created.id);
+});
+
 it("服务端列表没有的本地新建会话在刷新后仍然保留", async () => {
   const saved = summary("s-saved", "2026-12-01T00:00:00.000Z");
   useAppStore.getState().addSession(summary("s-new", "2026-12-02T00:00:00.000Z"));

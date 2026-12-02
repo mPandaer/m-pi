@@ -4,6 +4,9 @@ import type { Project, SessionSummary } from "@shared/types.js";
 
 const SELECTED_SESSION_KEY = "m-pi.selectedSessionId";
 
+let listRequestGeneration = 0;
+let appliedListGeneration = 0;
+
 function readStoredSelection(): string | null {
   try {
     if (typeof localStorage === "undefined") return null;
@@ -76,10 +79,13 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   needsAction: {},
 
   async loadLists() {
+    const generation = ++listRequestGeneration;
     const [projectsResponse, sessionsResponse] = await Promise.all([
       api<{ projects: Project[] }>("GET", "/api/projects"),
       api<{ sessions: SessionSummary[] }>("GET", "/api/sessions"),
     ]);
+    if (generation < appliedListGeneration) return;
+
     const serverSessions = sessionsResponse.sessions;
     const known = new Set(serverSessions.map((session) => session.id));
     const optimisticIds = get().optimisticIds.filter((id) => !known.has(id));
@@ -104,6 +110,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       if (nextSelectedId !== null) writeStoredSelection(nextSelectedId);
     }
 
+    appliedListGeneration = generation;
     set({
       projects: projectsResponse.projects,
       sessions,
@@ -199,7 +206,11 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     // 空会话在首次 prompt 前不落库，先乐观加入列表，让选中项在刷新时保留。
     get().addSession(session);
     get().selectSession(session.id);
-    await get().loadLists();
+    try {
+      await get().loadLists();
+    } catch {
+      // 会话已创建并选中；列表刷新失败不影响创建结果。
+    }
     return session;
   },
 
