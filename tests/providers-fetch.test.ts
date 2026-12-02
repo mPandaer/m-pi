@@ -811,6 +811,20 @@ it("parseModelRows 解析 OpenRouter 的窗口、嵌套输入模态和按 token 
   }]);
 });
 
+it("拉取模型截断到 2000 个有效模型，再查询目录", async () => {
+  const lookup = vi.fn(async () => null);
+  const data = Array.from({ length: 2002 }, (_, i) => ({ id: `row-${i}` }));
+  const result = await fetchModelsFromProvider({ api: "openai-completions", baseUrl: "http://x/v1" }, {
+    fetchImpl: async () => json({ data: [null, data[0], ...data] }),
+    piCatalog: { lookup },
+  });
+  expect(result.models).toHaveLength(2000);
+  expect(result.models.at(-1)?.id).toBe("row-1999");
+  expect(lookup).toHaveBeenCalledTimes(2000);
+  expect(lookup).not.toHaveBeenCalledWith("row-2000");
+  expect(result.warnings).toContainEqual(expect.stringMatching(/2000.*截断/));
+});
+
 it("仅 request/image 的定价不生成 token 价格", () => {
   expect(parseModelRows({ data: [{ id: "m1", pricing: { request: "0.01", image: "0.02" } }] }))
     .toEqual([{ id: "m1", chat: true }]);

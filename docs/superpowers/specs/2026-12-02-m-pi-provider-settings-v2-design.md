@@ -137,14 +137,13 @@ pi 有 43 个内置供应商。用户会用 **OpenCode Zen / Go 的订阅**。�
 | 协议 | 首选请求 | 回退 |
 |---|---|---|
 | `openai-completions` / `openai-responses` / `azure-openai-responses` | `GET {base}/models` + `Authorization: Bearer`（Azure 用 `api-key`），再带 `?client_version=pi`（保留 Base URL 原有查询串） | 首选失败（非 2xx / 非 JSON / 形状不认识）时用不带参数的 `GET {base}/models` |
-| `anthropic-messages` | `GET {base}/models` + `x-api-key` + `anthropic-version: 2023-06-01` | 同上（不带 `anthropic-version` 再试一次） |
+| `anthropic-messages` | `GET {base}/models` + `x-api-key` + `anthropic-version: 2023-06-01` | —（不带版本头的重试留待后续） |
 | `google-generative-ai` | `GET {base}/models?key=<key>` | — |
 
-- 只发一次首选请求；只有它失败才发回退请求。两次都失败才报错。
+- OpenAI/Azure 只在富清单请求失败时回退标准请求；其他协议只发一次请求。
 - **「失败」的定义**：非 2xx、响应不是 JSON、形状不认识（没有数组）、**或解析出 0 条模型**。最后一条是必须的——忽略 `client_version` 的中转会回 `{"data":[]}`，200 但它不是答案。
 - 记一条 warning 说明实际用了哪一种、回退原因。
 - 仍不跟随重定向、10s 超时、2 MiB 上限、超限取消。
-- **探测模式**（§10.3）不走首选+回退这一对：每个协议只发一次标准请求（不带 `client_version`），最多 3 次，总预算 15 秒。
 
 ### 8.2 宽容解析
 
@@ -350,10 +349,9 @@ export const BUILTIN_META: Record<string, BuiltinMeta> = {
 
 ### 10.3 协议探测
 
-只做两种低成本推断，不做 N 次端点探测：
+只按 URL 形态给出初始建议，不发送额外协议探测请求：以 `/v1` 结尾默认 `openai-completions`；含 `anthropic` 或以 `/v1/messages` 结尾用 `anthropic-messages`；含 `:generateContent` 或 `/v1beta` 用 `google-generative-ai`。
 
-1. **URL 形态**：以 `/v1` 结尾 → `openai-completions`；含 `anthropic` 或以 `/v1/messages` 结尾 → `anthropic-messages`；含 `:generateContent` 或 `/v1beta` → `google-generative-ai`。
-2. **拉取重试**：第一种协议**标准请求**（不带 `client_version`）失败（非 2xx / 非 JSON / 形状不认识 / 0 条）时，依次用其余协议各试一次。**每个协议只发一次请求，最多 3 次，总预算 15 秒**（不叠加 §8.1 的首选+回退对，避免最坏 6 次 × 10 秒）；每次仍走同一 SSRF 守卫。第一个成功的作为协议，并在 UI 注明「自动识别为 ××，可改」。探测拿到模型后，正式保存前的拉取再按 §8.1 走首选请求。
+「检测并获取模型」只按当前选择的协议拉取（§8.1），失败后可手动切换协议重试。
 
 ## 11. 移动端布局
 
@@ -465,7 +463,7 @@ export interface ProvidersResponse {
 | PUT | `/api/providers/:id` | 内置条目只提交 `id`/`kind` 和要改的 `apiKey`/`baseUrl`/`name`，拒绝所有非白名单字段；省略 `baseUrl`/`name` 保留原覆盖，传空字符串清除；已有其他字段原样保留（§9.4）；可省略已有 Key，清除 Key 请用「移除配置」 |
 | POST | `/api/providers/overwrite` | 列表中内置条目用 `{ id, kind: "builtin" }` 表示保留，可显式附带 `apiKey`/`baseUrl`/`name` 覆盖；不接收从概览补齐的完整内置条目 |
 | DELETE | `/api/providers/:id` | 内置条目删除即移除覆盖条目，语义同自定义删除（备份 + 回读）；请求只带 `revision`，由服务端判定类型 |
-| POST | `/api/providers/fetch-models` | 请求体加可选 `probeProtocols?: boolean`（§10.3 重试） |
+| POST | `/api/providers/fetch-models` | 只按请求指定的协议拉取；不接受跨协议探测参数（§10.3） |
 | GET | `/api/providers/builtin` | 同 `ProvidersResponse.builtinCatalog` 的目录摘要，供单独刷新 |
 | GET | `/api/providers/builtin/:id` | 单个内置供应商的模型清单（详情页用）；目录不可用或未找到 id 时返回 `404 builtin-unknown-provider` |
 
@@ -503,7 +501,7 @@ export interface ProvidersResponse {
 - 标识唯一性：新增供应商时，自定义 id 不能撞已有条目，也不能撞内置目录里的任何 id（鸣错时提示「这是内置供应商，用内置方式添加」，而不是只报红）。已在状态中记录为 `custom` 且未改标识的条目不受后续目录新增同名内置的影响；新建和改名仍检查冲突。内置添加时 id 由目录决定（同 id 已存在则视为编辑）。
 - 保留标识：`/api/providers/builtin` 已用于内置目录接口，新建自定义供应商或将自定义供应商改名为 `builtin` 时拒绝该标识。`models.json` 中已有的同名条目仍正常加载和显示，读路径不受影响。
 - 拉取返回 0 条：不报错，提示「供应商没返回模型」+ 手填入口。
-- 模型数量上限：单次拉取最多 2000 条，超出截断 + warning（防恶意上游）。
+- 模型数量上限：单次拉取最多 2000 条，去重和解析后、查询目录和渲染候选之前截断，超出时给出提示。
 
 ## 15. 测试与验收
 

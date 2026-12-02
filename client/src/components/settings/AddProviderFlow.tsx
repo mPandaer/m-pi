@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { FETCH_MODELS_LIMIT } from "@shared/providers.js";
 import type {
   FetchedModel,
   FetchModelsRequest,
@@ -288,8 +289,10 @@ export function AddProviderFlowWithDraft({
       setDraft((current) => {
         const manual = current.candidates.filter((item) => item.manual);
         const manualIds = new Set(manual.map((item) => item.draft.id.trim()));
-        const fetched = result.models.filter((model) => !manualIds.has(model.id)).map(toModelCandidate);
-        return { ...current, candidates: [...fetched, ...manual], fetchResult: { warnings: result.warnings } };
+        const fetched = result.models.slice(0, FETCH_MODELS_LIMIT).filter((model) => !manualIds.has(model.id)).map(toModelCandidate);
+        const warnings = result.models.length > FETCH_MODELS_LIMIT
+          ? [...result.warnings, `模型列表仅保留前 ${FETCH_MODELS_LIMIT} 条，已截断`] : result.warnings;
+        return { ...current, candidates: [...fetched, ...manual], fetchResult: { warnings } };
       });
       setPaste("");
     } catch (error) {
@@ -372,6 +375,7 @@ export function AddProviderFlowWithDraft({
         {fetchError === null ? null : (
           <p role="alert" className={alert}>{fetchError}。可修改协议、Base URL 或 API Key 后重试。</p>
         )}
+        <p className="text-xs text-[var(--mpi-muted)]">仅使用当前选择的协议获取模型；失败可手动切换协议重试。</p>
         <div className="flex flex-wrap gap-2">
           <button type="button" disabled={!canFetch} onClick={() => void loadModels()} className={action}>
             {fetching ? "获取中…" : fetchError !== null ? "重试获取模型" : "检测并获取模型"}

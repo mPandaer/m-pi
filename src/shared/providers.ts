@@ -179,6 +179,8 @@ export interface SaveResult {
   affectedSessions: string[];
 }
 
+export const FETCH_MODELS_LIMIT = 2000;
+
 export interface FetchModelsRequest {
   api?: ProviderApi;
   baseUrl?: string;

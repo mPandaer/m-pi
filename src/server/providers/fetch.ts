@@ -1,4 +1,4 @@
-import { MODEL_COST_FIELDS } from "../../shared/providers.js";
+import { FETCH_MODELS_LIMIT, MODEL_COST_FIELDS } from "../../shared/providers.js";
 import type {
   FetchedModel,
   FetchModelsRequest,
@@ -480,7 +480,8 @@ export async function fetchModelsFromProvider(
 
   const { rows } = await readModelsList(api, baseUrl.trim(), key.value, options.fetchImpl ?? globalThis.fetch);
   const models: FetchedModel[] = [];
-  for (const raw of rows) {
+  if (rows.length > FETCH_MODELS_LIMIT) warnings.push(`模型列表仅保留前 ${FETCH_MODELS_LIMIT} 条，已截断`);
+  for (const raw of rows.slice(0, FETCH_MODELS_LIMIT)) {
     const [pi, dev] = await Promise.all([
       options.piCatalog?.lookup(raw.id),
       options.modelsDevCatalog?.lookup(raw.id),
