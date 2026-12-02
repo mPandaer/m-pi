@@ -3004,6 +3004,38 @@ it.each([false, true])("共享统计请求失败时 /session 自己重试一次�
   }
 });
 
+it("共享统计失败时多个 /session 与后台补发只发一次重试", async () => {
+  const retryStats = { contextUsage: { tokens: 10, contextWindow: 100, percent: 10 }, totalTokens: 25 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", error: "统计暂不可用", responseDelayMs: 200 },
+      { match: "get_session_stats", repeat: true, response: retryStats },
+    ],
+  } });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.open(id);
+    const first = ctx.manager.getSessionStats(id);
+    const second = ctx.manager.getSessionStats(id);
+    // 再次打开会话，在首个后台请求完成前置脏。
+    const [, firstStats, secondStats] = await Promise.all([ctx.manager.open(id), first, second]);
+
+    const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line) as { method: string });
+    const statsCalls = calls.filter(({ method }) => method === "get_session_stats");
+    expect(statsCalls.length).toBeLessThanOrEqual(2);
+    expect(statsCalls).toHaveLength(2);
+    expect([firstStats, secondStats]).toEqual([retryStats, retryStats]);
+    expect(ctx.manager.getSnapshot(id)!.state.contextUsage).toEqual(retryStats.contextUsage);
+  } finally {
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
 it("同一会话同时只允许一个统计请求在飞，重复触发只补一次", async () => {
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],

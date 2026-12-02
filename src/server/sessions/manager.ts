@@ -1479,9 +1479,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       try {
         return await requestStatsOnce(session, proc).promise;
       } catch (error) {
-        // 共享请求可能属于后台刷新：命令自己再试一次，避免一次抖动让 /session 整体失败。
+        // 重试一次，复用后台补发或其他 /session 已发出的在途请求。
         if (session.proc !== proc || proc.exited) throw error;
-        return requestSessionStats(proc.client);
+        return requestStatsOnce(session, proc).promise;
       }
     },
 
