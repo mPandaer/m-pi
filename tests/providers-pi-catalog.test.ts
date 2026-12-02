@@ -72,6 +72,18 @@ describe("pi 内置目录", () => {
     }] });
   });
 
+  it("归一化目录投票使用非空档位集合及实际存在的价格项", () => {
+    const { options, store } = fixture();
+    writeJson(store, { zai: { models: [{
+      id: model.id, api: model.api, thinkingLevelMap: { off: null, max: "vendor-max", low: "vendor-low" },
+      cost: { output: 2 },
+    }] } });
+    expect(available(options).lookup(model.id)).toEqual({
+      values: { cost: { output: 2 }, reasoning: true, thinkingLevels: ["low", "max"] },
+      ambiguous: false, ambiguousFields: [],
+    });
+  });
+
   it("更新目录替换同供应商同 id 的模型且不产生歧义", () => {
     const { options, store } = fixture();
     const checkedAt = Date.parse("2026-11-29T01:02:03Z");

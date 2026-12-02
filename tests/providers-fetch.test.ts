@@ -392,7 +392,7 @@ it("目录按 id 全局查找；冲突字段不返回值并标 ambiguous", async
   });
 });
 
-it("目录字段映射完整，缺失的 cost 项补 0", async () => {
+it("目录字段映射保留实际报告的价格项", async () => {
   const catalog = createModelsDevCatalog({
     cachePath: tempCachePath(),
     fetchImpl: async () => json({
@@ -418,7 +418,7 @@ it("目录字段映射完整，缺失的 cost 项补 0", async () => {
       maxTokens: 4096,
       input: ["text"],
       reasoning: false,
-      cost: { input: 3, output: 4, cacheRead: 0, cacheWrite: 0 },
+      cost: { input: 3, output: 4 },
     },
   });
   expect(await catalog.lookup("unknown")).toBeNull();
@@ -504,7 +504,8 @@ it("models.dev 补齐供应商未报字段；供应商自报优先", async () =>
       maxTokens: "models-dev",
       input: "models-dev",
       reasoning: "models-dev",
-      cost: "models-dev",
+      "cost.input": "models-dev", "cost.output": "models-dev",
+      "cost.cacheRead": "models-dev", "cost.cacheWrite": "models-dev",
     },
   });
 
@@ -799,15 +800,37 @@ it("parseModelRows 解析 OpenRouter 的窗口、嵌套输入模态和按 token 
     context_length: 4096,
     top_provider: { max_completion_tokens: 2048 },
     architecture: { input_modalities: ["text", "image"] },
-    pricing: { prompt: "0.000001", completion: "0.000002", input_cache_read: "0.00000025", image: "0.01" },
+    pricing: { prompt: "0.000001", completion: "0.000002", input_cache_read: "0.00000025", input_cache_write: "0.00000075", image: "0.01" },
   }] })).toEqual([{
     id: "openrouter/example",
     contextWindow: 4096,
     maxTokens: 2048,
     input: ["text", "image"],
-    cost: { input: 1, output: 2, cacheRead: 0.25, cacheWrite: 0 },
+    cost: { input: 1, output: 2, cacheRead: 0.25, cacheWrite: 0.75 },
     chat: true,
   }]);
+});
+
+it("仅 request/image 的定价不生成 token 价格", () => {
+  expect(parseModelRows({ data: [{ id: "m1", pricing: { request: "0.01", image: "0.02" } }] }))
+    .toEqual([{ id: "m1", chat: true }]);
+});
+
+it("价格按项合并，只给实际有值的价格标来源；档位也按来源合并", async () => {
+  const { models } = await fetchModelsFromProvider({ api: "openai-completions", baseUrl: "http://x/v1" }, {
+    fetchImpl: async () => json({ data: [
+      { id: "m1", pricing: { input: 0 }, reasoning_levels: ["high", "off", "low"] }, { id: "m2" },
+    ] }),
+    piCatalog: fakeCatalog({ values: { cost: { input: 99, output: 2 }, thinkingLevels: ["max"] }, ambiguous: false, ambiguousFields: [] }),
+    modelsDevCatalog: fakeCatalog({ values: { cost: { cacheRead: 3 } }, ambiguous: false, ambiguousFields: [] }),
+  });
+  expect(models[0]?.cost).toEqual({ input: 0, output: 2, cacheRead: 3 });
+  expect(models[0]?.sources).toMatchObject({
+    "cost.input": "provider", "cost.output": "pi-catalog", "cost.cacheRead": "models-dev", thinkingLevelMap: "provider",
+  });
+  expect(models[0]?.sources).not.toHaveProperty("cost");
+  expect(models[0]?.thinkingLevels).toEqual(["off", "low", "high"]);
+  expect(models[1]).toMatchObject({ thinkingLevels: ["max"], sources: { thinkingLevelMap: "pi-catalog" } });
 });
 
 it("parseModelRows 保留 CLIProxyAPI 已按百万 token 报的价格", () => {
@@ -851,7 +874,7 @@ it("parseModelRows 跳过损坏的字段并使用可识别的别名", () => {
     {
       id: "m1", name: "模型一", contextWindow: 16000, maxTokens: 1024,
       input: ["image"], reasoning: false, thinkingLevels: ["low", "max"],
-      cost: { input: 0, output: 3, cacheRead: 0, cacheWrite: 0 }, chat: true,
+      cost: { output: 3 }, chat: true,
     },
     { id: "m2", chat: true },
   ]);

@@ -6,12 +6,9 @@ export type ProviderApi =
   | "google-generative-ai"
   | "azure-openai-responses";
 
-export interface ModelCost {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-}
+export const MODEL_COST_FIELDS = ["input", "output", "cacheRead", "cacheWrite"] as const;
+export type ModelCostField = (typeof MODEL_COST_FIELDS)[number];
+export type ModelCost = Partial<Record<ModelCostField, number>>;
 
 export interface ProviderModel {
   id: string;
@@ -63,7 +60,9 @@ export interface ValidationIssue {
 /** 数值字段的来源，仅用于 UI 徽章，不写进 models.json。 */
 export type SourceKind = "provider" | "pi-catalog" | "models-dev" | "default" | "manual";
 
-export type SourceField = "contextWindow" | "maxTokens" | "input" | "reasoning" | "cost";
+export type CostSourceField = `cost.${ModelCostField}`;
+export type SourceField = "contextWindow" | "maxTokens" | "input" | "reasoning" | "thinkingLevelMap"
+  | CostSourceField | "cost"; // cost 仅兼容旧状态文件的整组来源。
 
 export type ProviderSources = {
   [providerId: string]: {
@@ -82,9 +81,8 @@ export interface FetchedModel {
   cost?: ModelCost;
   chat?: boolean;
   thinkingLevels?: string[];
-  thinkingLevelMap?: Record<string, string | null>;
   source: SourceKind;
-  sources?: Record<string, SourceKind>;
+  sources?: Partial<Record<SourceField, SourceKind>>;
 }
 
 export type ProviderFileState = "absent" | "unmanaged" | "managed" | "drift" | "invalid";

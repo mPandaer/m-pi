@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { MODEL_COST_FIELDS } from "@shared/providers.js";
 import type {
   FetchedModel,
   FetchModelsRequest,
@@ -15,6 +16,7 @@ import { fetchProviderModels } from "../../lib/api.js";
 import { AdvancedJson } from "./AdvancedJson.js";
 import {
   ModelRow,
+  fetchedThinkingLevelMap,
   newDraftKey,
   toModelDraft,
   type ModelDraft,
@@ -44,7 +46,8 @@ const SOURCE_FIELDS: readonly SourceField[] = [
   "maxTokens",
   "input",
   "reasoning",
-  "cost",
+  "thinkingLevelMap",
+  ...MODEL_COST_FIELDS.map((field) => `cost.${field}` as const),
 ];
 
 export interface ProviderFormProps {
@@ -162,25 +165,17 @@ function parseInteger(text: string): number | undefined {
 }
 
 function parsePrice(text: string): number {
-  if (text.trim() === "") return 0;
   const value = Number(text);
   return Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
 function buildCost(draft: ModelDraft): ModelCost | undefined {
-  const values = [
-    draft.cost.input,
-    draft.cost.output,
-    draft.cost.cacheRead,
-    draft.cost.cacheWrite,
-  ];
-  if (values.every((value) => value.trim() === "")) return undefined;
-  return {
-    input: parsePrice(draft.cost.input),
-    output: parsePrice(draft.cost.output),
-    cacheRead: parsePrice(draft.cost.cacheRead),
-    cacheWrite: parsePrice(draft.cost.cacheWrite),
-  };
+  const cost: ModelCost = {};
+  for (const field of MODEL_COST_FIELDS) {
+    const value = draft.cost[field];
+    if (value.trim() !== "") cost[field] = parsePrice(value);
+  }
+  return Object.keys(cost).length > 0 ? cost : undefined;
 }
 
 export function toProviderModel(draft: ModelDraft): ProviderModel {
@@ -219,7 +214,10 @@ export function buildSources(
     const previous = base?.[draft.id] ?? base?.[draft.originalId ?? draft.id] ?? {};
     const fields: Partial<Record<SourceField, SourceKind>> = {};
     for (const field of SOURCE_FIELDS) {
-      const kind = draft.manual[field] === true ? "manual" : previous[field];
+      const costField = MODEL_COST_FIELDS.find((component) => field === `cost.${component}`);
+      if (costField !== undefined && draft.cost[costField].trim() === "") continue;
+      if (field === "thinkingLevelMap" && Object.keys(draft.thinkingLevelMap).length === 0) continue;
+      const kind = draft.manual[field] === true ? "manual" : previous[field] ?? (costField === undefined ? undefined : previous.cost);
       if (kind !== undefined) fields[field] = kind;
     }
     if (Object.keys(fields).length > 0) perModel[draft.id] = fields;
@@ -428,15 +426,18 @@ export function ProviderForm({
       next.reasoningWasDefined = true;
       filled.reasoning = sourceOf(candidate, "reasoning");
     }
-    const costEmpty = Object.values(next.cost).every((value) => value.trim() === "");
-    if (costEmpty && candidate.cost !== undefined) {
-      next.cost = {
-        input: String(candidate.cost.input),
-        output: String(candidate.cost.output),
-        cacheRead: String(candidate.cost.cacheRead),
-        cacheWrite: String(candidate.cost.cacheWrite),
-      };
-      filled.cost = sourceOf(candidate, "cost");
+    for (const field of MODEL_COST_FIELDS) {
+      const price = candidate.cost?.[field];
+      if (next.cost[field].trim() !== "" || price === undefined) continue;
+      next.cost[field] = String(price);
+      filled[`cost.${field}`] = candidate.sources?.[`cost.${field}`] ?? candidate.sources?.cost;
+    }
+    if (Object.keys(next.thinkingLevelMap).length === 0) {
+      const map = fetchedThinkingLevelMap(candidate);
+      if (Object.keys(map).length > 0) {
+        next.thinkingLevelMap = map;
+        filled.thinkingLevelMap = sourceOf(candidate, "thinkingLevelMap");
+      }
     }
     setModels((current) =>
       current.map((draft) => (draft.key === existing.key ? next : draft)));

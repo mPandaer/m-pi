@@ -1,6 +1,7 @@
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { MODEL_COST_FIELDS } from "../../shared/providers.js";
 import type {
   BackupInfo,
   BuiltinCatalogDetail,
@@ -283,6 +284,40 @@ function mergeSources(
   return merged;
 }
 
+function markDefaultPrices(providers: ProviderWrite[], sources?: ProviderSources): ProviderSources | undefined {
+  let updated = sources;
+  for (const provider of providers) {
+    if (provider.kind === "builtin") continue;
+    for (const model of provider.models) {
+      const previous = updated?.[provider.id]?.[model.id];
+      const fields = { ...previous };
+      for (const component of MODEL_COST_FIELDS) {
+        const field = `cost.${component}` as const;
+        if (model.cost !== undefined && model.cost[component] === undefined) fields[field] = "default";
+        else if (model.cost?.[component] === undefined || fields[field] === "default") delete fields[field];
+      }
+      if (!isDeepStrictEqual(fields, previous ?? {})) {
+        updated = { ...updated, [provider.id]: { ...updated?.[provider.id], [model.id]: fields } };
+      }
+    }
+  }
+  return updated;
+}
+
+function hideDefaultPrices(providers: ProviderConfig[], sources?: ProviderSources): void {
+  for (const provider of providers) {
+    for (const model of provider.models) {
+      if (model.cost === undefined) continue;
+      for (const component of MODEL_COST_FIELDS) {
+        if (model.cost[component] === 0 && sources?.[provider.id]?.[model.id]?.[`cost.${component}`] === "default") {
+          delete model.cost[component];
+        }
+      }
+      if (Object.keys(model.cost).length === 0) delete model.cost;
+    }
+  }
+}
+
 /** 指纹、来源与供应商身份一起落盘，但身份不依赖指纹。 */
 function writeSaveFingerprint(
   statePath: string,
@@ -540,6 +575,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     const sources = current.info.state === "managed"
       ? readSources(statePath, file, current.info.revision)
       : {};
+    hideDefaultPrices(providers, sources);
 
     const response: ProvidersResponse = {
       file: current.info,
@@ -565,6 +601,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       kinds: readKinds(),
       builtinProviders: loadBuiltinProviders(),
     });
+    if (current.info.state === "managed") hideDefaultPrices(providers, readSources(statePath, file, current.info.revision));
     return providers.find((provider) => provider.id === id) ?? null;
   }
 
@@ -643,9 +680,10 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       validateAll(normalized.providers.filter((provider) => provider.kind === "custom"),
         new Set(Object.keys(parsed.providers)), builtinProviders);
       const original = parsed.providers;
+      const providers = normalized.providers.map((provider) => provider.kind === "builtin"
+        ? builtinOverrides(provider.id, original[provider.id]) : provider);
       const { text, kinds } = assembleProvidersForWrite(
-        normalized.providers.map((provider) => provider.kind === "builtin"
-          ? builtinOverrides(provider.id, original[provider.id]) : provider),
+        providers,
         normalized.schema ?? DEFAULT_MODELS_SCHEMA_URL,
         previousKinds,
       );
@@ -663,7 +701,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         throw new HttpError(409, "takeover-preview-changed", "接管方案已变更，请确认新的预览", preview);
       }
       const backupPath = backupModelsFile(file, backupDir, "takeover", now());
-      const rollback = commitModelsFile(current.info.revision, backupPath, text, kinds);
+      const rollback = commitModelsFile(current.info.revision, backupPath, text, kinds, markDefaultPrices(providers));
 
       const outcome = await verifyReadback(probe, collectWrittenProviders(next, kinds, changed));
       if (outcome.failures.length > 0) {
@@ -721,12 +759,14 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       managed: true, kinds, builtinProviders,
     });
     const stateRecord = getFileRecord(state, file);
+    const sources = stateRecord?.lastWrittenHash === hash ? stateRecord.sources : undefined;
+    hideDefaultPrices(normalized.providers, sources);
     return {
       hash, original, kinds, builtinProviders, stateRecord,
       schema: normalized.schema ?? DEFAULT_MODELS_SCHEMA_URL,
       providers: normalized.providers,
       providerIds: new Set(Object.keys(original)),
-      sources: stateRecord?.sources,
+      sources,
     };
   }
 
@@ -1019,7 +1059,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     const backupPath = backupModelsFile(file, backupDir, overwrite ? "overwrite-external" : "save", now());
     // 外部修改后旧来源已失效（spec §9.3）：覆盖只保留本次请求带来的来源。
     const rollback = commitModelsFile(snapshot.hash, backupPath, text, kinds,
-      mergeSources(overwrite ? undefined : snapshot.sources, sources, removedIds), overwrite);
+      markDefaultPrices(nextProviders, mergeSources(overwrite ? undefined : snapshot.sources, sources, removedIds)), overwrite);
 
     const outcome = await verifyReadback(probe, collectWrittenProviders(next, kinds, changedBuiltins));
     if (outcome.failures.length > 0) {

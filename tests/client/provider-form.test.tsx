@@ -146,7 +146,7 @@ it("手动修改的字段来源变成「手填」", async () => {
   expect(sources).toEqual({ relay: { m1: { contextWindow: "manual" } } });
 });
 
-it("价格四项都空时省略，部分填写时缺项补 0", async () => {
+it("价格四项都空时省略，部分填写时只写实填值", async () => {
   const onSave = vi.fn().mockResolvedValue(undefined);
   render(
     <ProviderForm
@@ -167,12 +167,7 @@ it("价格四项都空时省略，部分填写时缺项补 0", async () => {
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
 
   const provider = onSave.mock.calls[0][0] as ProviderConfig;
-  expect(provider.models[0].cost).toEqual({
-    input: 1.5,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-  });
+  expect(provider.models[0].cost).toEqual({ input: 1.5 });
 });
 
 it("备份列表显示无法解析的模型数与可还原按钮", async () => {
@@ -203,6 +198,24 @@ it("备份列表显示无法解析的模型数与可还原按钮", async () => {
     }),
   );
   expect(onRestore).toHaveBeenCalledWith("models-20261129-100000-000-save.json");
+});
+
+it("编辑已有模型时补齐档位恒等映射和实报价格，保留逐字段来源", async () => {
+  const onSave = vi.fn(async () => undefined);
+  render(<ProviderForm initial={initialProvider()} existingIds={new Set()} reservedIds={new Set()}
+    onCancel={() => undefined} onSave={onSave} fetchModels={async () => ({ warnings: [], models: [{
+      id: "m1", source: "pi-catalog", thinkingLevels: ["off", "low", "max"], cost: { output: 2 },
+      sources: { thinkingLevelMap: "pi-catalog", "cost.output": "provider" },
+    }] })} />);
+  await userEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+  await userEvent.click(await screen.findByRole("checkbox", { name: "选择模型 m1" }));
+  await userEvent.click(screen.getByRole("button", { name: "展开模型 m1" }));
+  expect(screen.getByLabelText("模型 1 价格 input")).toHaveValue("");
+  expect(screen.getByLabelText("模型 1 思考档位映射")).toHaveValue(JSON.stringify({ low: "low", max: "max" }, null, 2));
+  await userEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ models: [expect.objectContaining({
+    id: "m1", cost: { output: 2 }, thinkingLevelMap: { low: "low", max: "max" },
+  })] }), { relay: { m1: { thinkingLevelMap: "pi-catalog", "cost.output": "provider" } } }));
 });
 
 it("前端 slug 与服务端算法一致", () => {

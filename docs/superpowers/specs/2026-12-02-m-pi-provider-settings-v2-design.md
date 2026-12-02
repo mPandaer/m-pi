@@ -157,13 +157,13 @@ pi 有 43 个内置供应商。用户会用 **OpenCode Zen / Go 的订阅**。�
 | 输入模态 | `input_modalities`、`architecture.input_modalities`、`modalities.input`（字符串或数组；含 `image` 即图片） |
 | 推理 | `reasoning`、`capabilities.reasoning`、`supported_reasoning_levels[]` 非空、`supports_reasoning` |
 | 思考档位 | `supported_reasoning_levels[].effort`（只保留 off/minimal/low/medium/high/xhigh/max）、`reasoning_levels` |
-| 价格 | `pricing.{prompt,completion,input_cache_read,input_cache_write}`（每百万 token，字符串按数字解析）、`cost.{input,output,cacheRead,cacheWrite}` |
+| 价格 | `pricing.{prompt,completion,input_cache_read,input_cache_write}`（单位转换见下）、`cost.{input,output,cacheRead,cacheWrite}` |
 | 显示名 | `display_name`、`displayName`、`name`（`name === id` 时不算） |
 | 类型 | `type`、`kind`、`object`、`output_modalities`；非 chat（`embedding`/`rerank`/`image`/`video`/`audio`）默认不勾选 |
 
 - 认不出的记录仍保留，只带 id（用户仍可手填）。
 - 模型 id 取 `id` / `slug` / `name`（`models/xxx` 去掉前缀）。
-- `pricing` 是字符串（OpenRouter 风格），按 `Number()` 解析，非有限数丢弃。
+- `pricing` 支持数字和字符串。OpenRouter 的 `prompt`、`completion`、`input_cache_read`、`input_cache_write` 按单 token 报价，乘以 1 000 000；`request`/`image` 不算 token 价格。已有每百万 token 报价保持原值。
 
 ### 8.3 归一化匹配（目录层）
 
@@ -184,7 +184,7 @@ pi 目录与 models.dev 都按「同一个模型」查，而不是精确 id。�
 3. **models.dev**（沿用 v1 缓存，TTL 7 天）。
 4. **pi 默认**：`contextWindow 128000`、`maxTokens 16384`，`input` 不填。
 
-同一目录按归一化 id 逐字段投票，每个供应商每字段一票。输入模态比较 `text` 和 `image` 的成员关系，不比较顺序；价格按各字段值比较，不比较键的顺序。重复值只算一票；同一供应商的值自相矛盾时，该字段留空并记 warning。否则采用唯一最高票，不要求过半；最高票并列时也留空并记 warning（不猜）。缺失字段继续尝试下一个来源。
+同一目录按归一化 id 逐字段投票，每个供应商每字段一票。输入模态比较 `text` 和 `image` 的成员关系，不比较顺序；价格独立按单项投票及逐来源补齐，缺值不投票；档位也作为集合比较。重复值只算一票；同一供应商的值自相矛盾时，该字段留空并记 warning。否则采用唯一最高票，不要求过半；最高票并列时也留空并记 warning（不猜）。缺失字段继续尝试下一个来源。
 
 **档位（`thinkingLevelMap`）不从目录照搬。** pi 目录里的 map 带具体厂商语义（如 anthropic 的 `{"off": null, "xhigh": "xhigh", "max": "max"}`，`off: null` 是 Claude 的 `forceAdaptiveThinking` 行为）。照搬到中转站会隐藏 `off`、并可能发出对方不接受的 effort 值。规则：
 
@@ -197,6 +197,7 @@ pi 目录与 models.dev 都按「同一个模型」查，而不是精确 id。�
 - 来源枚举从 `provider | catalog | default | manual` 扩为 `provider | pi-catalog | models-dev | default | manual`。主来源优先取上下文字段的来源；无上下文字段时按来源优先级取第一个存在的。旧状态文件中的目录来源在读取时映射为 `models-dev`，不触发写盘。
 - 列表/详情仍在数值旁显示小徽章；`provider` 绿、`pi-catalog` 中性、`models-dev` 淡且带「参考」、`default` 灰、`manual` 蓝。
 - 折叠行只显示事实：`名字 · 上下文 · text/image · 档位`。展开才编辑。
+- 缺失价格项在拉取、计票、合并及表单中保持缺失。pi 的自定义模型 `cost` 要求四项齐全，因此仅写 `models.json` 时补零，并在 m-pi `sources` 中仅将合成项记录为 `default`；管理状态下重新打开仍显示为空，实报的零保留原来源。来源混合的价格不显示整组来源徽章。
 - 一条 warning 汇总：几张模型用了目录值、几张只有默认值。
 
 ### 8.5 冲突处理
@@ -496,7 +497,7 @@ export interface ProvidersResponse {
 
 ## 14. 校验
 
-- 自定义：沿用 v1 §10（标识规则、URL、价格、档位键、高级 JSON 冲突）。
+- 自定义：沿用 v1 §10（标识规则、URL、档位键、高级 JSON 冲突）；价格允许只填部分项，写盘规则见 §8.4。
 - 内置：`id` 必须在目录里（目录不可用时拒绝新建）；`apiKey` 非空或可解析；只接受白名单字段 `id`/`kind`/`apiKey`/`baseUrl`/`name`，拒绝其他请求字段；更新时磁盘原有的额外字段原样保留（§9.4 pass-through）。
 - 内置供应商的 model 级字段一律不可写（模型来自目录）。
 - 标识唯一性：新增供应商时，自定义 id 不能撞已有条目，也不能撞内置目录里的任何 id（鸣错时提示「这是内置供应商，用内置方式添加」，而不是只报红）。内置添加时 id 由目录决定（同 id 已存在则视为编辑）。

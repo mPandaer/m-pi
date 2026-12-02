@@ -131,15 +131,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
   // model-state 接口需要 providerService 补充供应商名称与托管标记。
   registerSessionRoutes(app, { ...deps, providerService });
-  registerProviderRoutes(app, {
-    ...deps, providerService,
-    piCatalog: {
-      async lookup(modelId) {
-        const catalog = builtinCatalog();
-        return catalog.available ? catalog.lookup(modelId) : null;
-      },
-    },
-  });
+  registerProviderRoutes(app, { ...deps, providerService, loadBuiltinCatalog: builtinCatalog });
   registerSettingsRoutes(app, deps);
   registerWsRoutes(app, deps);
 

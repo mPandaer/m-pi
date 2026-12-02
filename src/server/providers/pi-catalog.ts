@@ -2,8 +2,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "n
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
-import type { ModelCost } from "../../shared/providers.js";
-import { createVoteAccumulator, SOURCE_FIELDS, type CatalogLookup, type CatalogModel, type VoteAccumulator } from "./catalog.js";
+import { canonicalThinkingLevels, createVoteAccumulator, readCatalogCost, CATALOG_FIELDS, type CatalogLookup, type CatalogModel, type VoteAccumulator } from "./catalog.js";
 import { normalizeModelId } from "./normalize.js";
 
 export interface PiCatalogModel extends CatalogModel {
@@ -11,7 +10,6 @@ export interface PiCatalogModel extends CatalogModel {
   name?: string;
   api: string;
   baseUrl?: string;
-  thinkingLevels?: string[];
   thinkingLevelMap?: Record<string, string | null>;
 }
 
@@ -156,15 +154,6 @@ export function resolvePiInstallDir(options: PiCatalogOptions): string | null {
   }
 }
 
-function readCost(raw: unknown): ModelCost | undefined {
-  if (!isRecord(raw)) return undefined;
-  const { input, output, cacheRead, cacheWrite } = raw;
-  if (typeof input !== "number" || typeof output !== "number"
-    || typeof cacheRead !== "number" || typeof cacheWrite !== "number"
-    || ![input, output, cacheRead, cacheWrite].every((value) => Number.isFinite(value) && value >= 0)) return undefined;
-  return { input, output, cacheRead, cacheWrite };
-}
-
 function readModel(raw: unknown, filename: string, api?: string): PiCatalogModel | undefined {
   // 非聊天类型与损坏的模型行分别处理，不能把后者当作正常过滤。
   const invalidRow = () => new Error(`pi 目录文件 ${filename} 的模型条目格式无效`);
@@ -190,13 +179,14 @@ function readModel(raw: unknown, filename: string, api?: string): PiCatalogModel
     const input = raw.input.filter((value): value is "text" | "image" => value === "text" || value === "image");
     if (input.length > 0) model.input = input;
   }
-  const cost = readCost(raw.cost);
+  const cost = isRecord(raw.cost) ? readCatalogCost(raw.cost) : undefined;
   if (cost !== undefined) model.cost = cost;
   if (isRecord(raw.thinkingLevelMap)) {
     const entries = Object.entries(raw.thinkingLevelMap)
       .filter((entry): entry is [string, string | null] => entry[1] === null || typeof entry[1] === "string");
     model.thinkingLevelMap = Object.fromEntries(entries);
-    model.thinkingLevels = entries.filter(([, effort]) => effort !== null).map(([level]) => level);
+    model.thinkingLevels = canonicalThinkingLevels(entries.filter(([, effort]) => effort !== null).map(([level]) => level));
+    model.reasoning ??= model.thinkingLevels.length > 0;
   }
   return model;
 }
@@ -275,7 +265,7 @@ function buildIndex(providers: PiCatalogProvider[]): Map<string, CatalogLookup> 
         votes = createVoteAccumulator();
         votesById.set(key, votes);
       }
-      for (const field of SOURCE_FIELDS) votes.add(field, providerId, model[field]);
+      for (const field of CATALOG_FIELDS) votes.add(field, providerId, model[field]);
     }
   }
   return new Map([...votesById].map(([key, votes]) => [key, votes.finish()]));

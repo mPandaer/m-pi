@@ -1,3 +1,4 @@
+import { MODEL_COST_FIELDS } from "../../shared/providers.js";
 import type {
   ModelCost,
   ProviderApi,
@@ -50,7 +51,6 @@ const THINKING_LEVELS = new Set([
   "ultra",
 ]);
 
-const COST_FIELDS = ["input", "output", "cacheRead", "cacheWrite"] as const;
 
 export const BUILTIN_OVERRIDE_KEYS = ["apiKey", "baseUrl", "name"] as const;
 const PROVIDER_FORM_KEYS = new Set(["name", "api", "baseUrl", "apiKey", "models"]);
@@ -298,9 +298,8 @@ function normalizeModel(
   }
   const cost = normalizeCost(raw.cost);
   if (cost !== undefined) {
-    model.cost = cost.cost;
+    if (Object.keys(cost.cost).length > 0) model.cost = cost.cost;
     if (!managed) {
-      // 部分价格按 0 补齐；被补掉的非法值仍要在 dry-run 里列出来。
       for (const field of cost.malformed) dropped.push(`${path}.cost.${field}`);
     }
   } else if (raw.cost !== undefined) {
@@ -328,25 +327,23 @@ function normalizeModel(
 
 interface NormalizedCost {
   cost: ModelCost;
-  /** present 但不是非负数字段；归零后仍要在 dry-run 里提示。 */
-  malformed: Array<(typeof COST_FIELDS)[number]>;
+  /** 存在但不是非负数字的字段，供接管试运行提示。 */
+  malformed: Array<(typeof MODEL_COST_FIELDS)[number]>;
 }
 
 function normalizeCost(value: unknown): NormalizedCost | undefined {
   if (!isRecord(value)) return undefined;
-  const present = COST_FIELDS.some((field) => Object.hasOwn(value, field));
+  const present = MODEL_COST_FIELDS.some((field) => Object.hasOwn(value, field));
   if (!present) return undefined;
 
-  const cost = {} as ModelCost;
+  const cost: ModelCost = {};
   const malformed: NormalizedCost["malformed"] = [];
-  for (const field of COST_FIELDS) {
+  for (const field of MODEL_COST_FIELDS) {
     const entry = value[field];
     if (isNonNegativeNumber(entry)) {
       cost[field] = entry;
-    } else {
-      // 部分价格：缺省或非法值按 0 补齐（spec §10.3）。
-      cost[field] = 0;
-      if (Object.hasOwn(value, field)) malformed.push(field);
+    } else if (Object.hasOwn(value, field)) {
+      malformed.push(field);
     }
   }
   return { cost, malformed };
@@ -417,7 +414,10 @@ function serializeModel(model: ProviderModel): UnknownRecord {
   if (model.input !== undefined) body.input = model.input;
   if (model.contextWindow !== undefined) body.contextWindow = model.contextWindow;
   if (model.maxTokens !== undefined) body.maxTokens = model.maxTokens;
-  if (model.cost !== undefined) body.cost = model.cost;
+  if (model.cost !== undefined) {
+    // pi 的自定义模型定义要求四项齐全；缺失项只在这个写盘边界补零。
+    body.cost = Object.fromEntries(MODEL_COST_FIELDS.map((field) => [field, model.cost?.[field] ?? 0]));
+  }
   if (model.thinkingLevelMap !== undefined) body.thinkingLevelMap = model.thinkingLevelMap;
   if (model.advanced !== undefined) Object.assign(body, model.advanced);
   return body;
@@ -448,7 +448,7 @@ export interface ValidateProviderOptions {
   currentId?: string;
   kinds?: Readonly<Record<string, ProviderKind>>;
   builtinProviders?: ReadonlyMap<string, PiCatalogProvider>;
-  /** 更新时忽略请求的目录字段；只使用原文件上的值。 */
+  /** 更新时空字符串可以清除已有的名称、地址覆盖。 */
   updatingBuiltin?: boolean;
 }
 
@@ -458,7 +458,6 @@ export function validateBuiltinApiKey(value: unknown): ValidationIssue[] {
   }];
 }
 
-/** 保存前的本地校验；返回空数组表示可以写入。 */
 export function validateBuiltinWriteKeys(provider: ProviderWrite): ValidationIssue[] {
   const allowed = new Set<string>(["id", "kind", ...BUILTIN_OVERRIDE_KEYS]);
   return Object.keys(provider).filter((key) => !allowed.has(key)).map((path) => ({
@@ -466,6 +465,7 @@ export function validateBuiltinWriteKeys(provider: ProviderWrite): ValidationIss
   }));
 }
 
+/** 保存前的本地校验；返回空数组表示可以写入。 */
 export function validateProviderConfig(
   provider: ProviderWrite,
   options: ValidateProviderOptions,
@@ -660,13 +660,14 @@ function validateInput(value: unknown, path: string, error: ErrorFn): void {
 function validateCost(value: unknown, path: string, error: ErrorFn): void {
   if (value === undefined) return;
   if (!isRecord(value)) {
-    error(path, "价格必须是包含四项的对象");
+    error(path, "价格必须是对象");
     return;
   }
-  for (const field of COST_FIELDS) {
+  for (const field of MODEL_COST_FIELDS) {
+    if (!Object.hasOwn(value, field)) continue;
     const price = value[field];
     if (typeof price !== "number" || !Number.isFinite(price)) {
-      error(`${path}.${field}`, "价格字段缺少或不是数字");
+      error(`${path}.${field}`, "价格字段不是数字");
     } else if (price < 0) {
       error(`${path}.${field}`, "价格不能为负数");
     }

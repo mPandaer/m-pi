@@ -12,6 +12,7 @@ import {
   type FetchModelsResult,
 } from "../providers/fetch.js";
 import { modelsDevCachePath } from "../providers/paths.js";
+import type { PiCatalogLoad } from "../providers/pi-catalog.js";
 import { PROVIDER_APIS } from "../providers/schema.js";
 import type { ProviderService } from "../providers/service.js";
 import type {
@@ -30,7 +31,7 @@ type FetchModels = (
 /** 路由需要已装配好的 provider 服务；`buildApp` 负责补默认实现。 */
 export type ProviderRouteDeps = AppDeps & {
   providerService: ProviderService;
-  piCatalog?: ModelCatalog;
+  loadBuiltinCatalog?: () => PiCatalogLoad;
   /** 测试注入：models.dev 目录与拉取实现。 */
   modelsCatalog?: ModelCatalog;
   fetchModels?: FetchModels;
@@ -188,7 +189,7 @@ function requireBackupName(body: Body): string {
 }
 
 export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRouteDeps): void {
-  const { providerService: service, piCatalog } = deps;
+  const { providerService: service, loadBuiltinCatalog } = deps;
   // 目录在进程内复用：首次查找时读缓存/联网，之后不再重复拉取。
   const catalog = deps.modelsCatalog ?? createModelsDevCatalog({
     cachePath: modelsDevCachePath(deps.config),
@@ -217,6 +218,13 @@ export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRoute
   app.post("/api/providers/fetch-models", async (request) => {
     const input = parseFetchModelsRequest(readBody(request.body));
     const resolved = await resolveFetchModelsRequest(input, service);
+    let loaded: PiCatalogLoad | undefined;
+    const piCatalog: ModelCatalog | undefined = loadBuiltinCatalog === undefined ? undefined : {
+      async lookup(modelId) {
+        loaded ??= loadBuiltinCatalog();
+        return loaded.available ? loaded.lookup(modelId) : null;
+      },
+    };
     return fetchModels(resolved, { piCatalog, modelsDevCatalog: catalog });
   });
 

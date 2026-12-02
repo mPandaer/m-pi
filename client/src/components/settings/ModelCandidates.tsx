@@ -8,7 +8,6 @@ export interface ModelCandidate {
   valid: boolean;
   manual: boolean;
   chat?: boolean;
-  thinkingLevels?: string[];
   sources: Partial<Record<SourceField, SourceKind>>;
 }
 
@@ -20,7 +19,6 @@ export function toModelCandidate(model: FetchedModel): ModelCandidate {
     valid: true,
     manual: model.source === "manual",
     chat: model.chat,
-    thinkingLevels: model.thinkingLevels,
     sources: model.sources ?? {},
   };
 }
@@ -36,13 +34,11 @@ export function ModelCandidates({
 }) {
   return (
     <ul className="min-w-0 space-y-2">
-      {candidates.map(({ draft, selected, expanded, valid, chat, sources, thinkingLevels }, index) => {
+      {candidates.map(({ draft, selected, expanded, valid, chat, sources }, index) => {
         const context = Number(draft.contextWindow);
         const input = [draft.inputText && "text", draft.inputImage && "image"].filter(Boolean).join("/");
-        const levels = Object.entries(draft.thinkingLevelMap);
-        const thinking = (levels.length > 0
-          ? levels.filter(([, effort]) => effort !== null).map(([level]) => level)
-          : thinkingLevels ?? []).join("/");
+        const thinking = Object.entries(draft.thinkingLevelMap)
+          .filter(([, effort]) => effort !== null).map(([level]) => level).join("/");
         return (
           <ModelRow
             key={draft.key}

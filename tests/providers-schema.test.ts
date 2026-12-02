@@ -84,7 +84,7 @@ it("标识、URL、价格、思考映射的校验", () => {
   ]));
 });
 
-it("校验：cost 必须四项齐全，advanced 不能覆盖表单键，maxTokens 超限只警告", () => {
+it("校验：cost 允许缺项但拒绝非法值，advanced 不能覆盖表单键，maxTokens 超限只警告", () => {
   const issues = validateProviderConfig({
     id: "relay",
     kind: "custom",
@@ -95,18 +95,19 @@ it("校验：cost 必须四项齐全，advanced 不能覆盖表单键，maxToken
       id: "m1",
       contextWindow: 1000,
       maxTokens: 2000,
-      cost: { input: 1, output: 2, cacheRead: 0 } as never,
+      cost: { input: 1, output: -2, cacheRead: 0 },
       thinkingLevelMap: { turbo: "high" },
       advanced: { input: "text", headers: {} },
     }],
   }, { reservedIds: new Set(), existingIds: new Set() });
 
   expect(issues.map((i) => i.path)).toEqual(expect.arrayContaining([
-    "models[0].cost.cacheWrite",
+    "models[0].cost.output",
     "models[0].thinkingLevelMap.turbo",
     "advanced.baseUrl",
     "models[0].advanced.input",
   ]));
+  expect(issues.map((i) => i.path)).not.toContain("models[0].cost.cacheWrite");
   expect(issues.find((i) => i.path === "models[0].maxTokens")?.level).toBe("warning");
 });
 
@@ -153,7 +154,7 @@ it("核心内置供应商清单包含保守集合", () => {
   expect(CORE_PROVIDER_IDS.has("relay")).toBe(false);
 });
 
-it("部分 cost 按 0 补齐；非法建模字段进入 dropped", () => {
+it("部分 cost 缺项保持缺省；非法建模字段进入 dropped", () => {
   const result = normalizeModelsFile({
     providers: {
       relay: {
@@ -169,19 +170,14 @@ it("部分 cost 按 0 补齐；非法建模字段进入 dropped", () => {
     },
   }, { managed: false });
 
-  expect(result.providers[0]?.models[0]?.cost).toEqual({
-    input: 1,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-  });
+  expect(result.providers[0]?.models[0]?.cost).toEqual({ input: 1 });
   expect(result.dropped).toEqual(expect.arrayContaining([
     "providers.relay.models[0].contextWindow",
     "providers.relay.models[0].thinkingLevelMap",
   ]));
 });
 
-it("部分 cost 里的非法值归零并记录到 dropped", () => {
+it("部分 cost 里的非法值省略并记录到 dropped", () => {
   const result = normalizeModelsFile({
     providers: {
       relay: {
@@ -192,12 +188,7 @@ it("部分 cost 里的非法值归零并记录到 dropped", () => {
     },
   }, { managed: false });
 
-  expect(result.providers[0]?.models[0]?.cost).toEqual({
-    input: 1,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-  });
+  expect(result.providers[0]?.models[0]?.cost).toEqual({ input: 1 });
   expect(result.dropped).toContain("providers.relay.models[0].cost.output");
 });
 

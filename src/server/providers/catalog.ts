@@ -1,8 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { ModelCost, SourceField } from "../../shared/providers.js";
-import { normalizeModelId } from "./normalize.js";
+import { MODEL_COST_FIELDS, type ModelCost, type CostSourceField } from "../../shared/providers.js";
+import { normalizeModelId, THINKING_LEVEL_TAGS } from "./normalize.js";
 
 export const MODELS_DEV_URL = "https://models.dev/api.json";
 /** models.dev 的 api.json 目前约 5.6 MB；给到 16 MiB 足够容纳增长。 */
@@ -15,6 +15,7 @@ export interface CatalogModel {
   maxTokens?: number;
   input?: Array<"text" | "image">;
   reasoning?: boolean;
+  thinkingLevels?: string[];
   cost?: ModelCost;
 }
 
@@ -23,7 +24,7 @@ export interface CatalogLookup {
   values: CatalogModel;
   ambiguous: boolean;
   /** 冲突的字段；调用方据此给出警告，不自动填这些字段。 */
-  ambiguousFields: SourceField[];
+  ambiguousFields: Array<Exclude<keyof CatalogModel, "cost"> | CostSourceField>;
 }
 
 export interface ModelCatalog {
@@ -38,16 +39,19 @@ export interface ModelsDevCatalogOptions {
   url?: string;
 }
 
-export const SOURCE_FIELDS: readonly SourceField[] = [
+export const CATALOG_FIELDS = [
   "contextWindow",
   "maxTokens",
   "input",
   "reasoning",
+  "thinkingLevels",
   "cost",
-];
+] as const satisfies readonly (keyof CatalogModel)[];
+
+type VoteField = CatalogLookup["ambiguousFields"][number];
 
 export interface VoteAccumulator {
-  add(field: SourceField, vendor: string, value: unknown): void;
+  add(field: keyof CatalogModel, vendor: string, value: unknown): void;
   finish(): CatalogLookup;
 }
 
@@ -75,22 +79,17 @@ function nonNegativeNumber(value: unknown): number | undefined {
   return value;
 }
 
-function readCost(raw: unknown): ModelCost | undefined {
-  if (!isRecord(raw)) return undefined;
-  const input = nonNegativeNumber(raw.input);
-  const output = nonNegativeNumber(raw.output);
-  const cacheRead = nonNegativeNumber(raw.cache_read);
-  const cacheWrite = nonNegativeNumber(raw.cache_write);
-  // 一个价格字段都没有时视为未提供，避免凭空补出全 0 成本。
-  if ([input, output, cacheRead, cacheWrite].every((value) => value === undefined)) {
-    return undefined;
+export function readCatalogCost(raw: Record<string, unknown>): ModelCost | undefined {
+  const cost: ModelCost = {};
+  for (const field of MODEL_COST_FIELDS) {
+    const price = nonNegativeNumber(raw[field]);
+    if (price !== undefined) cost[field] = price;
   }
-  return {
-    input: input ?? 0,
-    output: output ?? 0,
-    cacheRead: cacheRead ?? 0,
-    cacheWrite: cacheWrite ?? 0,
-  };
+  return Object.keys(cost).length > 0 ? cost : undefined;
+}
+
+export function canonicalThinkingLevels(levels: readonly unknown[]): string[] {
+  return THINKING_LEVEL_TAGS.filter((level) => levels.includes(level));
 }
 
 function readInput(raw: unknown): Array<"text" | "image"> | undefined {
@@ -115,38 +114,46 @@ function toCatalogModel(raw: Record<string, unknown>): CatalogModel {
   const input = readInput(modalities.input);
   if (input !== undefined) model.input = input;
   if (typeof raw.reasoning === "boolean") model.reasoning = raw.reasoning;
-  const cost = readCost(raw.cost);
+  const rawCost = isRecord(raw.cost) ? raw.cost : {};
+  const cost = readCatalogCost({ ...rawCost, cacheRead: rawCost.cache_read, cacheWrite: rawCost.cache_write });
   if (cost !== undefined) model.cost = cost;
   return model;
 }
 
 /** 一个归一化 id 的逐字段投票。同一供应商的重复票不增加票数。 */
 export function createVoteAccumulator(): VoteAccumulator {
-  const fields = new Map<SourceField, FieldVotes>();
+  const fields = new Map<VoteField, FieldVotes>();
+  function add(field: VoteField, vendor: string, ballot: unknown): void {
+    if (ballot === undefined) return;
+    let votes = fields.get(field);
+    if (votes === undefined) {
+      votes = { byVendor: new Map(), conflictingVendor: false };
+      fields.set(field, votes);
+    }
+    if (!votes.byVendor.has(vendor)) {
+      votes.byVendor.set(vendor, ballot);
+    } else if (!isDeepStrictEqual(votes.byVendor.get(vendor), ballot)) {
+      votes.conflictingVendor = true;
+    }
+  }
   return {
     add(field, vendor, value) {
-      if (value === undefined) return;
-      // 输入模态按集合计票，固定输出 text、image 顺序。
+      if (field === "cost") {
+        if (!isRecord(value)) return;
+        for (const component of MODEL_COST_FIELDS) add(`cost.${component}`, vendor, value[component]);
+        return;
+      }
+      // 输入模态和档位按集合计票，输出固定顺序。
       const ballot = field === "input" && Array.isArray(value)
         ? (["text", "image"] as const).filter((modality) => value.includes(modality))
-        : value;
-      let votes = fields.get(field);
-      if (votes === undefined) {
-        votes = { byVendor: new Map(), conflictingVendor: false };
-        fields.set(field, votes);
-      }
-      if (!votes.byVendor.has(vendor)) {
-        votes.byVendor.set(vendor, ballot);
-      } else if (!isDeepStrictEqual(votes.byVendor.get(vendor), ballot)) {
-        votes.conflictingVendor = true;
-      }
+        : field === "thinkingLevels" && Array.isArray(value) ? canonicalThinkingLevels(value) : value;
+      add(field, vendor, ballot);
     },
     finish() {
       const values: Record<string, unknown> = {};
-      const ambiguousFields: SourceField[] = [];
-      for (const field of SOURCE_FIELDS) {
-        const votes = fields.get(field);
-        if (votes === undefined) continue;
+      const cost: Record<string, unknown> = {};
+      const ambiguousFields: VoteField[] = [];
+      for (const [field, votes] of fields) {
         if (votes.conflictingVendor) {
           ambiguousFields.push(field);
           continue;
@@ -161,8 +168,10 @@ export function createVoteAccumulator(): VoteAccumulator {
         const winner = counts[0];
         if (winner === undefined) continue;
         if (winner.count === counts[1]?.count) ambiguousFields.push(field);
+        else if (field.startsWith("cost.")) cost[field.slice("cost.".length)] = winner.value;
         else values[field] = winner.value;
       }
+      if (Object.keys(cost).length > 0) values.cost = cost;
       return { values, ambiguous: ambiguousFields.length > 0, ambiguousFields };
     },
   };
@@ -185,7 +194,7 @@ function buildIndex(data: unknown): Map<string, CatalogLookup> {
         votes = createVoteAccumulator();
         votesById.set(normalizedId, votes);
       }
-      for (const field of SOURCE_FIELDS) votes.add(field, vendor, fields[field]);
+      for (const field of CATALOG_FIELDS) votes.add(field, vendor, fields[field]);
     }
   }
   for (const [id, votes] of votesById) index.set(id, votes.finish());

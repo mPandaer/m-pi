@@ -238,6 +238,10 @@ test("自定义供应商保存富清单，上下文值与供应商徽章保留�
   await openFreshManagedSettings(page);
   await fetchCustomModels(page, `${UPSTREAM}/v1`);
   await saveCustomProvider(page, "rich-relay", "富清单中转");
+  const written = JSON.parse(readFileSync(await modelsPath(page), "utf8"));
+  expect(written.providers["rich-relay"].models[0].thinkingLevelMap).toEqual({ low: "low", medium: "medium", high: "high" });
+  const savedOverview = await (await page.request.get("/api/providers")).json();
+  expect(savedOverview.sources["rich-relay"]["e2e-model"].thinkingLevelMap).toBe("provider");
 
   const detail = page.getByTestId("provider-detail");
   const row = detail.getByRole("row").filter({ hasText: "rich-relay/e2e-model" });

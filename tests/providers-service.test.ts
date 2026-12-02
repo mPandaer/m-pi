@@ -1224,6 +1224,24 @@ it("状态文件写入失败时不覆盖已改变的配置，并报告冲突", a
   }
 });
 
+it("部分价格只在磁盘补零，状态标记合成零，概览和后续编辑仍按缺省处理", async () => {
+  const service = makeService({ probe: mutableProbe(["relay/m1", "other/m1"]) });
+  const { file: { revision } } = await confirmTakeover(service);
+  const relay = { ...myrelayProvider, id: "relay", models: [{ id: "m1", cost: { input: 0, output: 2 } }] };
+  const saved = await service.create(relay, revision!, { relay: { m1: { "cost.input": "provider", "cost.output": "pi-catalog" } } });
+  const assertCosts = async () => {
+    expect(JSON.parse(readFileSync(file, "utf8")).providers.relay.models[0].cost)
+      .toEqual({ input: 0, output: 2, cacheRead: 0, cacheWrite: 0 });
+    expect(await service.getOverview()).toMatchObject({ file: { state: "managed" }, sources: { relay: { m1: {
+      "cost.input": "provider", "cost.output": "pi-catalog", "cost.cacheRead": "default", "cost.cacheWrite": "default",
+    } } } });
+    expect((await service.getProvider("relay"))?.models[0]?.cost).toEqual({ input: 0, output: 2 });
+  };
+  await assertCosts();
+  await service.create({ ...myrelayProvider, id: "other" }, saved.file.revision!);
+  await assertCosts();
+});
+
 it("还原回读失败后保留原 drift 指纹、身份和来源，不采纳外部改动", async () => {
   const service = makeService({ builtinCatalog: () => opencodeCatalog() });
   const managed = JSON.stringify({ "$m-pi": { managed: true }, providers: { relay: relayProvider } });

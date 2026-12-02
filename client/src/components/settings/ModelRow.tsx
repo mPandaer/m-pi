@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import type { ProviderModel, SourceField, SourceKind } from "@shared/providers.js";
+import { MODEL_COST_FIELDS, type FetchedModel, type ModelCost, type ModelCostField, type ProviderModel, type SourceField, type SourceKind } from "@shared/providers.js";
 import { AdvancedJson } from "./AdvancedJson.js";
 import { SourceBadge } from "./SourceBadge.js";
 
@@ -14,11 +14,21 @@ export const MODEL_ADVANCED_FORBIDDEN = [
   "thinkingLevelMap",
 ] as const;
 
-export interface ModelCostDraft {
-  input: string;
-  output: string;
-  cacheRead: string;
-  cacheWrite: string;
+export type ModelCostDraft = Record<ModelCostField, string>;
+
+export function toModelCostDraft(cost?: ModelCost): ModelCostDraft {
+  return {
+    input: String(cost?.input ?? ""), output: String(cost?.output ?? ""),
+    cacheRead: String(cost?.cacheRead ?? ""), cacheWrite: String(cost?.cacheWrite ?? ""),
+  };
+}
+
+const IDENTITY_THINKING_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+export function fetchedThinkingLevelMap(model: FetchedModel): Record<string, string> {
+  return Object.fromEntries(IDENTITY_THINKING_LEVELS
+    .filter((level) => model.thinkingLevels?.includes(level))
+    .map((level) => [level, level]));
 }
 
 export interface ModelDraft {
@@ -49,7 +59,7 @@ export function newDraftKey(): string {
   return `model-draft-${nextDraftKey}`;
 }
 
-export function toModelDraft(model: ProviderModel): ModelDraft {
+export function toModelDraft(model: ProviderModel | FetchedModel): ModelDraft {
   return {
     key: newDraftKey(),
     originalId: model.id,
@@ -61,14 +71,9 @@ export function toModelDraft(model: ProviderModel): ModelDraft {
     inputImage: model.input?.includes("image") ?? false,
     reasoning: model.reasoning ?? false,
     reasoningWasDefined: model.reasoning !== undefined,
-    cost: {
-      input: model.cost === undefined ? "" : String(model.cost.input),
-      output: model.cost === undefined ? "" : String(model.cost.output),
-      cacheRead: model.cost === undefined ? "" : String(model.cost.cacheRead),
-      cacheWrite: model.cost === undefined ? "" : String(model.cost.cacheWrite),
-    },
-    thinkingLevelMap: { ...(model.thinkingLevelMap ?? {}) },
-    advanced: { ...(model.advanced ?? {}) },
+    cost: toModelCostDraft(model.cost),
+    thinkingLevelMap: { ...("source" in model ? fetchedThinkingLevelMap(model) : model.thinkingLevelMap) },
+    advanced: { ...("advanced" in model ? model.advanced : undefined) },
     manual: {},
   };
 }
@@ -127,6 +132,13 @@ export function ModelRow({
     return draft.manual[field] === true ? "manual" : sources?.[field];
   }
 
+  function priceSource(): SourceKind | undefined {
+    const kinds = MODEL_COST_FIELDS.filter((field) => draft.cost[field] !== "")
+      .map((field) => effective(`cost.${field}`) ?? sources?.cost);
+    const first = kinds[0];
+    return kinds.every((kind) => kind === first) ? first : undefined;
+  }
+
   function patch(patchValue: Partial<ModelDraft>): void {
     onChange({ ...draft, ...patchValue });
   }
@@ -135,7 +147,7 @@ export function ModelRow({
     onChange({
       ...draft,
       cost: { ...draft.cost, [field]: value },
-      manual: markManual(draft, "cost"),
+      manual: markManual(draft, `cost.${field}`),
     });
   }
 
@@ -301,7 +313,7 @@ export function ModelRow({
           <div className="grid grid-cols-1 items-start gap-2 md:grid-cols-[8rem_minmax(0,1fr)]">
             <span className="pt-1 text-xs text-neutral-400">
               价格
-              <SourceBadge kind={effective("cost")} />
+              <SourceBadge kind={priceSource()} />
             </span>
             <div className="grid grid-cols-2 gap-2">
               {(
@@ -328,8 +340,9 @@ export function ModelRow({
 
           <AdvancedJson
             label={`模型 ${position} 思考档位映射`}
+            badge={<SourceBadge kind={effective("thinkingLevelMap")} />}
             value={draft.thinkingLevelMap}
-            onChange={(value) => patch({ thinkingLevelMap: value })}
+            onChange={(value) => patch({ thinkingLevelMap: value, manual: markManual(draft, "thinkingLevelMap") })}
             forbidden={[]}
             onValidityChange={setMapValid}
           />

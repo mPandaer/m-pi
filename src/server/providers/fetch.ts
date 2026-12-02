@@ -1,3 +1,4 @@
+import { MODEL_COST_FIELDS } from "../../shared/providers.js";
 import type {
   FetchedModel,
   FetchModelsRequest,
@@ -9,7 +10,7 @@ import type {
   TestModelResponse,
 } from "../../shared/providers.js";
 import { HttpError } from "../http-errors.js";
-import { SOURCE_FIELDS, type CatalogLookup, type CatalogModel, type ModelCatalog } from "./catalog.js";
+import { CATALOG_FIELDS, canonicalThinkingLevels, readCatalogCost, type CatalogLookup, type CatalogModel, type ModelCatalog } from "./catalog.js";
 import { normalizeModelId } from "./normalize.js";
 
 const PROVIDER_TIMEOUT_MS = 10_000;
@@ -271,19 +272,14 @@ function readInput(value: unknown): ParsedModelRow["input"] {
   return input.size > 0 ? [...input] : undefined;
 }
 
-const REPORTED_THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const NON_CHAT_TYPES = new Set([
   "embedding", "embeddings", "rerank", "image", "video", "audio", "transcription",
 ]);
 
 function readThinkingLevels(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  const levels = new Set<string>();
-  for (const item of value) {
-    const level = isRecord(item) ? item.effort : item;
-    if (typeof level === "string" && REPORTED_THINKING_LEVELS.has(level)) levels.add(level);
-  }
-  return levels.size > 0 ? [...levels] : undefined;
+  const levels = canonicalThinkingLevels(value.map((item) => isRecord(item) ? item.effort : item));
+  return levels.length > 0 ? levels : undefined;
 }
 
 function readPrice(value: unknown, scale = 1): number | undefined {
@@ -302,8 +298,7 @@ function readModelCost(item: Record<string, unknown>): ModelCost | undefined {
     ?? readPrice(pricing.input_cache_read, 1e6) ?? readPrice(cost.cacheRead);
   const cacheWrite = readPrice(pricing.cache_write)
     ?? readPrice(pricing.input_cache_write, 1e6) ?? readPrice(cost.cacheWrite);
-  if ([input, output, cacheRead, cacheWrite].every((price) => price === undefined)) return undefined;
-  return { input: input ?? 0, output: output ?? 0, cacheRead: cacheRead ?? 0, cacheWrite: cacheWrite ?? 0 };
+  return readCatalogCost({ input, output, cacheRead, cacheWrite });
 }
 
 function parseModelItems(items: unknown[], allowNameId = false): ParsedModelRow[] {
@@ -387,23 +382,35 @@ function applySources(
     ["models-dev", dev?.values],
     ["default", { contextWindow: PI_DEFAULT_CONTEXT_WINDOW, maxTokens: PI_DEFAULT_MAX_TOKENS }],
   ];
-  function fill<Field extends SourceField>(field: Field, values: CatalogModel, source: SourceKind): void {
+  function fill<Field extends Exclude<keyof CatalogModel, "cost">>(field: Field, values: CatalogModel, source: SourceKind): void {
     const value = values[field];
-    if (value === undefined || sources[field] !== undefined) return;
+    if (value === undefined || metadata[field] !== undefined) return;
     metadata[field] = value;
-    sources[field] = source;
+    const sourceField: SourceField = field === "thinkingLevels" ? "thinkingLevelMap" : field;
+    sources[sourceField] = source;
     firstSource ??= source;
   }
   for (const [source, values] of layers) {
     if (values === undefined) continue;
-    for (const field of SOURCE_FIELDS) fill(field, values, source);
+    for (const field of CATALOG_FIELDS) {
+      if (field !== "cost") {
+        fill(field, values, source);
+        continue;
+      }
+      for (const component of MODEL_COST_FIELDS) {
+        const price = values.cost?.[component];
+        if (price === undefined || metadata.cost?.[component] !== undefined) continue;
+        (metadata.cost ??= {})[component] = price;
+        sources[`cost.${component}`] = source;
+        firstSource ??= source;
+      }
+    }
   }
 
   return {
     id: raw.id,
     chat: raw.chat,
     ...(raw.name === undefined ? {} : { name: raw.name }),
-    ...(raw.thinkingLevels === undefined ? {} : { thinkingLevels: raw.thinkingLevels }),
     ...metadata,
     sources,
     source: sources.contextWindow ?? firstSource ?? "default",

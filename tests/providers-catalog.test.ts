@@ -76,3 +76,16 @@ it("createVoteAccumulator 按价格字段值而不是属性顺序计票", () => 
   votes.add("cost", "vendor-b", { cacheWrite: 0, cacheRead: 0, output: 2, input: 1 });
   expect(votes.finish()).toEqual({ values: { cost }, ambiguous: false, ambiguousFields: [] });
 });
+
+it("createVoteAccumulator 对价格逐项投票，对档位按集合投票", () => {
+  const votes = createVoteAccumulator();
+  votes.add("cost", "vendor-a", { input: 1 });
+  votes.add("cost", "vendor-b", { input: 2, output: 3 });
+  votes.add("cost", "vendor-c", { output: 3, cacheRead: 4 });
+  votes.add("thinkingLevels", "vendor-a", ["max", "low", "low"]);
+  votes.add("thinkingLevels", "vendor-b", ["low", "max"]);
+  expect(votes.finish()).toEqual({
+    values: { cost: { output: 3, cacheRead: 4 }, thinkingLevels: ["low", "max"] },
+    ambiguous: true, ambiguousFields: ["cost.input"],
+  });
+});
