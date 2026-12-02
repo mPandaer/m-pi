@@ -73,6 +73,7 @@ const scenario = {
   // 让假 pi 像真实 pi 一样把这一轮的会话条目落进会话文件：停止后重开能重建历史。
   persistHistory: true,
   historyDir: fakeSessionDir,
+  livenessFile: join(tempDir, "liveness.json"),
   state: {
     sessionFile: join(tmpdir(), "m-pi-e2e-session.jsonl"),
     leafId: null,
@@ -453,6 +454,12 @@ const scenarioPath = join(tempDir, "scenario.json");
 const agentDir = join(tempDir, "agent");
 mkdirSync(agentDir, { recursive: true });
 writeFileSync(scenarioPath, `${JSON.stringify(scenario, null, 2)}\n`);
+writeFileSync(scenario.livenessFile, `${JSON.stringify({
+  [scenario.state.sessionId]: {
+    status: "idle",
+    agents: [{ id: "a1", agent: "explorer" }, { id: "a2", agent: "reviewer" }],
+  },
+})}\n`);
 // 预置空的 models.dev 目录缓存，让拉取模型不依赖外网（缺失字段按 pi 默认补齐）。
 mkdirSync(join(dbDir, "cache"), { recursive: true });
 writeFileSync(
@@ -497,8 +504,8 @@ const manager = createSessionManager({
   config,
   db,
   now: () => Date.now(),
-  // 浏览器用例不测保活。即使从 m-pi 的 pi 会话启动，也剔除假 pi 的保活开关。
-  launcher: { path: "/usr/bin/env", args: ["-u", "M_PI_LIVENESS_FD", process.execPath, FAKE_PI, scenarioPath] },
+  // 保留会话进程的保活通道，浏览器用例通过它接收子代理名单。
+  launcher: { path: process.execPath, args: [FAKE_PI, scenarioPath] },
 });
 manager.markInterruptedOnStartup();
 // 探针伪造为「读临时 models.json」：保存回读能看见刚写入的供应商，
