@@ -13,3 +13,6 @@ playwright-report/
 *.db
 *.db-wal
 *.db-shm
+
+# Git worktrees for isolated feature work
+/.worktrees/
