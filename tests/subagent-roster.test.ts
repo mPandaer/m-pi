@@ -102,14 +102,14 @@ it("超过 20 条丢最旧，重复 started 不改变先后", () => {
 it("未知 payload 不抛错、不改变名单", () => {
   const roster = createSubagentRoster();
   roster.applyLifecycle({ id: "r1", status: "started", agent: "explorer" });
-  roster.applyChildStatus({ runId: "r1", childId: "c1", status: "started", agent: "reviewer" });
+  roster.applyChildStatus({ runId: "r1", childId: "c1", workflowKey: "c1", status: "started", agent: "reviewer" });
 
-  for (const payload of [null, {}, { id: "r1", runId: "r1", childId: "c1", status: "weird" }]) {
+  for (const payload of [null, {}, { id: "r1", runId: "r1", childId: "c1", workflowKey: "c1", status: "weird" }]) {
     expect(() => roster.applyLifecycle(payload)).not.toThrow();
     expect(() => roster.applyChildStatus(payload)).not.toThrow();
   }
   roster.applyLifecycle({ id: "r1", status: "started", agent: 1 });
-  roster.applyChildStatus({ runId: "r1", childId: "c1", status: "started", label: 1 });
+  roster.applyChildStatus({ runId: "r1", childId: "c1", workflowKey: "c1", status: "started", label: 1 });
   expect(roster.list()).toEqual([{ id: "r1", agent: "explorer" }, { id: "r1:c1", agent: "reviewer" }]);
   roster.clear();
   expect(roster.list()).toEqual([]);
@@ -153,6 +153,19 @@ it("parallel 整组显示，与前台共用上限，重复读取不把旧步骤�
     { id: "job:1", agent: longName.slice(0, 40) },
     ...lifecycle.map(({ id, agent }) => ({ id, agent })),
   ]);
+});
+
+it("普通并行作业的 stopping 和 stopped 不重复或补报步骤", () => {
+  const roster = createSubagentRoster();
+  roster.beginJob({ id: "job", asyncDir: "/tmp/job" });
+  roster.refreshJob("job", {
+    mode: "parallel", state: "running", steps: [runningStep, { agent: "reviewer", status: "pending" }],
+  });
+  for (const status of ["stopping", "stopped"]) {
+    roster.applyChildStatus({ runId: "job", childId: "step:0", status, agent: "explorer" });
+    roster.applyChildStatus({ runId: "job", childId: "step:1", status, agent: "reviewer" });
+    expect(roster.list()).toEqual([{ id: "job:0", agent: "explorer" }]);
+  }
 });
 
 it.each(["complete", "failed", "partial", "paused", "stopped", "rejected"])("终态 %s 结束作业", (state) => {

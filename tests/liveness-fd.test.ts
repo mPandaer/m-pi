@@ -74,7 +74,7 @@ test("helper 在保活状态不变时上报名单变更，并在 session_shutdow
     const lifecycle = { id: "r1", agent: "explorer", status: "started" };
     emit("task:subagent:lifecycle", lifecycle);
     emit("task:subagent:lifecycle", lifecycle);
-    const child = { runId: "r2", childId: "c1", status: "started", agent: "reviewer" };
+    const child = { runId: "r2", childId: "c1", workflowKey: "c1", status: "started", agent: "reviewer" };
     emit("subagent:child-status", child);
     emit("subagent:child-status", { ...child, status: "stopped" });
     emit("task:subagent:lifecycle", { ...lifecycle, status: "completed" });

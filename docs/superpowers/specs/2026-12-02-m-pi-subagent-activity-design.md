@@ -21,7 +21,7 @@
 - 每个活动会话一个 `pi --mode rpc` 子进程。m-pi 与该进程之间已有一条私有 JSONL 通道（fd 3，`M_PI_LIVENESS_FD=3`），当前只上报 `idle`/`busy`/`unknown`，用于空闲回收前的复核（`extensions/m-pi-helper.js`、`src/server/rpc/liveness.ts`、`src/server/sessions/manager.ts`）。
 - pi-subagents 0.90.0 在进程内事件总线上提供三组信号，helper 用 `pi.events.on` 即可收到：
   - `task:subagent:lifecycle`：前台委派，`{ id, status: "started" | "completed" | "failed" | "aborted", agent, description, workflowKey? }`。
-  - `subagent:child-status`：**只覆盖工作流子代理**，`{ runId, childId, status: "started" | "stopping" | "stopped", agent?, label? }`；`started` 由工作流调度器发出（`src/runs/foreground/subagent-executor.js`），异步 runner 只写 `stopping`/`stopped`。
+  - `subagent:child-status`：`{ runId, childId, status: "started" | "stopping" | "stopped", workflowKey?, agent?, label? }`；工作流调度器发 `started`，普通异步作业单步停止时也会发 `stopping`/`stopped`。helper 只接受带稳定 `workflowKey` 的工作流帧，普通作业以 `status.json` 为准。
   - `subagent:async-started` / `subagent:async-complete` / `subagent:jobs-changed`：后台作业（`async: true` 的 single/chain/parallel，以及工作流根）。`async-started` 带 `id`、`asyncDir`、`mode`、`agent`、`agents`、`chain` 等；`jobs-changed` 只有 `{ version: 1 }`，是“去读一次 status”的提示。
 - 后台作业的当前步骤不在事件里：pi-subagents 文档化的宿主用法是读作业 `asyncDir/status.json` 的 `steps[]`（`agent`、`label`、`status`、`currentStep`、`state`），并用 `jobs-changed` 触发重读，而不是高频轮询。
 - 前端状态通道是 V2 的 Snapshot + Patch：`SessionState` 随 `state.patch` 下发，字段可选（如 `contextUsage`）以便兼容旧服务端；`state.patch` 在客户端是浅合并，新增可选字段可直接透传。
@@ -45,10 +45,10 @@
 | 来源 | 事件 | 覆盖 | 名字 |
 | --- | --- | --- | --- |
 | 前台委派 | `task:subagent:lifecycle` | 主轮次内并行/顺序委派的子代理 | `agent`；有 `description` 时保留 |
-| 工作流子代理 | `subagent:child-status` | 异步工作流的每个步骤 | `agent` / `label` |
+| 工作流子代理 | 带 `workflowKey` 的 `subagent:child-status` | 异步工作流的每个步骤 | 优先非空白的 `agent`，其次 `label`、`childId`；`label` 单独保留 |
 | 后台作业 | `async-started`、`async-complete`、`jobs-changed` | `async: true` 的 single/chain/parallel | 作业 `status.json` 里 `status: "running"` 的步骤 |
 
-- 记录形状 `{ id, agent, label?, startedAt }`；`id` 分别是 lifecycle 的 `id`、`${runId}:${childId}`、`${jobId}:${stepIndex}`。
+- 记录形状 `{ id, agent, label?, startedAt }`；`id` 分别是 lifecycle 的 `id`、`${runId}:${workflowKey}`、`${jobId}:${stepIndex}`。
 - 工作流子代理只按 `child-status` 记录：`started`/`stopping` 视为运行中，`stopped` 移除。带 `parentWorkflowRunId` 或 `mode: "workflow"` 的作业不再从 `status.json` 派生 chip，避免与工作流子代理重复计数。
 - 后台作业：`async-started` 记下 `id`、`asyncDir`、`mode`、`agent`；`jobs-changed`（250ms 合并）与作业运行期间每秒最多一次时重读 `status.json`，把 `steps[]` 中 `status: "running"` 的条目转成 chip（chain 因此只显示当前步，parallel 显示整组）。`async-complete`、作业进入终态或进程关闭时整条移除。
 - 读取失败、字段缺失或格式不认识：该作业不产生 chip，只写 stderr，不影响会话。

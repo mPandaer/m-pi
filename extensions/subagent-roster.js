@@ -55,8 +55,10 @@ export function createSubagentRoster(options = {}) {
   function applyChildStatus(payload) {
     if (payload === null || typeof payload !== "object") return;
     const { runId, childId, status, agent, label, childRunId, workflowKey } = payload;
-    if (!isId(runId) || !isNonEmptyString(childId) || !isOptionalString(agent) || !isOptionalString(label)) return;
-    const key = `${runId}:${isNonEmptyString(workflowKey) ? workflowKey : childId}`;
+    // 普通作业也发停止公告，但这些步骤只由 status.json 投影。
+    if (!isId(runId) || !isNonEmptyString(workflowKey) || !isNonEmptyString(childId) ||
+      !isOptionalString(agent) || !isOptionalString(label)) return;
+    const key = `${runId}:${workflowKey}`;
     if (!isId(key)) return;
     const actualRunId = isId(childRunId) ? childRunId : entries.get(key)?.childRunId;
     if (workflowKeysByChildRunId.get(actualRunId) === null) return;
