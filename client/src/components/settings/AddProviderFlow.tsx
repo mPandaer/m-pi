@@ -45,9 +45,28 @@ function unquoteCurlArg(arg: string): string {
   return arg.replace(/^(['"])(.*)\1$/s, "$2");
 }
 
+function hasUnquotedShellExpansion(command: string): boolean {
+  let quote: "'" | '"' | undefined;
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i];
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined;
+      else if (quote === '"' && char === "\\") i += 1;
+    } else if (char === "'" || char === '"') {
+      quote = char;
+    } else if (char === "{" || char === "}" || char === "$" || char === "`") {
+      return true;
+    }
+  }
+  return false;
+}
+
 function readCurlConnection(input: string): { url: URL; apiKey?: string } | { reason: string } {
   // 只解析常见的单条 curl。无法确定参数边界时拒绝，不让 Key 和请求主机错配。
   const command = input.replace(/\\\r?\n/g, "");
+  if (hasUnquotedShellExpansion(command)) {
+    return { reason: "curl 含 Shell 展开，请粘贴纯文本「URL + Key」或不含 Shell 展开的 curl" };
+  }
   const token = /(?:[^\s'"`\\;&|<>()]+|'[^']*'|"(?:[^"\\]|\\.)*")+/g;
   const args = command.match(token) ?? [];
   if (/[^ \t]/.test(command.replace(token, ""))) {
@@ -135,6 +154,7 @@ export interface AddProviderDraft {
   apiKey: string;
   editedName?: string;
   editedId?: string;
+  manualId: string;
   candidates: ModelCandidate[];
   fetchResult: { warnings: string[] } | { error: string } | null;
 }
@@ -190,13 +210,13 @@ export function AddProviderFlowWithDraft({
     api: "openai-completions",
     baseUrl: "",
     apiKey: "",
+    manualId: "",
     candidates: [],
     fetchResult: null,
   });
-  const { api, baseUrl, apiKey, candidates, fetchResult } = draft;
+  const { api, baseUrl, apiKey, manualId, candidates, fetchResult } = draft;
   const [paste, setPaste] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
-  const [manualId, setManualId] = useState("");
   const [fetching, setFetching] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -254,8 +274,7 @@ export function AddProviderFlowWithDraft({
   function addManualModel(): void {
     if (!canAddModel || busy) return;
     const candidate = toModelCandidate({ id: manualId.trim(), source: "manual" });
-    setDraft((current) => ({ ...current, candidates: [...current.candidates, candidate] }));
-    setManualId("");
+    setDraft((current) => ({ ...current, manualId: "", candidates: [...current.candidates, candidate] }));
   }
 
   async function loadModels(): Promise<void> {
@@ -381,7 +400,7 @@ export function AddProviderFlowWithDraft({
               <ProviderTextField
                 label="手动模型 ID"
                 value={manualId}
-                onChange={setManualId}
+                onChange={(manualId) => setDraft((current) => ({ ...current, manualId }))}
                 mono
                 issue={manualId !== "" && manualIdExists ? "该模型 ID 已在列表中" : null}
               />

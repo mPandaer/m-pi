@@ -671,9 +671,12 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
   await userEvent.type(screen.getByLabelText("手动模型 ID"), "manual-model");
   await userEvent.click(screen.getByRole("button", { name: "按 ID 添加" }));
   await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 manual-model" }));
+  await userEvent.type(screen.getByLabelText("手动模型 ID"), "not-added");
   await userEvent.click(screen.getByRole("button", { name: "保存" }));
   const createCall = fetchMock.mock.calls.find(([input, init]) => input === "/api/providers" && init?.method === "POST");
-  expect(JSON.parse(String(createCall?.[1]?.body)).provider.models).toEqual([{ id: "new-chat" }]);
+  const createProvider = JSON.parse(String(createCall?.[1]?.body)).provider;
+  expect(createProvider.models).toEqual([{ id: "new-chat" }]);
+  expect(createProvider).not.toHaveProperty("manualId");
 
   await screen.findByText("正在加载供应商配置…");
   expect(screen.queryByLabelText("Base URL")).not.toBeInTheDocument();
@@ -684,6 +687,7 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
   expect(screen.getByRole("checkbox", { name: "选择模型 embedding" })).not.toBeChecked();
   expect(screen.getByLabelText("模型 2 上下文")).toHaveValue("24000");
   expect(screen.getByRole("checkbox", { name: "选择模型 manual-model" })).not.toBeChecked();
+  expect(screen.getByLabelText("手动模型 ID")).toHaveValue("not-added");
   await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 embedding" }));
   await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 manual-model" }));
   await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 new-chat" }));
@@ -701,5 +705,6 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
   const created = body.providers.find((provider) => provider.id === "new-relay");
   expect(created?.baseUrl).toBe("http://new/v1");
   expect(created?.models).toEqual([{ id: "embedding", contextWindow: 24000 }, { id: "manual-model" }]);
+  expect(created).not.toHaveProperty("manualId");
   fetchMock.mockRestore();
 });

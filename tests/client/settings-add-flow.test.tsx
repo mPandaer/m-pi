@@ -2,7 +2,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { FetchedModel } from "../../src/shared/providers.js";
-import { AddProviderFlow, parseConnection } from "../../client/src/components/settings/AddProviderFlow.js";
+import {
+  AddProviderFlow,
+  AddProviderFlowWithDraft,
+  parseConnection,
+  type AddProviderDraft,
+} from "../../client/src/components/settings/AddProviderFlow.js";
 
 const CONNECTION = "https://relay.example.com/v1\nsk-abc";
 const MODELS: FetchedModel[] = [
@@ -123,6 +128,31 @@ it("parseConnection 不把 curl 选项值里的 URL 当作请求地址", () => {
   });
 });
 
+it.each(["{https://ref.example,https://real.example,--referer}", "$REFERER", "`echo ref`"])(
+  "拒绝含未加引号的 Shell 展开 %s 的 curl，不把 Key 填入其他请求地址",
+  (referer) => {
+    const curl = `curl --referer ${referer} https://wrong.example -H 'Authorization: Bearer sk-test'`;
+    const reason = "curl 含 Shell 展开，请粘贴纯文本「URL + Key」或不含 Shell 展开的 curl";
+    expect(parseConnection(curl)).toEqual({ reason });
+    expect(parseConnection("curl --referer https://ref.example").reason).not.toBe(reason);
+
+    const { fetchModels } = setup();
+    paste(curl);
+    expect(screen.getByRole("alert")).toHaveTextContent(reason);
+    expect(screen.getByLabelText("Base URL")).toHaveValue("");
+    expect(screen.getByLabelText("API Key")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "检测并获取模型" })).toBeDisabled();
+    expect(fetchModels).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["'", '"'])("接受 %s 引号内的字面花括号，不改变请求地址", (quote) => {
+  const value = `${quote}{https://ref.example,https://real.example,--referer}${quote}`;
+  expect(parseConnection(`curl --referer ${value} https://relay.example.com/v1 -H 'Authorization: Bearer sk-test'`)).toEqual({
+    baseUrl: "https://relay.example.com/v1", apiKey: "sk-test", api: "openai-completions",
+  });
+});
+
 it("拒绝含多个请求 URL 的 curl，不把解析失败的 Key 带入连接", () => {
   const { fetchModels } = setup();
   paste("curl --url https://relay.example.com --url https://other.example -H 'x-api-key: sk-1'");
@@ -151,4 +181,36 @@ it.each(["失败", "返回空列表"])("获取模型%s后可以按 ID 添加并�
   expect(screen.getByLabelText("模型 1 上下文")).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: "保存" }));
   expect(onSave).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ models: [{ id: "manual-model" }] }), {});
+});
+
+it("恢复新建草稿时保留尚未添加的手动模型 ID，但不保存它", async () => {
+  const onDraftChange = vi.fn<(draft: AddProviderDraft) => void>();
+  const onSave = vi.fn(async () => {});
+  const props = {
+    reservedIds: new Set<string>(),
+    existingIds: new Set<string>(),
+    fetchModels: vi.fn(async () => ({ models: MODELS, warnings: [] })),
+    onSave,
+    onCancel: vi.fn(),
+    onDraftChange,
+  };
+  const flow = render(<AddProviderFlowWithDraft {...props} />);
+  await loadModels();
+  fireEvent.change(screen.getByLabelText("手动模型 ID"), { target: { value: "not-added" } });
+  const draftSeed = onDraftChange.mock.lastCall?.[0];
+  flow.unmount();
+  render(<AddProviderFlowWithDraft {...props} draftSeed={draftSeed} />);
+
+  expect(screen.getByLabelText("手动模型 ID")).toHaveValue("not-added");
+  expect(screen.queryByRole("checkbox", { name: "选择模型 not-added" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  expect(onSave).toHaveBeenCalledExactlyOnceWith({
+    api: "openai-completions",
+    apiKey: "sk-abc",
+    baseUrl: "https://relay.example.com/v1",
+    id: "relay-example-com",
+    kind: "custom",
+    name: "relay.example.com",
+    models: [{ id: "chat", contextWindow: 128_000, input: ["text", "image"] }],
+  }, { "relay-example-com": { chat: { contextWindow: "provider" } } });
 });
