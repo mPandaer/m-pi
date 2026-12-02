@@ -37,6 +37,13 @@ it("models.dev 的 1_000_000 / 272_000 各一票时留空并标记 contextWindow
   });
 });
 
+it("models.dev 不把归一化为空的供应商前缀当作同一模型", async () => {
+  const catalog = catalogWithWindows({ "vendor-a/": 12345, "vendor-a/m1": 23456 });
+  expect(await catalog.lookup("vendor-b/")).toBeNull();
+  expect(await catalog.lookup("vendor-a/")).toBeNull();
+  expect((await catalog.lookup("vendor-b/m1"))?.values.contextWindow).toBe(23456);
+});
+
 it("models.dev 归一化查询时同一供应商的别名只计一票", async () => {
   const catalog = catalogWithWindows({ "vendor/M1": 1_000_000, m1: 1_000_000 }, { m1: 272_000 });
   expect(await catalog.lookup("relay/M1[272k](high)")).toEqual({

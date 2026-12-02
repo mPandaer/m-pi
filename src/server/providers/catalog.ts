@@ -189,6 +189,7 @@ function buildIndex(data: unknown): Map<string, CatalogLookup> {
       const fields = toCatalogModel(model);
       if (Object.keys(fields).length === 0) continue;
       const { key: normalizedId } = normalizeModelId(id);
+      if (normalizedId === "") continue;
       let votes = votesById.get(normalizedId);
       if (votes === undefined) {
         votes = createVoteAccumulator();
@@ -308,8 +309,10 @@ export function createModelsDevCatalog(
 
   return {
     async lookup(modelId: string): Promise<CatalogLookup | null> {
+      const { key } = normalizeModelId(modelId);
+      if (key === "") return null;
       const index = await getIndex();
-      return index?.get(normalizeModelId(modelId).key) ?? null;
+      return index?.get(key) ?? null;
     },
   };
 }

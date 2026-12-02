@@ -103,6 +103,16 @@ describe("pi 内置目录", () => {
     ]);
   });
 
+  it("pi 目录不为归一化为空的模型建立公共索引", () => {
+    const { options, store } = fixture();
+    writeJson(store, { extra: { models: [{ id: "vendor-a/", api: model.api, contextWindow: 12345 }] } });
+    const catalog = available(options);
+    for (const id of ["vendor-b/", "vendor-a/"]) {
+      expect(catalog.lookup(id)).toEqual({ values: {}, ambiguous: false, ambiguousFields: [] });
+    }
+    expect(catalog.lookup(model.id).values.contextWindow).toBe(1_000_000);
+  });
+
   it("按归一化 id 查找档位后缀和大小写不同的模型", () => {
     const catalog = available(fixture().options);
     expect(catalog.lookup("glm-5.3-flash(high)").values.contextWindow).toBe(1_000_000);

@@ -260,6 +260,7 @@ function buildIndex(providers: PiCatalogProvider[]): Map<string, CatalogLookup> 
   for (const { id: providerId, models } of providers) {
     for (const model of models) {
       const { key } = normalizeModelId(model.id);
+      if (key === "") continue;
       let votes = votesById.get(key);
       if (votes === undefined) {
         votes = createVoteAccumulator();
@@ -287,7 +288,8 @@ function readCatalog(manifestPath: string, bundledFiles: Iterable<string>, store
     ...(storeCheckedAt === undefined ? {} : { storeCheckedAt }),
     providers,
     lookup(modelId) {
-      return index.get(normalizeModelId(modelId).key) ?? { values: {}, ambiguous: false, ambiguousFields: [] };
+      const { key } = normalizeModelId(modelId);
+      return (key === "" ? undefined : index.get(key)) ?? { values: {}, ambiguous: false, ambiguousFields: [] };
     },
   };
 }
