@@ -1,0 +1,23 @@
+import { expect, it } from "vitest";
+import { chipTexts, visibleChipCount } from "../../client/src/lib/subagent-chips.js";
+
+it("同名 agent 追加 label 或序号", () => {
+  expect(chipTexts([
+    { id: "a", agent: "explorer", label: "验收清单" },
+    { id: "b", agent: "reviewer", label: "检查" },
+    { id: "c", agent: "explorer" },
+  ])).toEqual(["explorer · 验收清单", "reviewer", "explorer 2"]);
+});
+
+it("宽度不够时只保留放得下的前缀", () => {
+  expect(visibleChipCount([50, 50, 50, 50], 120)).toBe(2);
+  expect(visibleChipCount([50, 80, 10], 110)).toBe(1);
+  expect(visibleChipCount([50, 50], 100)).toBe(2);
+  expect(visibleChipCount([50], 49)).toBe(0);
+});
+
+it("没有布局信息时全部显示", () => {
+  expect(visibleChipCount([0, 0], 0)).toBe(2);
+  expect(visibleChipCount([50, 50], 0)).toBe(2);
+  expect(visibleChipCount([0, 0], 100)).toBe(2);
+});
