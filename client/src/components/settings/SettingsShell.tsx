@@ -10,7 +10,7 @@ export interface SettingsShellProps {
  */
 export function SettingsShell({ onBack }: SettingsShellProps) {
   return (
-    <div className="flex h-screen overflow-hidden bg-neutral-950 text-neutral-100">
+    <div className="flex h-[var(--mpi-app-height,100dvh)] overflow-hidden bg-neutral-950 text-neutral-100">
       <nav
         aria-label="设置"
         className="flex w-44 shrink-0 flex-col border-r border-neutral-800 bg-neutral-900/60"

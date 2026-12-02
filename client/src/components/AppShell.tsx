@@ -455,7 +455,10 @@ export function AppShell() {
   }
 
   return (
-    <div className="mpi-workspace flex h-screen overflow-hidden">
+    <div
+      className="mpi-workspace fixed inset-x-0 top-0 flex overflow-hidden"
+      style={{ top: "var(--mpi-app-top, 0px)", height: "var(--mpi-app-height, 100dvh)", bottom: "auto" }}
+    >
       {narrow && drawerOpen ? (
         <div
           data-testid="sidebar-backdrop"
