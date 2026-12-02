@@ -60,7 +60,7 @@ export function createSubagentRoster(options = {}) {
     if (!isId(key)) return;
     const actualRunId = isId(childRunId) ? childRunId : entries.get(key)?.childRunId;
     if (workflowKeysByChildRunId.get(actualRunId) === null) return;
-    const name = label ?? agent ?? childId;
+    const name = agent?.trim() ? agent : label?.trim() ? label : childId;
     if ((status === "started" || status === "stopping") && isNonEmptyString(name)) {
       if (actualRunId !== undefined) workflowKeysByChildRunId.set(actualRunId, key);
       upsert(key, name, label, actualRunId);

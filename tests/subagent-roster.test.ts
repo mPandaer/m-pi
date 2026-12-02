@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { chipTexts } from "../client/src/lib/subagent-chips.js";
 import { createSubagentRoster } from "../extensions/subagent-roster.js";
 
 it.each(["completed", "failed", "aborted"])("lifecycle started 加入、%s 移除", (status) => {
@@ -13,15 +14,26 @@ it.each(["completed", "failed", "aborted"])("lifecycle started 加入、%s 移�
 
 it("child-status 以 runId:childId 去重且幂等，stopping 仍在名单里", () => {
   const roster = createSubagentRoster();
-  const child = { runId: "r1", childId: "c1", agent: "explorer", label: "检查" };
+  const child = { runId: "r1", childId: "c1", workflowKey: "c1", agent: "explorer", label: "检查" };
   roster.applyChildStatus({ ...child, status: "started" });
   roster.applyChildStatus({ ...child, status: "started" });
   roster.applyChildStatus({ ...child, status: "stopping" });
-  expect(roster.list()).toEqual([{ id: "r1:c1", agent: "检查", label: "检查" }]);
+  expect(roster.list()).toEqual([{ id: "r1:c1", agent: "explorer", label: "检查" }]);
 
   roster.applyChildStatus({ ...child, status: "stopped" });
   roster.applyChildStatus({ ...child, status: "stopped" });
   expect(roster.list()).toEqual([]);
+});
+
+it("工作流 chip 优先显示 agent，同名步骤才追加各自的 label", () => {
+  const roster = createSubagentRoster();
+  const start = (key: string) => roster.applyChildStatus({
+    runId: "workflow-1", childId: key, workflowKey: key, status: "started", agent: "reviewer", label: key,
+  });
+  start("review");
+  expect(chipTexts(roster.list())).toEqual(["reviewer"]);
+  start("review-again");
+  expect(chipTexts(roster.list())).toEqual(["reviewer · review", "reviewer · review-again"]);
 });
 
 it.each([true, false])("工作流的 lifecycle 与 child-status 合并（lifecycle 先到：%s）", (lifecycleFirst) => {
@@ -62,14 +74,14 @@ it("延迟的工作流公告不让已完成的 childRunId 复活，重跑同一�
   expect(roster.list()).toEqual([{ id: "workflow-1:review", agent: "reviewer" }]);
 });
 
-it("child-status 名字依次取 label、agent、childId，截断到 40 字符", () => {
+it("child-status 名字依次取非空白的 agent、label、childId，截断到 40 字符", () => {
   const roster = createSubagentRoster();
   const childId = "child".repeat(10);
   const label = "检查".repeat(21);
   const agent = "explorer".repeat(6);
-  roster.applyChildStatus({ runId: "r1", childId: "c1", status: "started", label });
-  roster.applyChildStatus({ runId: "r1", childId: "c2", status: "started", agent });
-  roster.applyChildStatus({ runId: "r1", childId, status: "started" });
+  roster.applyChildStatus({ runId: "r1", childId: "c1", workflowKey: "c1", status: "started", agent: "  ", label });
+  roster.applyChildStatus({ runId: "r1", childId: "c2", workflowKey: "c2", status: "started", agent, label: "检查" });
+  roster.applyChildStatus({ runId: "r1", childId, workflowKey: childId, status: "started", agent: "", label: "  " });
   expect(roster.list()).toMatchObject([
     { id: "r1:c1", agent: label.slice(0, 40) },
     { id: "r1:c2", agent: agent.slice(0, 40) },
