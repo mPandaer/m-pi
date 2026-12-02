@@ -1,4 +1,5 @@
 import type {
+  BuiltinProviderWrite,
   ModelCost,
   ProviderApi,
   ProviderConfig,
@@ -459,6 +460,13 @@ export function validateBuiltinApiKey(value: unknown): ValidationIssue[] {
 }
 
 /** 保存前的本地校验；返回空数组表示可以写入。 */
+export function validateBuiltinWriteKeys(provider: BuiltinProviderWrite): ValidationIssue[] {
+  const allowed = new Set<string>(["id", "kind", ...BUILTIN_OVERRIDE_KEYS]);
+  return Object.keys(provider).filter((key) => !allowed.has(key)).map((path) => ({
+    level: "error", path, message: "内置供应商仅发送 id、kind 和需要修改的 apiKey、baseUrl、name",
+  }));
+}
+
 export function validateProviderConfig(
   provider: ProviderWrite,
   options: ValidateProviderOptions,
@@ -483,11 +491,7 @@ export function validateProviderConfig(
     if (provider.baseUrl !== undefined && (provider.baseUrl !== "" || !options.updatingBuiltin)) {
       validateBaseUrl(provider.baseUrl, error);
     }
-    if (!options.updatingBuiltin) {
-      for (const key of ["models", "api", "advanced"]) {
-        if (Object.hasOwn(provider, key)) error(key, "不能在新建内置供应商时设置此字段");
-      }
-    }
+    issues.push(...validateBuiltinWriteKeys(provider));
     return issues;
   }
   validateProviderName(provider, error);

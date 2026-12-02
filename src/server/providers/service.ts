@@ -44,6 +44,7 @@ import {
   resolveProviderKind,
   serializeModelsFile,
   validateBuiltinApiKey,
+  validateBuiltinWriteKeys,
   validateProviderConfig,
 } from "./schema.js";
 import {
@@ -104,7 +105,7 @@ export interface ProviderService {
   ): Promise<SaveResult>;
   /** drift 状态下用完整列表覆盖外部修改；先备份为 `overwrite-external`。 */
   overwrite(
-    providers: ProviderConfig[],
+    providers: ProviderWrite[],
     revision: string,
     sources?: ProviderSources,
   ): Promise<SaveResult>;
@@ -986,18 +987,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     return provider.kind === "builtin" ? { id: provider.id, kind: "builtin" } : provider;
   }
 
-  function builtinOverwritePatch(provider: ProviderWrite, raw: unknown): BuiltinProviderWrite {
-    const patch: BuiltinProviderWrite = { id: provider.id, kind: "builtin" };
-    const original = builtinOverrides(provider.id, raw);
-    for (const key of BUILTIN_OVERRIDE_KEYS) {
-      const value = provider[key];
-      // 完整 DTO 的 name/baseUrl 可能是过期目录默认值。仅能改已有覆盖；新设请用窄 PUT。
-      if ("models" in provider && key !== "apiKey" && original[key] === undefined) continue;
-      if (value !== undefined && value !== original[key]) patch[key] = value;
-    }
-    return patch;
-  }
-
   async function saveSnapshot(
     snapshot: WriteSnapshot,
     nextProviders: ProviderWrite[],
@@ -1059,6 +1048,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
   ): Promise<SaveResult> {
     return serialized(async () => {
       const snapshot = readManagedSnapshot(revision);
+      if (provider.kind === "builtin") throwValidationIssues(validateBuiltinWriteKeys(provider));
       const clean = stripSources(provider);
       if (clean.kind !== "builtin" && isBuiltinIdForCustomValidation(clean.id, snapshot.kinds, snapshot.builtinProviders)) {
         validateAll([clean], snapshot.providerIds, snapshot.builtinProviders, false, snapshot.kinds);
@@ -1084,6 +1074,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const index = snapshot.providers.findIndex((existing) => existing.id === id);
       if (index < 0) throw new HttpError(404, "not-found", "供应商不存在");
 
+      if (provider.kind === "builtin") throwValidationIssues(validateBuiltinWriteKeys(provider));
       const clean = stripSources(provider);
       const old = snapshot.providers[index]!;
       assertSameKind(id, clean, old.kind);
@@ -1101,12 +1092,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         );
       }
 
-      if (clean.kind === "builtin" && Object.hasOwn(clean, "models")) {
-        throwValidationIssues([{
-          level: "error", path: "models",
-          message: "编辑内置供应商时请仅发送 id、kind 和需要修改的 apiKey、baseUrl、name，不要提交完整配置",
-        }]);
-      }
       const next = snapshot.providers.map((existing, current) =>
         (current === index ? clean : keepBuiltinOverrides(existing)));
       // 改标识时把旧来源搬到新标识；请求里的 sources 继续保持新标识。
@@ -1125,13 +1110,16 @@ export function createProviderService(options: ProviderServiceOptions): Provider
   }
 
   async function overwrite(
-    providers: ProviderConfig[],
+    providers: ProviderWrite[],
     revision: string,
     sources?: ProviderSources,
   ): Promise<SaveResult> {
     return serialized(async () => {
       const snapshot = readDriftSnapshot(revision);
-      const clean = providers.map(stripSources);
+      const clean = providers.map((provider) => {
+        if (provider.kind === "builtin") throwValidationIssues(validateBuiltinWriteKeys(provider));
+        return stripSources(provider);
+      });
       assertUniqueProviderIds(clean);
       const nextIds = new Set(clean.map((provider) => provider.id));
       const removedIds = [...snapshot.providerIds].filter((id) => !nextIds.has(id));
@@ -1142,15 +1130,8 @@ export function createProviderService(options: ProviderServiceOptions): Provider
           assertSameKind(provider.id, provider,
             resolveProviderKind(provider.id, snapshot.kinds, snapshot.builtinProviders));
         }
-        if (provider.kind !== "builtin") return provider;
-        if (!exists) {
-          builtinRequests.push(provider);
-          return provider;
-        }
-        const raw = snapshot.original[provider.id];
-        const patch = builtinOverwritePatch(provider, raw);
-        builtinRequests.push(patch);
-        return patch;
+        if (provider.kind === "builtin") builtinRequests.push(provider);
+        return provider;
       });
       return saveSnapshot(snapshot, next, sources, removedIds, true, builtinRequests);
     });

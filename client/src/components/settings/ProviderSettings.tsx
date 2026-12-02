@@ -534,7 +534,7 @@ export function ProviderSettings({
     const nextProviders = overview.providers.map((existing) =>
       (pendingEdit !== null && pendingEdit.id === existing.id
         ? pendingEdit.provider
-        : existing));
+        : existing.kind === "builtin" ? { id: existing.id, kind: "builtin" as const } : existing));
     let draftProviderId: string | null = null;
     let draftSources: ProviderSources[string] | undefined;
     if (view.kind === "create" && newDraft?.view === view) {

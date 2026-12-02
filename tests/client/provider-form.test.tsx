@@ -18,9 +18,9 @@ import { slugifyProviderName as clientSlug } from "../../client/src/components/s
 import { TakeoverDialog } from "../../client/src/components/settings/TakeoverDialog.js";
 import { slugifyProviderName as serverSlug } from "../../src/server/providers/schema.js";
 
-function jsonResponse(body: unknown): Response {
+function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
-    status: 200,
+    status,
     headers: { "content-type": "application/json" },
   });
 }

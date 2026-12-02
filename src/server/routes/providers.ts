@@ -17,7 +17,6 @@ import type { ProviderService } from "../providers/service.js";
 import type {
   FetchModelsRequest,
   ProviderApi,
-  ProviderConfig,
   ProviderWrite,
   ProviderSources,
 } from "../../shared/providers.js";
@@ -144,7 +143,7 @@ function requireProvider(body: Body): ProviderWrite {
 }
 
 /** 覆盖请求必须带完整列表；逐条语义校验归 service。 */
-function requireProviders(body: Body): ProviderConfig[] {
+function requireProviders(body: Body): ProviderWrite[] {
   const providers = body.providers;
   if (!Array.isArray(providers)) {
     throw new HttpError(400, "invalid-body", "providers 必须是数组");
@@ -152,7 +151,7 @@ function requireProviders(body: Body): ProviderConfig[] {
   if (providers.some((provider) => !isRecord(provider))) {
     throw new HttpError(400, "invalid-body", "providers 里的每一项必须是对象");
   }
-  return providers as unknown as ProviderConfig[];
+  return providers as unknown as ProviderWrite[];
 }
 
 function optionalSources(body: Body): ProviderSources | undefined {

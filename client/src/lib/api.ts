@@ -152,7 +152,7 @@ export function deleteProvider(id: string, revision: string): Promise<SaveResult
 
 /** drift 状态下用完整列表覆盖外部修改；服务端会先备份 `overwrite-external`。 */
 export function overwriteProviders(
-  providers: ProviderConfig[],
+  providers: ProviderWrite[],
   revision: string,
   sources?: ProviderSources,
 ): Promise<SaveResult> {

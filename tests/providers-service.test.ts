@@ -967,7 +967,7 @@ it("处理 drift 时不把过期的目录默认值写成覆盖，也不允许伪
     .rejects.toMatchObject({ code: "validation-failed" });
   expect(readFileSync(file, "utf8")).toBe(driftText);
   catalog = opencodeCatalog("https://new.example/v1");
-  await service.overwrite([{ ...drift.providers[0]!, name: "用户改名" }], drift.file.revision!);
+  await service.overwrite([{ id: "opencode", kind: "builtin", name: "用户改名" }], drift.file.revision!);
   expect(JSON.parse(readFileSync(file, "utf8")).providers.opencode).toEqual({ ...raw, name: "用户改名" });
 });
 
@@ -1157,7 +1157,7 @@ it("目录不可用时，drift 覆盖只改自定义字段不拦截也不回读�
   writeFileSync(file, `${original}\n`);
   const drift = await service.getOverview();
   const saved = await service.overwrite(drift.providers.map((provider) =>
-    provider.id === "relay" ? { ...provider, name: "更新" } : provider), drift.file.revision!);
+    provider.id === "relay" ? { ...provider, name: "更新" } : { id: provider.id, kind: "builtin" }), drift.file.revision!);
   expect(saved.file.state).toBe("managed");
   expect(saved.warnings.join("")).not.toContain("opencode");
   expect(JSON.parse(readFileSync(file, "utf8")).providers).toMatchObject({
@@ -1258,6 +1258,34 @@ it("内置回读失败逐字节恢复已有空文件及其自定义 schema", asy
     .rejects.toMatchObject({ code: "readback-failed" });
   expect(readFileSync(file)).toEqual(original);
   expect((await service.getOverview()).file.revision).toBe(revision);
+});
+
+it.each(["api", "models", "advanced", "headers", "sources"])("内置 POST/PUT 拒绝非白名单字段 %s，即使文件不会变化", async (field) => {
+  const original = JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: { apiKey: "$K" } } });
+  const service = makeService({ fileText: original });
+  const request = { id: "opencode", kind: "builtin", [field]: "not accepted" } as const;
+  const error = { code: "validation-failed", details: expect.arrayContaining([expect.objectContaining({ path: field })]) };
+  await expect(service.update("opencode", request, hashText(original))).rejects.toMatchObject(error);
+  await expect(service.create({ ...request, id: "openai" }, hashText(original))).rejects.toMatchObject(error);
+  expect(readFileSync(file, "utf8")).toBe(original);
+  expect(await service.listBackups()).toEqual([]);
+});
+
+it("drift 内置覆盖明确区分保留与首次改名或改 URL", async () => {
+  const service = makeService({ builtinCatalog: () => opencodeCatalog(), probe: opencodeProbe });
+  await confirmTakeover(service);
+  const raw = { apiKey: "$K", headers: { x: "y" } };
+  const external = JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: raw } });
+  writeFileSync(file, external);
+  const { file: { revision }, providers } = await service.getOverview();
+  await expect(service.overwrite(providers, revision!)).rejects.toMatchObject({ code: "validation-failed" });
+  const keep = { id: "opencode", kind: "builtin" } as const;
+  await service.overwrite([keep], revision!);
+  expect(JSON.parse(readFileSync(file, "utf8")).providers.opencode).toEqual(raw);
+  writeFileSync(file, external);
+  const patch = { name: "代理", baseUrl: "https://proxy.example/v1" };
+  await service.overwrite([{ ...keep, ...patch }], revision!);
+  expect(JSON.parse(readFileSync(file, "utf8")).providers.opencode).toEqual({ ...raw, ...patch });
 });
 
 it.each(["baseUrl", "name"] as const)("内置 PUT 拒绝可能丢失首个 %s 覆盖的完整 DTO，窄请求可保存", async (key) => {

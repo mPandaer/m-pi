@@ -461,7 +461,8 @@ export interface ProvidersResponse {
 |---|---|---|
 | GET | `/api/providers` | 响应加 `builtinCatalog`（**只含摘要**：id/名字/认证/已配置/可用/模型数） |
 | POST | `/api/providers` | body 支持 `kind: "builtin"`（校验：id 必须在目录里、体只允许 `apiKey`/`baseUrl`/`name`） |
-| PUT | `/api/providers/:id` | 内置条目只提交 `id`/`kind` 和要改的 `apiKey`/`baseUrl`/`name`，拒绝含 `models` 的完整配置；省略 `baseUrl`/`name` 保留原覆盖，传空字符串清除；已有其他字段原样保留（§9.4）；可省略已有 Key，清除 Key 请用「移除配置」 |
+| PUT | `/api/providers/:id` | 内置条目只提交 `id`/`kind` 和要改的 `apiKey`/`baseUrl`/`name`，拒绝所有非白名单字段；省略 `baseUrl`/`name` 保留原覆盖，传空字符串清除；已有其他字段原样保留（§9.4）；可省略已有 Key，清除 Key 请用「移除配置」 |
+| POST | `/api/providers/overwrite` | 列表中内置条目用 `{ id, kind: "builtin" }` 表示保留，可显式附带 `apiKey`/`baseUrl`/`name` 覆盖；不接收从概览补齐的完整内置条目 |
 | DELETE | `/api/providers/:id` | 内置条目删除即移除覆盖条目，语义同自定义删除（备份 + 回读）；请求只带 `revision`，由服务端判定类型 |
 | POST | `/api/providers/fetch-models` | 请求体加可选 `probeProtocols?: boolean`（§10.3 重试） |
 | GET | `/api/providers/builtin` | 同 `ProvidersResponse.builtinCatalog` 的目录摘要，供单独刷新 |
@@ -496,7 +497,7 @@ export interface ProvidersResponse {
 ## 14. 校验
 
 - 自定义：沿用 v1 §10（标识规则、URL、价格、档位键、高级 JSON 冲突）。
-- 内置：`id` 必须在目录里（目录不可用时拒绝新建）；`apiKey` 非空或可解析；**新建时**不允许 `models`/`api`/`advanced`（拒绝，不静默忽略）；**更新已有条目时**这些字段原样保留（§9.4 pass-through）。
+- 内置：`id` 必须在目录里（目录不可用时拒绝新建）；`apiKey` 非空或可解析；只接受白名单字段 `id`/`kind`/`apiKey`/`baseUrl`/`name`，拒绝其他请求字段；更新时磁盘原有的额外字段原样保留（§9.4 pass-through）。
 - 内置供应商的 model 级字段一律不可写（模型来自目录）。
 - 标识唯一性：新增供应商时，自定义 id 不能撞已有条目，也不能撞内置目录里的任何 id（鸣错时提示「这是内置供应商，用内置方式添加」，而不是只报红）。内置添加时 id 由目录决定（同 id 已存在则视为编辑）。
 - 保留标识：`/api/providers/builtin` 已用于内置目录接口，新建自定义供应商或将自定义供应商改名为 `builtin` 时拒绝该标识。`models.json` 中已有的同名条目仍正常加载和显示，读路径不受影响。
