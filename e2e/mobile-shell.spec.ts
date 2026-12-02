@@ -1,8 +1,30 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { ensureProject, login, newSession } from "./helpers/workspace.js";
 
 test.describe("移动端固定壳", () => {
-  test.use({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const viewport = { width: 390, height: 760 };
+  test.use({ viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+
+  async function expectPinnedShell(page: Page, { height, offsetTop }: { height: number; offsetTop: number }) {
+    // 标题在单行会话头内垂直居中；用整行的上边缘测贴顶，不把内边距算进去。
+    const header = page.getByRole("heading", { level: 1 }).locator("xpath=..");
+    const composer = page.getByTestId("composer");
+    await expect.poll(async () => Math.abs((await header.boundingBox())!.y - offsetTop)).toBeLessThan(8);
+    await expect.poll(async () => {
+      const box = (await composer.boundingBox())!;
+      return Math.abs(box.y + box.height - (offsetTop + height));
+    }).toBeLessThanOrEqual(8);
+    const documentScroll = await page.evaluate(() => ({
+      top: document.scrollingElement!.scrollTop,
+      height: document.scrollingElement!.scrollHeight,
+      clientHeight: document.scrollingElement!.clientHeight,
+      layoutHeight: window.innerHeight,
+    }));
+    expect(documentScroll.top).toBe(0);
+    expect(documentScroll.height).toBeLessThanOrEqual(viewport.height + 1);
+    expect(documentScroll.height).toBe(documentScroll.clientHeight);
+    expect(documentScroll.layoutHeight).toBe(viewport.height);
+  }
 
   test("对话区滚动时标题贴顶、输入区贴底，页面本身不滚动", async ({ page }) => {
     await login(page);
@@ -21,33 +43,40 @@ test.describe("移动端固定壳", () => {
     await expect(feed.getByText("历史消息 205", { exact: true })).toBeVisible();
     await expect(input).toBeEditable();
 
-    const composer = page.getByTestId("composer");
-    const heading = page.getByRole("heading", { level: 1 });
-    // 标题在单行会话头内垂直居中；用整行的上边缘测贴顶，不把内边距算进去。
-    const header = heading.locator("xpath=..");
-    async function expectPinnedShell() {
-      await expect.poll(async () => Math.abs((await header.boundingBox())!.y)).toBeLessThan(8);
-      await expect.poll(async () => {
-        const box = (await composer.boundingBox())!;
-        return Math.abs(box.y + box.height - 760);
-      }).toBeLessThanOrEqual(8);
-      const documentScroll = await page.evaluate(() => ({
-        top: document.scrollingElement!.scrollTop,
-        height: document.scrollingElement!.scrollHeight,
-      }));
-      expect(documentScroll.top).toBe(0);
-      expect(documentScroll.height).toBeLessThanOrEqual(761);
-    }
-
-    await expectPinnedShell();
+    const visualBounds = { height: viewport.height, offsetTop: 0 };
+    await expectPinnedShell(page, visualBounds);
+    const back = page.getByRole("button", { name: "回到底部" });
+    await expect(back).toBeHidden();
     const before = await feed.evaluate((el) => el.scrollTop);
-    await feed.evaluate((el) => { el.scrollTop = 2000; });
-    await expect(page.getByRole("button", { name: "回到底部" })).toBeVisible();
-    const after = await feed.evaluate((el) => el.scrollTop);
-    expect(after).toBeGreaterThan(0);
-    expect(after).toBeLessThan(before);
-    await expectPinnedShell();
 
+    // 手指向下滑动，离开列表底部去读较早的消息。
+    const box = (await feed.boundingBox())!;
+    const x = Math.round(box.x + box.width / 2);
+    const step = Math.min(15, Math.floor((box.height - 60) / 22));
+    const startY = Math.round(box.y + box.height / 2 - 11 * step);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: startY }] });
+    // 固定采样间隔，避免 CDP 往返延迟改变甩动速度。
+    let timestamp = Date.now() / 1000;
+    for (let i = 1; i <= 22; i++) {
+      timestamp += 0.016;
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        timestamp,
+        touchPoints: [{ x, y: startY + i * step }],
+      });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", timestamp: timestamp + 0.008, touchPoints: [] });
+    await cdp.detach();
+
+    await expect.poll(() => feed.evaluate((el) => el.scrollTop), {
+      message: "触摸滑动使对话区向较早的消息移动",
+    }).toBeLessThan(before - 100);
+    await expect(back).toBeVisible();
+    expect(await feed.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await expectPinnedShell(page, visualBounds);
+
+    const heading = page.getByRole("heading", { level: 1 });
     await expect(heading).toBeInViewport();
     await expect(drawer).toBeVisible();
     await expect(drawer).toBeInViewport();
@@ -55,6 +84,28 @@ test.describe("移动端固定壳", () => {
     const titleCenterY = titleBox!.y + titleBox!.height / 2;
     const drawerCenterY = drawerBox!.y + drawerBox!.height / 2;
     expect(Math.abs(titleCenterY - drawerCenterY)).toBeLessThanOrEqual(3);
+  });
+
+  test("可视视口独立缩小时，会话头与输入区跟随可视边界", async ({ page }) => {
+    const initialBounds = { height: viewport.height, offsetTop: 0 };
+    // 应用挂载前替换对象，让它监听替身的 resize，而不是布局视口的 resize。
+    await page.addInitScript((bounds) => {
+      const fake = Object.assign(new EventTarget(), bounds);
+      Object.defineProperty(window, "visualViewport", { configurable: true, get: () => fake });
+    }, initialBounds);
+    await login(page);
+    await page.getByRole("button", { name: "打开项目列表" }).tap();
+    await ensureProject(page);
+    await newSession(page);
+    await expect(page.getByTestId("chat-scroll").getByText("开始新的对话", { exact: true })).toBeVisible();
+    await expectPinnedShell(page, initialBounds);
+
+    const resizedBounds = { height: 500, offsetTop: 36 };
+    await page.evaluate((bounds) => {
+      const fake = Object.assign(window.visualViewport!, bounds);
+      fake.dispatchEvent(new Event("resize"));
+    }, resizedBounds);
+    await expectPinnedShell(page, resizedBounds);
   });
 });
 
