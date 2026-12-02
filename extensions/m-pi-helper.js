@@ -1,4 +1,5 @@
 import { Socket } from "node:net";
+import { createSubagentRoster } from "./subagent-roster.js";
 
 const registryKey = Symbol.for("@agegr/pi-web/session-liveness/v1");
 const channelKey = Symbol.for("m-pi/session-liveness-channel/v1");
@@ -15,21 +16,22 @@ function livenessChannel() {
     globalThis[channelKey] = null;
     return null;
   }
-  const channel = { sample: undefined, publish: undefined, report: undefined };
-  const send = (message) => {
-    if (socket.writable) socket.write(JSON.stringify({ version: 1, ...message }) + "\n");
+  const channel = { sample: undefined, roster: undefined, publish: undefined, report: undefined };
+  const send = (frame) => {
+    if (socket.writable) socket.write(JSON.stringify(frame) + "\n");
   };
-  let lastStatus;
+  let lastKey;
   channel.report = (status) => {
-    if (status === lastStatus) return;
-    lastStatus = status;
-    send({ status });
+    const agents = channel.roster?.list() ?? [];
+    const frame = { version: 1, status, agents };
+    const key = status + JSON.stringify(agents);
+    if (key !== lastKey) {
+      lastKey = key;
+      send(frame);
+    }
+    return frame;
   };
-  channel.publish = () => {
-    const status = channel.sample?.() ?? "unknown";
-    channel.report(status);
-    return status;
-  };
+  channel.publish = () => channel.report(channel.sample?.() ?? "unknown");
   let pending = "";
   socket.setEncoding("utf8").on("data", (chunk) => {
     pending += chunk;
@@ -38,7 +40,7 @@ function livenessChannel() {
     for (const line of lines) {
       try {
         const { version, id } = JSON.parse(line);
-        if (version === 1 && Number.isSafeInteger(id)) send({ id, status: channel.publish() });
+        if (version === 1 && Number.isSafeInteger(id)) send({ ...channel.publish(), id });
       } catch {
         // 私有通道的非法请求不参与回收。
       }
@@ -90,16 +92,33 @@ export default function (pi) {
           return "unknown";
         }
       };
+      const roster = createSubagentRoster();
       channel.sample = sample;
+      channel.roster = roster;
       setImmediate(channel.publish);
+      const updateRoster = (event, apply) => pi.events.on(event, (payload) => {
+        if (channel.sample !== sample) return;
+        try {
+          apply(payload);
+        } catch {
+          process.stderr.write(`[m-pi] 无法处理 ${event}\n`);
+        }
+        channel.publish();
+      });
+      const unsubscribeLifecycle = updateRoster("task:subagent:lifecycle", roster.applyLifecycle);
+      const unsubscribeChildStatus = updateRoster("subagent:child-status", roster.applyChildStatus);
       // 捕捉两次定时采样之间启动并完成的异步任务。
-      const unsubscribe = pi.events.on("subagent:async-started", () => {
+      const unsubscribeAsyncStarted = pi.events.on("subagent:async-started", () => {
         if (channel.sample === sample) channel.report("busy");
       });
       release = () => {
-        unsubscribe();
+        unsubscribeLifecycle();
+        unsubscribeChildStatus();
+        unsubscribeAsyncStarted();
+        roster.clear();
         if (channel.sample !== sample) return;
         channel.sample = undefined;
+        channel.roster = undefined;
         channel.publish();
       };
     });

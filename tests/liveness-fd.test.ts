@@ -1,5 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
+import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 
@@ -9,12 +10,19 @@ const getState = { id: 1, type: "get_state" };
 const helperScript = `
   import installHelper from ${JSON.stringify(helper.href)};
   const handlers = new Map();
+  const subscriptions = new Map();
+  const emit = (event, payload) => subscriptions.get(event)?.(payload);
   let reload;
   installHelper({
     on: (event, handler) => handlers.set(event, handler),
     registerCommand: (name, command) => { if (name === "m-pi:reload") reload = command.handler; },
     getAllTools: () => [],
-    events: { on: () => () => {} },
+    events: {
+      on: (event, handler) => {
+        subscriptions.set(event, handler);
+        return () => subscriptions.delete(event);
+      },
+    },
   });
   handlers.get("session_start")?.(null, {
     mode: "rpc",
@@ -44,7 +52,7 @@ function runPi(args: string[], fd3: Fd3, input = "") {
   }
 }
 
-const idleFrame = { version: 1, status: "idle" };
+const idleFrame = { version: 1, status: "idle", agents: [] };
 
 test.each<Fd3>(["missing", "file", "pipe"])("helper 的 FD 3 为 %s 时只在可用的通道上启用保活", (fd3) => {
   const result = runPi(["--input-type=module", "-e", helperScript], fd3);
@@ -59,11 +67,86 @@ test.each<Fd3>(["missing", "file", "pipe"])("helper 的 FD 3 为 %s 时只在可
   }
 });
 
+test("helper 在保活状态不变时上报名单变更，并在 session_shutdown 释放订阅", () => {
+  const result = runPi(["--input-type=module", "-e", helperScript + `
+    await new Promise(setImmediate);
+    emit("task:subagent:lifecycle", { get id() { throw Object.create(null); } });
+    const lifecycle = { id: "r1", agent: "explorer", status: "started" };
+    emit("task:subagent:lifecycle", lifecycle);
+    emit("task:subagent:lifecycle", lifecycle);
+    const child = { runId: "r2", childId: "c1", status: "started", agent: "reviewer" };
+    emit("subagent:child-status", child);
+    emit("subagent:child-status", { ...child, status: "stopped" });
+    emit("task:subagent:lifecycle", { ...lifecycle, status: "completed" });
+    emit("task:subagent:lifecycle", lifecycle);
+    handlers.get("session_shutdown")();
+    console.log(subscriptions.size);
+  `], "pipe");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr.trim().split("\n")).toEqual([expect.stringMatching(/无法处理 task:subagent:lifecycle/)]);
+  expect(result.stdout.trim().split("\n").at(-1)).toBe("0");
+  const explorer = { id: "r1", agent: "explorer" };
+  const reviewer = { id: "r2:c1", agent: "reviewer" };
+  expect(result.output[3].trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+    idleFrame,
+    { ...idleFrame, agents: [explorer] },
+    { ...idleFrame, agents: [explorer, reviewer] },
+    { ...idleFrame, agents: [explorer] },
+    idleFrame,
+    { ...idleFrame, agents: [explorer] },
+    { version: 1, status: "unknown", agents: [] },
+  ]);
+});
+
+test("helper 的探针回复和异步忙碌提示携带同一份名单", async () => {
+  const child = spawn(process.execPath, ["--input-type=module", "-e", helperScript + `
+    await new Promise(setImmediate);
+    emit("task:subagent:lifecycle", { id: "r1", agent: "explorer", status: "started" });
+    emit("subagent:async-started");
+    process.stdin.resume();
+  `], { env: { ...process.env, M_PI_LIVENESS_FD: "3" }, stdio: ["pipe", "ignore", "pipe", "pipe"] });
+  const fd3 = child.stdio[3] as Duplex;
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+  try {
+    fd3.setEncoding("utf8");
+    const outbound = await new Promise<unknown[]>((resolve, reject) => {
+      const frames: unknown[] = [];
+      let pending = "";
+      const timer = setTimeout(() => reject(new Error(`等待 FD 3 探针超时：${stderr}`)), 3000);
+      child.once("close", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`helper 提前退出（${code}）：${stderr}`));
+      });
+      fd3.on("data", (chunk) => {
+        const lines = (pending + chunk).split("\n");
+        pending = lines.pop()!;
+        for (const line of lines) {
+          const frame = JSON.parse(line);
+          frames.push(frame);
+          if (frame.status === "busy") fd3.write('{"version":1,"id":42}\n');
+          if (frame.id === 42) {
+            clearTimeout(timer);
+            resolve(frames);
+          }
+        }
+      });
+    });
+    const agents = [{ id: "r1", agent: "explorer" }];
+    expect(outbound).toContainEqual({ version: 1, status: "busy", agents });
+    expect(outbound.at(-1)).toEqual({ ...idleFrame, id: 42, agents });
+  } finally {
+    child.stdin.end();
+    child.kill();
+  }
+});
+
 test.each<Fd3>(["missing", "file", "pipe"])("假 pi 的 FD 3 为 %s 时仍响应 RPC，只在有效通道上发保活帧", (fd3) => {
   const result = runPi([fakePi], fd3, JSON.stringify(getState) + "\n");
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
   expect(result.stderr).toBe("");
   expect(JSON.parse(result.stdout)).toMatchObject({ id: 1, type: "response", command: "get_state", success: true });
-  if (fd3 === "pipe") expect(JSON.parse(result.output[3])).toEqual({ version: 1, status: "idle", agents: [] });
+  if (fd3 === "pipe") expect(JSON.parse(result.output[3])).toEqual(idleFrame);
 });
