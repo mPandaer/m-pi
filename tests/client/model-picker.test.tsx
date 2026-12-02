@@ -262,6 +262,44 @@ it("搜索匹配供应商显示名、id 与模型显示名", async () => {
   expect(modelsList().queryByRole("option", { name: /other\/m2/ })).toBeNull();
 });
 
+it("搜索可只命中供应商显示名", async () => {
+  installMocks();
+  seed({ providers: [{ id: "other", name: "Other Lab", managed: false }, ...PROVIDERS] });
+  const user = userEvent.setup();
+  renderPicker();
+
+  await user.type(screen.getByLabelText("搜索模型"), "lab");
+  expect(modelsList().getAllByRole("option")).toHaveLength(1);
+  expect(modelsList().getByRole("option", { name: /other\/m2/ })).toBeInTheDocument();
+});
+
+it("搜索可只命中模型显示名", async () => {
+  installMocks();
+  seed();
+  const user = userEvent.setup();
+  renderPicker();
+
+  await user.type(screen.getByLabelText("搜索模型"), "Zero");
+  expect(modelsList().getAllByRole("option")).toHaveLength(1);
+  expect(modelsList().getByRole("option", { name: /relay\/m0/ })).toBeInTheDocument();
+});
+
+it("搜索忽略大小写且无结果时给出空态", async () => {
+  installMocks();
+  seed();
+  const user = userEvent.setup();
+  renderPicker();
+  const search = screen.getByLabelText("搜索模型");
+
+  await user.type(search, "RELAY");
+  expect(modelsList().getAllByRole("option")).toHaveLength(2);
+
+  await user.clear(search);
+  await user.type(search, "zzz");
+  expect(modelsList().queryAllByRole("option")).toHaveLength(0);
+  expect(screen.getByText("没有匹配的模型")).toBeInTheDocument();
+});
+
 it("键盘 ↑/↓ 移动模型高亮、Enter 应用、Esc 关闭", async () => {
   const { setModel, setThinkingLevel } = installMocks();
   seed();
@@ -573,6 +611,17 @@ it("桌面 300px 高视口中面板限高并允许滚动到默认按钮", () => 
     expect(within(panel).getByRole("button", { name: "设为新会话默认" })).toBeInTheDocument();
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+it("面板固定行不可被压缩", async () => {
+  installMocks();
+  seed();
+  renderPicker();
+  for (const id of ["model-panel-header", "model-panel-levels", "model-panel-footer"]) {
+    const row = screen.getByTestId(id);
+    expect(row.className).toContain("shrink-0");
+    expect(row).toBeVisible();
   }
 });
 

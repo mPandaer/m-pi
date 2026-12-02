@@ -380,7 +380,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
             className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-[var(--mpi-muted)] opacity-40"
           />
         ) : null}
-        <div className="flex shrink-0 items-start gap-2 border-b border-[var(--mpi-border)] px-3 py-2">
+        <div data-testid="model-panel-header" className="flex shrink-0 items-start gap-2 border-b border-[var(--mpi-border)] px-3 py-2">
           <div className="min-w-0">
             <h2 className="text-sm font-semibold tracking-tight">模型与思考级别</h2>
             <p className="truncate text-[11px] text-[var(--mpi-muted)]">
@@ -424,7 +424,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
                 onActivate={() => undefined}
               />
             </div>
-            <div className="shrink-0 border-t border-[var(--mpi-border)]">
+            <div data-testid="model-panel-levels" className="shrink-0 border-t border-[var(--mpi-border)]">
               <ThinkingSlider
                 ref={sliderRef}
                 key={currentModel === null ? null : modelIdentity(currentModel)}
@@ -437,7 +437,7 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
           </>
         )}
 
-        <div className="flex shrink-0 items-center gap-2 border-t border-[var(--mpi-border)] px-3 py-2">
+        <div data-testid="model-panel-footer" className="flex shrink-0 items-center gap-2 border-t border-[var(--mpi-border)] px-3 py-2">
           <button
             type="button"
             onClick={saveAsNewDefault}
