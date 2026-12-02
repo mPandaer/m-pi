@@ -1,8 +1,8 @@
 import { DisclosureIcon } from "./DisclosureIcon.js";
-import { memo, useCallback, useState } from "react";
+import { memo } from "react";
 import type { ChatEntry } from "@shared/session.js";
 import type { ChatRow } from "../lib/chat-rows.js";
-import { CopyButton, type CopyState } from "./CopyButton.js";
+import { CopyButton } from "./CopyButton.js";
 import { Markdown } from "./Markdown.js";
 import { ProcessEntryDetail, ProcessSummary } from "./ProcessSummary.js";
 import { ToolCard } from "./ToolCard.js";
@@ -18,27 +18,16 @@ export interface ChatEntryViewProps {
 }
 
 function UserBubble({ entry }: { entry: ChatEntry }) {
-  const [failed, setFailed] = useState(false);
-  const handleCopyStateChange = useCallback((state: CopyState) => setFailed(state === "failed"), []);
-
   return (
-    <article className="group relative ml-auto w-fit min-w-[5rem] max-w-[90%] rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2">
+    <article className="group relative ml-auto w-fit max-w-[90%] rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2">
       <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--mpi-strong)]">{entry.text}</div>
       <div
         data-testid="user-copy"
         className="absolute top-1/2 -translate-y-1/2 whitespace-nowrap opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
         style={{ right: "calc(100% + 6px)" }}
       >
-        <CopyButton text={entry.text} label="复制消息" onStateChange={handleCopyStateChange} />
+        <CopyButton text={entry.text} label="复制消息" />
       </div>
-      {failed ? (
-        <span
-          data-testid="copy-failure"
-          className="pointer-events-none absolute bottom-1 right-1 max-w-[calc(100%-0.5rem)] [overflow-wrap:anywhere] rounded border border-red-900/50 bg-red-950/90 px-1.5 py-0.5 text-xs text-red-300"
-        >
-          复制失败
-        </span>
-      ) : null}
     </article>
   );
 }

@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import type { SessionSummary } from "../src/shared/types.js";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { ensureProject, login, newSession, PROJECT_NAME, PROJECT_PATH } from "./helpers/workspace.js";
 
 test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
@@ -169,7 +169,23 @@ test("短消息正文不被复制按钮覆盖，键盘聚焦可见", async ({ pa
   await expect(copySlot).toHaveCSS("opacity", "1");
 });
 
-test("窄屏复制失败标签完整落在视口内且不撑宽气泡", async ({ page }) => {
+async function expectCopyFailureWithoutResizing(article: Locator): Promise<void> {
+  await expect(article).toBeVisible();
+  const bubbleBefore = (await article.boundingBox())!;
+  const copy = article.getByRole("button", { name: "复制消息" });
+  await copy.click();
+  await expect(copy).toHaveAttribute("data-state", "failed");
+  await expect(article.getByRole("status")).toHaveText("复制失败");
+  const icon = copy.locator('svg[data-icon="x"]');
+  await expect(icon).toBeVisible();
+  await expect(icon).toHaveClass(/\btext-red-300\b/);
+  await expect(icon).toBeInViewport({ ratio: 1 });
+  const bubbleAfter = (await article.boundingBox())!;
+  expect(bubbleAfter.width).toBe(bubbleBefore.width);
+  expect(bubbleAfter.height).toBe(bubbleBefore.height);
+}
+
+test("窄屏长消息的复制失败图标完整落在视口内且不改变气泡尺寸", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", {
@@ -195,27 +211,10 @@ test("窄屏复制失败标签完整落在视口内且不撑宽气泡", async ({
   const article = feed.locator("article").filter({ hasText: text });
   const secondArticle = feed.locator("article").filter({ hasText: secondText });
   await expect(secondArticle).toBeVisible();
-  const bubbleBefore = (await article.boundingBox())!;
-  await article.getByRole("button", { name: "复制消息" }).click();
-  const failure = feed.getByTestId("copy-failure");
-  await expect(failure).toBeVisible();
-  const box = (await failure.boundingBox())!;
-  expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(390);
-  const bubbleAfter = (await article.boundingBox())!;
-  expect(Math.abs(bubbleAfter.width - bubbleBefore.width)).toBeLessThan(1);
-  expect(bubbleAfter.height).toBe(bubbleBefore.height);
-  expect(box.x).toBeGreaterThanOrEqual(bubbleAfter.x);
-  expect(box.y).toBeGreaterThanOrEqual(bubbleAfter.y);
-  expect(box.x + box.width).toBeLessThanOrEqual(bubbleAfter.x + bubbleAfter.width);
-  expect(box.y + box.height).toBeLessThanOrEqual(bubbleAfter.y + bubbleAfter.height);
-  expect(box.y + box.height).toBeLessThan((await secondArticle.boundingBox())!.y);
-  // 假 pi 会在两条用户消息之间回复，也检查紧邻第一条气泡的行。
-  const nextRow = article.locator("xpath=ancestor::*[@data-chat-row-id][1]/following-sibling::*[1]");
-  expect(box.y + box.height).toBeLessThan((await nextRow.boundingBox())!.y);
+  await expectCopyFailureWithoutResizing(article);
 });
 
-test("窄屏单字消息的复制失败标签不会露出气泡", async ({ page }) => {
+test("窄屏单字消息的复制失败图标完整落在视口内且不改变气泡尺寸", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", {
@@ -234,16 +233,7 @@ test("窄屏单字消息的复制失败标签不会露出气泡", async ({ page 
   const article = page.getByTestId("chat-scroll").locator("article").filter({
     has: page.getByText("好", { exact: true }),
   });
-  await expect(article).toBeVisible();
-  const bubbleBefore = (await article.boundingBox())!;
-  await article.getByRole("button", { name: "复制消息" }).click();
-  const failure = article.getByTestId("copy-failure");
-  await expect(failure).toBeVisible();
-  const chip = (await failure.boundingBox())!;
-  const bubble = (await article.boundingBox())!;
-  expect(chip.x).toBeGreaterThanOrEqual(bubble.x);
-  expect(chip.x + chip.width).toBeLessThanOrEqual(bubble.x + bubble.width);
-  expect(bubble.width).toBe(bubbleBefore.width);
+  await expectCopyFailureWithoutResizing(article);
 });
 
 test("强制色模式下输入框可见键盘焦点", async ({ page, browserName }) => {
