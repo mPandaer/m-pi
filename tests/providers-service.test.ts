@@ -9,6 +9,7 @@ import type { PiCatalogLoad } from "../src/server/providers/pi-catalog.js";
 import {
   createProviderService,
   type ProviderProbe,
+  type ProviderService,
   type ProviderSessionManager,
 } from "../src/server/providers/service.js";
 import * as providerState from "../src/server/providers/state.js";
@@ -51,6 +52,11 @@ function makeService(options: {
   });
 }
 
+async function confirmTakeover(service: ProviderService) {
+  const preview = await service.takeover({ dryRun: true });
+  return service.takeover({ revision: preview.file.revision, planHash: preview.planHash });
+}
+
 const relayProvider = {
   name: "Relay",
   baseUrl: "http://x/v1",
@@ -63,7 +69,7 @@ it("absent → 创建配置；unmanaged → 接管后 managed 且有备份", asy
   let overview = await service.getOverview();
   expect(overview.file.state).toBe("absent");
 
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   overview = await service.getOverview();
   expect(overview.file.state).toBe("managed");
   expect(overview.backups).toHaveLength(0); // 没有原文件，不备份
@@ -77,13 +83,13 @@ it("unmanaged 的 dry-run 列出 dropped，真实接管前备份", async () => {
   const service = makeService();
   const preview = await service.takeover({ dryRun: true, revision: null });
   expect(preview.dropped).toContain("providers.relay.compat");
-  await service.takeover({ dryRun: false, revision: null });
+  await service.takeover({ revision: preview.file.revision, planHash: preview.planHash });
   expect((await service.getOverview()).backups[0]?.reason).toBe("takeover");
 });
 
 it("外部修改后进入 drift，接管被拒绝", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const before = readFileSync(file, "utf8");
   writeFileSync(file, before.replace("\"providers\"", "\"providers\" "));
   expect((await service.getOverview()).file.state).toBe("drift");
@@ -115,7 +121,7 @@ it("接管保留自定义 $schema，丢弃内置覆盖与未知字段", async ()
   expect(preview.dropped).toContain("providers.relay.compat");
   expect(preview.overrides).toEqual(["anthropic"]);
 
-  await service.takeover({ dryRun: false, revision: null });
+  await service.takeover({ revision: preview.file.revision, planHash: preview.planHash });
   const written = JSON.parse(readFileSync(file, "utf8")) as {
     $schema: string;
     providers: Record<string, Record<string, unknown>>;
@@ -138,10 +144,10 @@ it("接管保留自定义 $schema，丢弃内置覆盖与未知字段", async ()
 
 it("已接管时重复 takeover 不备份也不改写", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const before = readFileSync(file, "utf8");
 
-  const preview = await service.takeover({ dryRun: false, revision: null });
+  const preview = await confirmTakeover(service);
   expect(preview.file.state).toBe("managed");
   expect(readFileSync(file, "utf8")).toBe(before);
   expect(await service.listBackups()).toEqual([]);
@@ -161,7 +167,7 @@ it("getProvider 与 getProviderNames 只在已接管时标记名称", async () =
   expect(await service.getProvider("relay")).toMatchObject({ id: "relay", name: "Relay" });
   expect(await service.getProvider("missing")).toBeNull();
 
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const names = await service.getProviderNames();
   expect([...names]).toEqual([["relay", "Relay"], ["bare", "bare"]]);
 });
@@ -178,7 +184,7 @@ it("外部供应商来自可用集合；探针失败只保留核心清单并警�
       ]),
     },
   });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
 
   const overview = await service.getOverview();
   // 探针会读到同一个 models.json，自定义供应商不能因此被当成内置覆盖丢掉。
@@ -198,7 +204,7 @@ it("外部供应商来自可用集合；探针失败只保留核心清单并警�
 
 it("getOverview 从 state 读取 sources，drift 时清空", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
 
   const sources: ProviderSources = { relay: { m1: { contextWindow: "models-dev" } } };
   const state = readStateFile(providersStatePath(config));
@@ -215,7 +221,7 @@ it("getOverview 从 state 读取 sources，drift 时清空", async () => {
 
 it("状态文件丢失时 managed 指纹未知，不算 drift", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   rmSync(providersStatePath(config), { force: true });
   expect((await service.getOverview()).file.state).toBe("managed");
 });
@@ -223,7 +229,7 @@ it("状态文件丢失时 managed 指纹未知，不算 drift", async () => {
 it("还原前备份当前文件，非法名称与缺失备份被拒绝", async () => {
   const original = JSON.stringify({ providers: { relay: relayProvider } });
   const service = makeService({ fileText: original });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
 
   const takeoverBackup = (await service.listBackups())
     .find((backup) => backup.reason === "takeover");
@@ -277,14 +283,14 @@ async function serviceWithBaseProvider(
     probe,
     manager,
   });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   return { service, revision };
 }
 
 it("保存成功返回新 revision，并回写 sources", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   const sources: ProviderSources = { myrelay: { m1: { contextWindow: "provider" } } };
   const result = await service.create(myrelayProvider, revision, sources);
@@ -319,7 +325,7 @@ it("回读失败：字面量 key 自动还原；引用型 key 保留并给警告
 it("首次保存自定义供应商回读失败：还原接管创建的空文件", async () => {
   const probe = mutableProbe();
   const service = makeService({ fileText: null, probe });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const original = readFileSync(file);
   const revision = (await service.getOverview()).file.revision!;
 
@@ -351,7 +357,7 @@ it("探针抛错时按字面量/引用 key 分类，不静默成功", async () =
 
 it("保存前校验所有供应商，错误返回 validation-failed 与 issues", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   await expect(service.create({ ...myrelayProvider, id: "openai" }, revision))
     .rejects.toMatchObject({ code: "validation-failed", details: expect.any(Array) });
@@ -374,7 +380,7 @@ it("拒绝新建或改名为目录路由保留的 builtin 标识，且不写盘"
 it("已有 builtin 自定义条目仍可读取、接管、编辑或改为其他标识", async () => {
   const service = makeService({ fileText: JSON.stringify({ providers: { builtin: relayProvider } }) });
   expect(await service.getProvider("builtin")).toMatchObject({ id: "builtin", kind: "custom", models: [{ id: "m1" }] });
-  await service.takeover();
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   const edited = await service.update("builtin", { ...myrelayProvider, id: "builtin", name: "Existing" }, revision);
   expect(await service.getProvider("builtin")).toMatchObject({ name: "Existing" });
@@ -385,7 +391,7 @@ it("已有 builtin 自定义条目仍可读取、接管、编辑或改为其他�
 
 it("update 替换同 id，缺失 404；remove 允许清空 providers", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   let revision = (await service.getOverview()).file.revision!;
   await service.create(myrelayProvider, revision);
   revision = (await service.getOverview()).file.revision!;
@@ -408,7 +414,7 @@ it("update 替换同 id，缺失 404；remove 允许清空 providers", async () 
 
 it("remove 同时删除该供应商的 sources", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   const sources: ProviderSources = { myrelay: { m1: { contextWindow: "provider" } } };
   await service.create(myrelayProvider, revision, sources);
@@ -428,7 +434,7 @@ it("返回受影响的运行中会话", async () => {
     ],
   } as unknown as ProviderSessionManager;
   const service = makeService({ fileText: null, manager });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   const result = await service.create(myrelayProvider, revision);
   expect(result.affectedSessions.sort()).toEqual(["s1", "s3"]);
@@ -436,7 +442,7 @@ it("返回受影响的运行中会话", async () => {
 
 it("外部修改后保存返回 409，不覆盖", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const stale = (await service.getOverview()).file.revision!;
   writeFileSync(file, readFileSync(file, "utf8").replace("\"providers\"", "\"providers\" "));
   await expect(service.create(myrelayProvider, stale)).rejects.toMatchObject({ code: "drift" });
@@ -445,7 +451,7 @@ it("外部修改后保存返回 409，不覆盖", async () => {
 
 it("两个并发保存只有一个成功", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   const providerA = { ...myrelayProvider, id: "relaya" };
   const providerB = { ...myrelayProvider, id: "relayb" };
@@ -473,7 +479,7 @@ it("还原回读失败时用 before-restore 备份回滚", async () => {
     fileText: JSON.stringify({ providers: { legacy } }),
     probe,
   });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const managedText = readFileSync(file, "utf8");
   const takeoverBackup = (await service.listBackups())
     .find((backup) => backup.reason === "takeover")!;
@@ -491,7 +497,7 @@ it("还原回读失败时用 before-restore 备份回滚", async () => {
 it("drift 时 overwrite 用完整列表覆盖并留 overwrite-external 备份", async () => {
   const probe = mutableProbe(["relay/m1"]);
   const service = makeService({ fileText: null, probe });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const baseRevision = (await service.getOverview()).file.revision!;
   await service.create(
     { ...myrelayProvider, id: "relay", apiKey: "sk-test" },
@@ -523,7 +529,7 @@ it("drift 时 overwrite 用完整列表覆盖并留 overwrite-external 备份", 
 
 it("非 drift 状态 overwrite 返回 409 conflict；旧 revision 也拒绝", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   await expect(service.overwrite([myrelayProvider], revision))
     .rejects.toMatchObject({ code: "conflict" });
@@ -538,7 +544,7 @@ it("非 drift 状态 overwrite 返回 409 conflict；旧 revision 也拒绝", as
 it("overwrite 回读失败时还原 drift 文件与状态", async () => {
   const probe = mutableProbe(["relay/m1"]);
   const service = makeService({ fileText: null, probe });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   await service.create({ ...myrelayProvider, id: "relay", apiKey: "sk-test" }, revision);
 
@@ -557,7 +563,7 @@ it("overwrite 回读失败时还原 drift 文件与状态", async () => {
 
 it("update 改标识会迁移供应商与 sources", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   await service.create(myrelayProvider, revision, {
     myrelay: { m1: { contextWindow: "provider" } },
@@ -580,7 +586,7 @@ it("update 改标识会迁移供应商与 sources", async () => {
 
 it("update 改标识时请求里的 sources 覆盖迁移后的来源", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   await service.create(myrelayProvider, revision, {
     myrelay: { m1: { contextWindow: "provider" } },
@@ -600,7 +606,7 @@ it("update 改标识时请求里的 sources 覆盖迁移后的来源", async () 
 
 it("update 改标识冲突或非法返回 validation-failed", async () => {
   const service = makeService({ fileText: null });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   let revision = (await service.getOverview()).file.revision!;
   await service.create({ ...myrelayProvider, id: "relaya" }, revision);
   revision = (await service.getOverview()).file.revision!;
@@ -646,7 +652,7 @@ it("takeover 回读成功：写盘后保持 managed", async () => {
   writeFileSync(file, original);
   const service = makeService({ probe: mutableProbe(["relay/m1"]) });
 
-  const preview = await service.takeover({ dryRun: false, revision: null });
+  const preview = await confirmTakeover(service);
   expect(preview.file.state).toBe("managed");
   expect(readFileSync(file, "utf8")).toContain("\"$m-pi\"");
   expect((await service.getOverview()).file.state).toBe("managed");
@@ -665,7 +671,7 @@ it("takeover 回读失败（字面量 key）时还原接管前文件", async () 
   writeFileSync(file, original);
   const service = makeService({ probe: mutableProbe() });
 
-  await expect(service.takeover({ dryRun: false, revision: null }))
+  await expect(confirmTakeover(service))
     .rejects.toMatchObject({
       code: "readback-failed",
       details: { providers: ["legacy"], missing: ["legacy/m1"] },
@@ -717,7 +723,7 @@ it("create 已存在的 id 返回 409 conflict，不覆盖原配置", async () =
 it("overwrite 清除外部修改前的旧 sources", async () => {
   const probe = mutableProbe(["relay/m1"]);
   const service = makeService({ fileText: null, probe });
-  await service.takeover({ dryRun: false, revision: null });
+  await confirmTakeover(service);
   const revision = (await service.getOverview()).file.revision!;
   const provider = { ...myrelayProvider, id: "relay", apiKey: "sk-test" };
   await service.create(provider, revision, {
@@ -783,7 +789,7 @@ function opencodeCatalog(baseUrl = "https://opencode.ai/zen/v1"): PiCatalogLoad 
 
 it("目录提供 opencode 时，创建只写 apiKey，概览用目录补齐且 models 为空", async () => {
   const service = makeService({ builtinCatalog: () => opencodeCatalog(), probe: opencodeProbe });
-  const { file: { revision } } = await service.takeover();
+  const { file: { revision } } = await confirmTakeover(service);
   await service.create({ id: "opencode", kind: "builtin", apiKey: "$K" }, revision!);
 
   const entry = JSON.parse(readFileSync(file, "utf8")).providers.opencode;
@@ -812,7 +818,7 @@ it("手工预置的 opencode 覆盖只更新 apiKey，写回文件仍带原有 m
 
 it("状态文件记录 opencode 为 builtin，外部手改造成 drift 后仍判为 builtin", async () => {
   const service = makeService();
-  await service.takeover();
+  await confirmTakeover(service);
   const path = providersStatePath(config);
   writeStateFileAtomic(path, { ...readStateFile(path), kinds: { opencode: "builtin" } });
   writeFileSync(file, JSON.stringify({
@@ -870,7 +876,7 @@ it("内置创建拒绝目录字段、不存在的 id 和只支持订阅登录的
     if (catalog.available) catalog.providers.push({ id: "openai-codex", fromStore: false, models: [] });
     return catalog;
   } });
-  const { file: { revision } } = await service.takeover();
+  const { file: { revision } } = await confirmTakeover(service);
   const before = readFileSync(file, "utf8");
   const entry = { id: "opencode", kind: "builtin", apiKey: "$K" } as const;
   for (const extra of [{ api: "openai-completions" }, { models: [] }, { advanced: {} }]) {
@@ -888,7 +894,7 @@ it("内置创建拒绝目录字段、不存在的 id 和只支持订阅登录的
 it("删除内置覆盖先备份；目录缺失或 revision 不符时不删除身份", async () => {
   let catalog = opencodeCatalog();
   const service = makeService({ builtinCatalog: () => catalog, probe: opencodeProbe });
-  const { file: { revision } } = await service.takeover();
+  const { file: { revision } } = await confirmTakeover(service);
   const saved = await service.create({ id: "opencode", kind: "builtin", apiKey: "$K" }, revision!);
   const before = readFileSync(file, "utf8");
   const statePath = providersStatePath(config);
@@ -904,6 +910,31 @@ it("删除内置覆盖先备份；目录缺失或 revision 不符时不删除身
   expect(await service.listBackups()).toContainEqual(expect.objectContaining({ reason: "save", size: Buffer.byteLength(before) }));
 });
 
+it("接管确认必须匹配同一文件的试运行计划，目录变化时返回新的丢弃清单", async () => {
+  const original = JSON.stringify({ providers: { opencode: { apiKey: "$K" } } });
+  let catalog = opencodeCatalog();
+  const service = makeService({ fileText: original, builtinCatalog: () => catalog });
+  const preview = await service.takeover({ dryRun: true });
+  expect(preview.overrides).toEqual([]);
+  expect(preview.planHash).toEqual(expect.any(String));
+  const originalConfirm = { revision: preview.file.revision, planHash: preview.planHash };
+  await expect(service.takeover({ revision: originalConfirm.revision })).rejects.toMatchObject({
+    statusCode: 409, code: "takeover-preview-changed", details: preview,
+  });
+  catalog = { available: false, reason: "test" };
+  const changed = await service.takeover({ dryRun: true });
+  expect(changed.file.revision).toBe(preview.file.revision);
+  expect(changed.overrides).toEqual(["opencode"]);
+  expect(changed.planHash).not.toBe(preview.planHash);
+  await expect(service.takeover(originalConfirm)).rejects.toMatchObject({
+    statusCode: 409, code: "takeover-preview-changed", details: changed,
+  });
+  expect(readFileSync(file, "utf8")).toBe(original);
+  expect(await service.listBackups()).toEqual([]);
+  await service.takeover({ revision: changed.file.revision, planHash: changed.planHash });
+  expect(JSON.parse(readFileSync(file, "utf8")).providers).toEqual({});
+});
+
 it("接管保留已识别内置覆盖，试运行列出丢弃的目录及高级字段", async () => {
   const service = makeService({
     fileText: JSON.stringify({ providers: {
@@ -916,7 +947,7 @@ it("接管保留已识别内置覆盖，试运行列出丢弃的目录及高级�
   const preview = await service.takeover({ dryRun: true });
   expect(preview.dropped).toEqual(["providers.opencode.models", "providers.opencode.headers"]);
   expect(preview.overrides).toEqual(["anthropic"]);
-  const result = await service.takeover({ revision: preview.file.revision });
+  const result = await service.takeover({ revision: preview.file.revision, planHash: preview.planHash });
   expect(result.file.state).toBe("managed");
   expect(JSON.parse(readFileSync(file, "utf8")).providers).toEqual({ opencode: { apiKey: "$K" } });
   expect(readStateFile(providersStatePath(config)).kinds).toEqual({ opencode: "builtin" });
@@ -925,7 +956,7 @@ it("接管保留已识别内置覆盖，试运行列出丢弃的目录及高级�
 it("处理 drift 时不把过期的目录默认值写成覆盖，也不允许伪造自定义身份", async () => {
   let catalog = opencodeCatalog();
   const service = makeService({ builtinCatalog: () => catalog, probe: opencodeProbe });
-  const { file: { revision } } = await service.takeover();
+  const { file: { revision } } = await confirmTakeover(service);
   await service.create({ id: "opencode", kind: "builtin", apiKey: "$K" }, revision!);
   const raw = { apiKey: "$EXTERNAL", compat: { mode: "external" }, name: "外部命名" };
   const driftText = JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: raw } });
@@ -942,7 +973,7 @@ it("处理 drift 时不把过期的目录默认值写成覆盖，也不允许伪
 
 it.each(["literal", "$K", "!key-command"])("内置 Key %s 回读失败时一律回滚文件和身份", async (apiKey) => {
   const service = makeService({ builtinCatalog: () => opencodeCatalog() });
-  const { file: { revision } } = await service.takeover();
+  const { file: { revision } } = await confirmTakeover(service);
   const original = readFileSync(file);
   await expect(service.create({ id: "opencode", kind: "builtin", apiKey }, revision!))
     .rejects.toMatchObject({ statusCode: 422, code: "readback-failed", details: { missing: ["opencode/*"] } });
@@ -959,7 +990,7 @@ it("内置回读期间外部改写文件时不覆盖外部内容", async () => {
       return new Set<string>();
     } },
   });
-  const { file: { revision } } = await service.takeover();
+  const { file: { revision } } = await confirmTakeover(service);
   await expect(service.create({ id: "opencode", kind: "builtin", apiKey: "literal" }, revision!))
     .rejects.toMatchObject({ statusCode: 409, code: "drift" });
   expect(readFileSync(file, "utf8")).toBe(changedText);
@@ -989,7 +1020,7 @@ it.each(["openai-codex", "unknown-auth"])("只读内置 %s 不能通过直接删
       return catalog;
     },
   });
-  await service.takeover();
+  await confirmTakeover(service);
   const statePath = providersStatePath(config);
   // 先保留实际指纹，再制造不改动条目的 drift。
   const state = readStateFile(statePath);
@@ -1036,7 +1067,9 @@ it("目录不可用时接管不得剥离已确认内置的原有字段", async (
   const path = providersStatePath(config);
   writeStateFileAtomic(path, { ...readStateFile(path), kinds: { opencode: "builtin" } });
   const before = readFileSync(path, "utf8");
-  await expect(service.takeover()).rejects.toMatchObject({ statusCode: 409, code: "builtin-catalog-unavailable" });
+  for (const dryRun of [true, false]) {
+    await expect(service.takeover({ dryRun })).rejects.toMatchObject({ statusCode: 409, code: "builtin-catalog-unavailable" });
+  }
   expect(readFileSync(file, "utf8")).toBe(original);
   expect(readFileSync(path, "utf8")).toBe(before);
   expect(await service.listBackups()).toEqual([]);
@@ -1047,7 +1080,7 @@ it.each(["接管", "还原"])("%s只更新自定义条目时不要求回读未�
   const fileText = JSON.stringify({ providers: { opencode: raw, relay: relayProvider } });
   const service = makeService({ fileText, builtinCatalog: () => opencodeCatalog() });
   if (operation === "接管") {
-    await service.takeover();
+    await confirmTakeover(service);
   } else {
     const backup = backupCurrentFile();
     writeFileSync(file, JSON.stringify({ providers: { opencode: raw } }));
@@ -1079,7 +1112,7 @@ it("回读可见内置模型也不能确认被外部改写的保存", async () =
       return new Set(["opencode/m1"]);
     } },
   });
-  const { file: { revision } } = await service.takeover();
+  const { file: { revision } } = await confirmTakeover(service);
   await expect(service.create({ id: "opencode", kind: "builtin", apiKey: "$K" }, revision!))
     .rejects.toMatchObject({ statusCode: 409, code: "drift" });
   expect(readFileSync(file, "utf8")).toBe(external);
@@ -1136,7 +1169,7 @@ it.each(["保存", "初始接管", "还原"])("%s写入状态失败时回滚配�
   const original = '{ "providers": {} }\r\n';
   const probe = { probeAvailableModels: vi.fn(async () => new Set(["opencode/m1"])) };
   const service = makeService({ builtinCatalog: () => opencodeCatalog(), probe });
-  const { file: { revision } } = await service.takeover();
+  const { file: { revision } } = await confirmTakeover(service);
   let backup: string | undefined;
   if (operation === "还原") {
     writeFileSync(file, JSON.stringify({ providers: { opencode: { apiKey: "$K" } } }));
@@ -1173,7 +1206,7 @@ it.each(["保存", "初始接管", "还原"])("%s写入状态失败时回滚配�
 
 it("状态文件写入失败时不覆盖已改变的配置，并报告冲突", async () => {
   const service = makeService({ builtinCatalog: () => opencodeCatalog() });
-  const { file: { revision } } = await service.takeover();
+  const { file: { revision } } = await confirmTakeover(service);
   const original = readFileSync(file);
   const external = '{ "providers": {}, "external": true }';
   const writer = vi.spyOn(providerState, "writeStateFileAtomic").mockImplementationOnce(() => {
@@ -1249,7 +1282,7 @@ it.each(["接管", "还原"])("%s允许实际改动的、由环境提供凭据�
     builtinCatalog: () => opencodeCatalog(), probe: opencodeProbe,
   });
   if (action === "接管") {
-    await service.takeover();
+    await confirmTakeover(service);
   } else {
     const backup = backupCurrentFile();
     writeFileSync(file, JSON.stringify({ providers: { opencode: { baseUrl: "https://current.example/v1" } } }));
@@ -1357,7 +1390,7 @@ it("目录不可用时接管仍按 V1 丢弃仅由旧保留清单识别的条目
   const service = makeService({ fileText: JSON.stringify({ providers: { moonshot: null } }) });
   const preview = await service.takeover({ dryRun: true });
   expect(preview.overrides).toEqual(["moonshot"]);
-  await service.takeover({ revision: preview.file.revision });
+  await service.takeover({ revision: preview.file.revision, planHash: preview.planHash });
   expect(JSON.parse(readFileSync(file, "utf8")).providers).toEqual({});
 });
 
@@ -1372,7 +1405,7 @@ it("目录不可用且无 kinds 时接管整条丢弃 opencode 并保留有效�
 
   const preview = await service.takeover({ dryRun: true });
   expect(preview.overrides).toEqual(["opencode"]);
-  const result = await service.takeover({ revision: preview.file.revision });
+  const result = await service.takeover({ revision: preview.file.revision, planHash: preview.planHash });
   expect(result.file.state).toBe("managed");
   expect(result.overrides).toEqual(["opencode"]);
   expect(JSON.parse(readFileSync(file, "utf8")).providers).toEqual({ relay: relayProvider });

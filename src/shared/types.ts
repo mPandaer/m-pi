@@ -32,4 +32,4 @@ export type ApiErrorCode =
   | "invalid-path" | "project-exists" | "not-found" | "internal"
   | "validation-failed" | "drift" | "readback-failed" | "upstream-error"
   | "builtin-catalog-unavailable" | "builtin-unknown-provider" | "builtin-unsupported-auth"
-  | "file-invalid" | "not-managed" | "conflict";
+  | "file-invalid" | "not-managed" | "conflict" | "takeover-preview-changed";

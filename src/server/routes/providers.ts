@@ -241,9 +241,11 @@ export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRoute
     const body = readBody(request.body);
     const dryRun = optionalBoolean(body, "dryRun");
     const revision = optionalRevision(body);
+    const planHash = optionalString(body, "planHash");
     return service.takeover({
       ...(dryRun === undefined ? {} : { dryRun }),
       ...(revision === undefined ? {} : { revision }),
+      ...(planHash === undefined ? {} : { planHash }),
     });
   });
 

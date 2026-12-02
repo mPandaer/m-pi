@@ -18,7 +18,7 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, readonly details?: unknown) {
     super(message);
     this.name = "ApiError";
     this.status = status;
@@ -27,7 +27,7 @@ export class ApiError extends Error {
 }
 
 interface ErrorPayload {
-  error?: { code?: unknown; message?: unknown };
+  error?: { code?: unknown; message?: unknown; details?: unknown };
 }
 
 function isErrorPayload(value: unknown): value is ErrorPayload {
@@ -46,16 +46,18 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   if (!response.ok) {
     let code = "http-error";
     let message = `请求失败（HTTP ${response.status}）`;
+    let details: unknown;
     try {
       const payload: unknown = await response.json();
       if (isErrorPayload(payload) && payload.error) {
         if (typeof payload.error.code === "string") code = payload.error.code;
         if (typeof payload.error.message === "string") message = payload.error.message;
+        details = payload.error.details;
       }
     } catch {
       // 响应体不是 JSON，保留默认错误文案。
     }
-    throw new ApiError(response.status, code, message);
+    throw new ApiError(response.status, code, message, details);
   }
 
   if (response.status === 204) return undefined as T;
@@ -109,6 +111,7 @@ export function fetchProvider(id: string): Promise<ProviderConfig> {
 export interface TakeoverProvidersInput {
   dryRun?: boolean;
   revision?: string | null;
+  planHash?: string;
 }
 
 /** `dryRun` 时只返回将被丢弃的字段，不写入文件。 */

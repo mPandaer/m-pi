@@ -79,6 +79,7 @@ export interface ProviderServiceOptions {
 export interface TakeoverInput {
   dryRun?: boolean;
   revision?: string | null;
+  planHash?: string;
 }
 
 export interface ProviderService {
@@ -640,14 +641,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       // 试运行也要暴露校验问题；真实接管更要在写盘前拒绝。
       validateAll(normalized.providers.filter((provider) => provider.kind === "custom"),
         new Set(Object.keys(parsed.providers)), builtinProviders);
-      if (dryRun) {
-        return {
-          file: current.info,
-          dropped: normalized.dropped,
-          overrides: normalized.overrides,
-        };
-      }
-
       const original = parsed.providers;
       const { text, kinds } = assembleProvidersForWrite(
         normalized.providers.map((provider) => provider.kind === "builtin"
@@ -659,6 +652,15 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const changed = gateBuiltinChanges(original, providerEntries(next), previousKinds, builtinProviders, {
         nextKinds: kinds, raw: "takeover",
       });
+      const { dropped, overrides } = normalized;
+      const preview = {
+        file: current.info, dropped, overrides,
+        planHash: hashText(JSON.stringify([current.info.revision, text, dropped, overrides, kinds])),
+      };
+      if (dryRun) return preview;
+      if (revision !== current.info.revision || input.planHash !== preview.planHash) {
+        throw new HttpError(409, "takeover-preview-changed", "接管方案已变更，请确认新的预览", preview);
+      }
       const backupPath = backupModelsFile(file, backupDir, "takeover", now());
       const rollback = commitModelsFile(current.info.revision, backupPath, text, kinds);
 

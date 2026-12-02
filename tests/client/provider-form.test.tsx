@@ -222,9 +222,11 @@ it("unmanaged 接管先 dry-run，确认后再次写入", async () => {
   };
   const preview: TakeoverPreview = {
     file: unmanaged.file,
+    planHash: "plan-1",
     dropped: ["providers.anthropic.baseUrl"],
     overrides: ["anthropic"],
   };
+  const updatedPreview = { ...preview, planHash: "plan-2", dropped: ["providers.anthropic.headers"] };
   const fetchMock = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (input, init) => {
@@ -235,8 +237,12 @@ it("unmanaged 接管先 dry-run，确认后再次写入", async () => {
             ? input.href
             : input.url;
       if (url === "/api/providers/takeover") {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { dryRun?: boolean };
-        return jsonResponse(body.dryRun === true ? preview : preview);
+        const body = JSON.parse(String(init?.body ?? "{}")) as { dryRun?: boolean; planHash?: string };
+        if (body.dryRun) return jsonResponse(preview);
+        if (body.planHash === preview.planHash) return jsonResponse({ error: {
+          code: "takeover-preview-changed", message: "接管方案已变更", details: updatedPreview,
+        } }, 409);
+        return jsonResponse(updatedPreview);
       }
       return jsonResponse(unmanaged);
     });
@@ -253,11 +259,13 @@ it("unmanaged 接管先 dry-run，确认后再次写入", async () => {
   const first = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as {
     dryRun?: boolean;
   };
-  const second = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
-    dryRun?: boolean;
-  };
+  const request = (index: number) => JSON.parse(String(fetchMock.mock.calls[index][1]?.body));
   expect(first.dryRun).toBe(true);
-  expect(second.dryRun).toBe(false);
+  expect(request(1)).toEqual({ dryRun: false, revision: "sha256:x", planHash: "plan-1" });
+  expect(await screen.findByText("providers.anthropic.headers")).toBeInTheDocument();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  await userEvent.click(screen.getByRole("button", { name: "接管并丢弃这些内容" }));
+  expect(request(2)).toEqual({ dryRun: false, revision: "sha256:x", planHash: "plan-2" });
   fetchMock.mockRestore();
 });
 

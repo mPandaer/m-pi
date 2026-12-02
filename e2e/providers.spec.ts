@@ -208,8 +208,14 @@ test("外部修改后出现 drift 横幅，可覆盖恢复管理状态", async (
   // 确保有 m-pi 管理的文件（前面的用例不保证执行顺序）。
   let data = await overview(page);
   if (data.file.state !== "managed" && data.file.state !== "drift") {
+    const preview = await page.request.post("/api/providers/takeover", {
+      data: { dryRun: true, revision: data.file.revision },
+      headers: { origin: ORIGIN },
+    });
+    expect(preview.ok()).toBeTruthy();
+    const { planHash } = await preview.json();
     const takeover = await page.request.post("/api/providers/takeover", {
-      data: { dryRun: false, revision: data.file.revision },
+      data: { dryRun: false, revision: data.file.revision, planHash },
       headers: { origin: ORIGIN },
     });
     expect(takeover.ok()).toBeTruthy();

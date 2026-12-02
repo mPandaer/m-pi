@@ -165,6 +165,8 @@ export interface ProvidersResponse {
 
 export interface TakeoverPreview {
   file: ProviderFileInfo;
+  /** 非空文件试运行的方案指纹，确认时与文件 revision 一起提交。 */
+  planHash?: string;
   /** 接管时将丢弃的字段路径。 */
   dropped: string[];
   /** 整条被丢弃的内置/扩展供应商覆盖条目。 */

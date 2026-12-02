@@ -353,18 +353,20 @@ export function ProviderSettings({
   }
 
   async function confirmTakeover(): Promise<void> {
-    if (!canWrite) return;
+    if (!canWrite || takeover === null) return;
     setActionError(null);
     try {
       await takeoverProviders({
         dryRun: false,
-        revision: overview.file.revision,
+        revision: takeover.file.revision,
+        planHash: takeover.planHash,
       });
       setTakeover(null);
       reload();
     } catch (takeoverError) {
       setActionError(errorMessage(takeoverError));
-      setTakeover(null);
+      setTakeover(takeoverError instanceof ApiError && takeoverError.code === "takeover-preview-changed"
+        ? takeoverError.details as TakeoverPreview ?? null : null);
     }
   }
 
