@@ -184,7 +184,7 @@ pi 目录与 models.dev 都按「同一个模型」查，而不是精确 id。�
 3. **models.dev**（沿用 v1 缓存，TTL 7 天）。
 4. **pi 默认**：`contextWindow 128000`、`maxTokens 16384`，`input` 不填。
 
-同一目录按归一化 id 逐字段投票，每个供应商每字段一票。重复值只算一票；同一供应商的值自相矛盾时，该字段留空并记 warning。否则采用唯一最高票，不要求过半；最高票并列时也留空并记 warning（不猜）。缺失字段继续尝试下一个来源。
+同一目录按归一化 id 逐字段投票，每个供应商每字段一票。输入模态比较 `text` 和 `image` 的成员关系，不比较顺序；价格按各字段值比较，不比较键的顺序。重复值只算一票；同一供应商的值自相矛盾时，该字段留空并记 warning。否则采用唯一最高票，不要求过半；最高票并列时也留空并记 warning（不猜）。缺失字段继续尝试下一个来源。
 
 **档位（`thinkingLevelMap`）不从目录照搬。** pi 目录里的 map 带具体厂商语义（如 anthropic 的 `{"off": null, "xhigh": "xhigh", "max": "max"}`，`off: null` 是 Claude 的 `forceAdaptiveThinking` 行为）。照搬到中转站会隐藏 `off`、并可能发出对方不接受的 effort 值。规则：
 

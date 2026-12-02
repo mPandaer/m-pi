@@ -126,14 +126,18 @@ export function createVoteAccumulator(): VoteAccumulator {
   return {
     add(field, vendor, value) {
       if (value === undefined) return;
+      // 输入模态按集合计票，固定输出 text、image 顺序。
+      const ballot = field === "input" && Array.isArray(value)
+        ? (["text", "image"] as const).filter((modality) => value.includes(modality))
+        : value;
       let votes = fields.get(field);
       if (votes === undefined) {
         votes = { byVendor: new Map(), conflictingVendor: false };
         fields.set(field, votes);
       }
       if (!votes.byVendor.has(vendor)) {
-        votes.byVendor.set(vendor, value);
-      } else if (!isDeepStrictEqual(votes.byVendor.get(vendor), value)) {
+        votes.byVendor.set(vendor, ballot);
+      } else if (!isDeepStrictEqual(votes.byVendor.get(vendor), ballot)) {
         votes.conflictingVendor = true;
       }
     },

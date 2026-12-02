@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { createModelsDevCatalog } from "../src/server/providers/catalog.js";
+import { createModelsDevCatalog, createVoteAccumulator } from "../src/server/providers/catalog.js";
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -58,4 +58,21 @@ it("models.dev 的 2/1/1 投票采用唯一最高票，不要求过半", async (
   expect(await catalog.lookup("m1")).toEqual({
     values: { contextWindow: 1_000_000 }, ambiguous: false, ambiguousFields: [],
   });
+});
+
+it.each(["vendor-a", "vendor-b"])("createVoteAccumulator 不因 %s 的输入模态顺序不同而产生歧义", (vendor) => {
+  const votes = createVoteAccumulator();
+  votes.add("input", "vendor-a", ["image", "text"]);
+  votes.add("input", vendor, ["text", "image"]);
+  expect(votes.finish()).toEqual({
+    values: { input: ["text", "image"] }, ambiguous: false, ambiguousFields: [],
+  });
+});
+
+it("createVoteAccumulator 按价格字段值而不是属性顺序计票", () => {
+  const votes = createVoteAccumulator();
+  const cost = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 };
+  votes.add("cost", "vendor-a", cost);
+  votes.add("cost", "vendor-b", { cacheWrite: 0, cacheRead: 0, output: 2, input: 1 });
+  expect(votes.finish()).toEqual({ values: { cost }, ambiguous: false, ambiguousFields: [] });
 });
