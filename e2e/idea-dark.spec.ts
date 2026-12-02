@@ -400,3 +400,26 @@ test("中等桌面：拖动侧栏后普通与虚拟聊天列的左右边缘对�
   await drag(-55);
   await checkEdges();
 });
+
+for (const viewport of [{ width: 1280, height: 820 }, { width: 390, height: 780 }]) {
+  test(`上下文环 tooltip 在 ${viewport.width}px 下落在输入区上方且在视口内`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await login(page);
+    // 窄屏的项目与会话在抽屉里，先打开才能添加项目、新建会话。
+    const drawerOpener = page.getByRole("button", { name: "打开项目列表" });
+    if (await drawerOpener.count() > 0) await drawerOpener.click();
+    await ensureProject(page);
+    await newSession(page);
+    const ring = page.getByTestId("context-ring");
+    await expect(ring).toBeVisible({ timeout: 10_000 });
+    await ring.click();
+    const tooltip = page.getByRole("tooltip");
+    await expect(tooltip).toBeVisible();
+    const box = (await tooltip.boundingBox())!;
+    const composer = (await page.getByTestId("composer").boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(composer.y + composer.height);
+  });
+}
