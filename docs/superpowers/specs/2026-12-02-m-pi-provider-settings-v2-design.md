@@ -155,7 +155,7 @@ pi 有 43 个内置供应商。用户会用 **OpenCode Zen / Go 的订阅**。�
 | 最大输出 | `max_output_tokens`、`max_tokens`、`max_completion_tokens`、`top_provider.max_completion_tokens`、`outputTokenLimit` |
 | 输入模态 | `input_modalities`、`architecture.input_modalities`、`modalities.input`（字符串或数组；含 `image` 即图片） |
 | 推理 | `reasoning`、`capabilities.reasoning`、`supported_reasoning_levels[]` 非空、`supports_reasoning` |
-| 思考档位 | `supported_reasoning_levels[].effort`（只保留 off/minimal/low/medium/high/xhigh/max）、`reasoning_levels` |
+| 思考档位 | `supported_reasoning_levels[].effort`、`reasoning_levels`（填充时只用下文可按恒等映射写入的档位） |
 | 价格 | `pricing.{prompt,completion,input_cache_read,input_cache_write}`（单位转换见下）、`cost.{input,output,cacheRead,cacheWrite}` |
 | 显示名 | `display_name`、`displayName`、`name`（`name === id` 时不算） |
 | 类型 | `type`、`kind`、`object`、`output_modalities`；非 chat（`embedding`/`rerank`/`image`/`video`/`audio`）默认不勾选 |
@@ -188,8 +188,8 @@ pi 目录与 models.dev 都按「同一个模型」查，而不是精确 id。�
 **档位（`thinkingLevelMap`）不从目录照搬。** pi 目录里的 map 带具体厂商语义（如 anthropic 的 `{"off": null, "xhigh": "xhigh", "max": "max"}`，`off: null` 是 Claude 的 `forceAdaptiveThinking` 行为）。照搬到中转站会隐藏 `off`、并可能发出对方不接受的 effort 值。规则：
 
 - pi 目录加载器保留原始 map，并提供映射值为非 `null` 的档位集合（`thinkingLevels`）。填充中转站档位时只使用该集合，`reasoning = 集合非空`，不照搬原始 map。
-- 写进 `models.json` 的 map 由 m-pi 按恒等映射生成：`low/medium/high` 一定给（集合里有才给），`xhigh`/`max` 仅在集合里有时给；`off` 不写（交给 pi 默认）。
-- 供应商自己报的档位优先，同样按恒等映射写。
+- 只用 `minimal/low/medium/high/xhigh/max` 计票、选择来源并按恒等映射写入 `models.json`；`off` 交给 pi 默认。过滤后为空的集合不计票，也不挡住下一来源。
+- 供应商自己报的可写档位优先，同样按恒等映射写。
 
 ### 8.4 来源与展现
 
@@ -304,7 +304,7 @@ export const BUILTIN_META: Record<string, BuiltinMeta> = {
 - **已有条目里的未建模字段（`models`、`compat`、`headers`、`modelOverrides`）在 PUT 时原样保留**（pass-through，不让 m-pi 的 Key 编辑顺手毁掉别人的配置，例如 pi 文档里 `providers.azure.models` 就是 Azure Foundry 部署的正规写法）。详情页据此显示一行「此条目含 m-pi 不管理的字段（models、compat）」，并提供「在高级 JSON 里查看」的只读视图。
 - 接管前按候选文件执行与实际写入相同的内置校验。确认须提交试运行的 `revision` 和 `planHash`；如果候选字节或丢弃清单变了，返回 `409 takeover-preview-changed` 和新预览，不写盘。无文件时可直接初始化。接管仍先备份。由目录或 `kinds` 确认的内置条目保留已写的 `apiKey`、`baseUrl`、`name`，其余字段在 dry-run 的 `dropped` 里逐条列出。没有 `kinds` 记录且不在目录中的条目，如果 id 属于 `CORE_PROVIDER_IDS` 或 `BUILTIN_META`，仍按 v1 整条丢弃，在 `overrides` 里列出。此保留 id 判定仅用于接管丢弃，不参与读视图的身份识别或写入守卫。
 - 接管和还原可以保留没有 `apiKey` 的内置覆盖（例如 pi 从环境读取凭据）；仍存在的条目不能把显式 Key 改成缺失或空值。已识别的内置条目必须是对象：接管（含试运行）检查接管前的条目，还原检查选中的备份，不因当前文件损坏而拒绝有效备份。整条移除另行校验。
-- 回读：新增或实际改动的内置条目须在 `get_available_models` 中出现同供应商的任一模型（例如 `opencode/*`）。缺失一律返回 `422 readback-failed` 并回滚，包括使用 `$ENV` / `!` 引用的条目。已有文件逐字节恢复，即使 `providers` 为空；仅写入前确实没有文件时才删除。状态写入失败也回滚配置并保留备份；若检测到其他写入者已修改文件则报告冲突，不覆盖外部内容。回读失败恢复原指纹、来源与身份。未改动的内置条目不参与回读；自定义条目沿用 v1 回读规则。
+- 回读：新增或实际改动的内置条目须在 `get_available_models` 中出现同供应商的任一模型（例如 `opencode/*`）。缺失一律返回 `422 readback-failed` 并回滚，包括使用 `$ENV` / `!` 引用的条目。已有文件逐字节恢复，即使 `providers` 为空；仅写入前确实没有文件时才删除。状态写入失败也回滚配置并保留备份；若检测到其他写入者已修改文件则报告冲突，不覆盖外部内容。回读失败或最终字节冲突时，即使不能恢复原文件，也撤回仍属于本次操作的指纹、来源与身份；不覆盖其他写入者改过的状态。未改动的内置条目不参与回读；自定义条目沿用 v1 回读规则。
 
 ### 9.5 认证方式限制
 
@@ -495,7 +495,7 @@ export interface ProvidersResponse {
 
 ## 14. 校验
 
-- 自定义：沿用 v1 §10（标识规则、URL、档位键、高级 JSON 冲突）；价格允许只填部分项，写盘规则见 §8.4。
+- 自定义：沿用 v1 §10（标识规则、URL、档位键、高级 JSON 冲突）；价格请求只接受 §8.2 列出的 `cost` 键，可只填部分项，空对象视为缺省。磁盘读取不使用这项请求校验，写盘规则见 §8.4。
 - 内置：`id` 必须在目录里（目录不可用时拒绝新建）；`apiKey` 非空或可解析；只接受白名单字段 `id`/`kind`/`apiKey`/`baseUrl`/`name`，拒绝其他请求字段；更新时磁盘原有的额外字段原样保留（§9.4 pass-through）。
 - 内置供应商的 model 级字段一律不可写（模型来自目录）。
 - 标识唯一性：新增供应商时，自定义 id 不能撞已有条目，也不能撞内置目录里的任何 id（鸣错时提示「这是内置供应商，用内置方式添加」，而不是只报红）。已在状态中记录为 `custom` 且未改标识的条目不受后续目录新增同名内置的影响；新建和改名仍检查冲突。内置添加时 id 由目录决定（同 id 已存在则视为编辑）。

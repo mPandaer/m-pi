@@ -1,4 +1,4 @@
-import { FETCH_MODELS_LIMIT, MODEL_COST_FIELDS } from "../../shared/providers.js";
+import { FETCH_MODELS_LIMIT, identityThinkingLevels, MODEL_COST_FIELDS } from "../../shared/providers.js";
 import type {
   FetchedModel,
   FetchModelsRequest,
@@ -338,11 +338,12 @@ function parseModelItems(items: unknown[], allowNameId = false): ParsedModelRow[
       ?? readInput(isRecord(item.modalities) ? item.modalities.input : undefined);
     if (input !== undefined) row.input = input;
 
-    const thinkingLevels = readThinkingLevels(item.supported_reasoning_levels)
-      ?? readThinkingLevels(item.reasoning_levels);
-    if (thinkingLevels !== undefined) row.thinkingLevels = thinkingLevels;
+    const reportedLevels = readThinkingLevels(item.reasoning_levels);
+    const supportedLevels = identityThinkingLevels(readThinkingLevels(item.supported_reasoning_levels));
+    const thinkingLevels = supportedLevels.length > 0 ? supportedLevels : identityThinkingLevels(reportedLevels);
+    if (thinkingLevels.length > 0) row.thinkingLevels = thinkingLevels;
     const capability = isRecord(item.capabilities) ? item.capabilities.reasoning : undefined;
-    const supportsReasoning = thinkingLevels !== undefined
+    const supportsReasoning = reportedLevels !== undefined
       || (Array.isArray(item.supported_reasoning_levels) && item.supported_reasoning_levels.length > 0);
     const reasoning = [item.reasoning, capability, supportsReasoning ? true : undefined, item.supports_reasoning]
       .find((value): value is boolean => typeof value === "boolean");
@@ -393,6 +394,11 @@ function applySources(
   for (const [source, values] of layers) {
     if (values === undefined) continue;
     for (const field of CATALOG_FIELDS) {
+      if (field === "thinkingLevels") {
+        const thinkingLevels = identityThinkingLevels(values.thinkingLevels);
+        if (thinkingLevels.length > 0) fill(field, { thinkingLevels }, source);
+        continue;
+      }
       if (field !== "cost") {
         fill(field, values, source);
         continue;

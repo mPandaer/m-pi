@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { MODEL_COST_FIELDS, type FetchedModel, type ModelCost, type ModelCostField, type ProviderModel, type SourceField, type SourceKind } from "@shared/providers.js";
+import { identityThinkingLevels, MODEL_COST_FIELDS, type FetchedModel, type ModelCost, type ModelCostField, type ProviderModel, type SourceField, type SourceKind } from "@shared/providers.js";
 import { AdvancedJson } from "./AdvancedJson.js";
 import { SourceBadge } from "./SourceBadge.js";
 
@@ -23,12 +23,8 @@ export function toModelCostDraft(cost?: ModelCost): ModelCostDraft {
   };
 }
 
-const IDENTITY_THINKING_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
-
 export function fetchedThinkingLevelMap(model: FetchedModel): Record<string, string> {
-  return Object.fromEntries(IDENTITY_THINKING_LEVELS
-    .filter((level) => model.thinkingLevels?.includes(level))
-    .map((level) => [level, level]));
+  return Object.fromEntries(identityThinkingLevels(model.thinkingLevels).map((level) => [level, level]));
 }
 
 export interface ModelDraft {

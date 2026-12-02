@@ -40,6 +40,7 @@ import {
   CORE_PROVIDER_IDS,
   DEFAULT_MODELS_SCHEMA_URL,
   ModelsFileError,
+  hasModelCost,
   isBuiltinIdForCustomValidation,
   normalizeModelsFile,
   resolveProviderKind,
@@ -51,6 +52,7 @@ import {
 import {
   getFileRecord,
   getProviderKinds,
+  normalizeLegacySources,
   readStateFile,
   setFileRecord,
   setProviderKind,
@@ -291,9 +293,10 @@ function markDefaultPrices(providers: ProviderWrite[], sources?: ProviderSources
     for (const model of provider.models) {
       const previous = updated?.[provider.id]?.[model.id];
       const fields = { ...previous };
+      const hasPrices = hasModelCost(model.cost);
       for (const component of MODEL_COST_FIELDS) {
         const field = `cost.${component}` as const;
-        if (model.cost !== undefined && model.cost[component] === undefined) fields[field] = "default";
+        if (hasPrices && model.cost?.[component] === undefined) fields[field] = "default";
         else if (model.cost?.[component] === undefined || fields[field] === "default") delete fields[field];
       }
       if (!isDeepStrictEqual(fields, previous ?? {})) {
@@ -326,17 +329,36 @@ function writeSaveFingerprint(
   at: Date,
   sources: ProviderSources | undefined,
   kinds: Readonly<Record<string, ProviderKind>>,
-): void {
+): () => void {
   const state = readStateFile(statePath);
+  const previousRecord = getFileRecord(state, path);
+  const previousKinds = getProviderKinds(state);
   const record: FileStateRecord = {
     lastWrittenHash: hash,
     lastWrittenAt: at.toISOString(),
   };
-  if (sources !== undefined) record.sources = sources;
+  if (sources !== undefined) record.sources = normalizeLegacySources(structuredClone(sources));
   setFileRecord(state, path, record);
   state.kinds = Object.create(null);
   for (const [id, kind] of Object.entries(kinds)) setProviderKind(state, id, kind);
   writeStateFileAtomic(statePath, state);
+  const writtenKinds = getProviderKinds(state);
+
+  return () => {
+    const current = readStateFile(statePath);
+    // 新记录可能已采纳同一份身份；记录已被替换时不再回滚。
+    if (!isDeepStrictEqual(getFileRecord(current, path), record)) return;
+    if (previousRecord === undefined) delete current.files[path];
+    else setFileRecord(current, path, previousRecord);
+    const currentKinds = getProviderKinds(current);
+    for (const id of new Set([...Object.keys(previousKinds), ...Object.keys(writtenKinds)])) {
+      const previousKind = previousKinds[id];
+      if (previousKind === writtenKinds[id] || currentKinds[id] !== writtenKinds[id]) continue;
+      if (previousKind === undefined) delete currentKinds[id];
+      else setProviderKind(current, id, previousKind);
+    }
+    writeStateFileAtomic(statePath, current);
+  };
 }
 
 /** 运行期对象可能夹带 `sources`；它只属于 state 文件。 */
@@ -701,11 +723,11 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         throw new HttpError(409, "takeover-preview-changed", "接管方案已变更，请确认新的预览", preview);
       }
       const backupPath = backupModelsFile(file, backupDir, "takeover", now());
-      const rollback = commitModelsFile(current.info.revision, backupPath, text, kinds, markDefaultPrices(providers));
+      const commit = commitModelsFile(current.info.revision, backupPath, text, kinds, markDefaultPrices(providers));
 
       const outcome = await verifyReadback(probe, collectWrittenProviders(next, kinds, changed));
       if (outcome.failures.length > 0) {
-        rollback(getFileRecord(state, file), previousKinds);
+        commit.rollback();
         const detail = outcome.missing.length === 0
           ? ""
           : `（缺少模型 ${outcome.missing.join("、")}）`;
@@ -718,7 +740,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         );
       }
 
-      assertWrittenHash(hashText(text));
+      commit.verify();
       return {
         file: readCurrentFile(file, statePath).info,
         dropped: normalized.dropped,
@@ -747,7 +769,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     providerIds: Set<string>;
     builtinProviders: ReadonlyMap<string, PiCatalogProvider> | undefined;
     kinds: Record<string, ProviderKind>;
-    stateRecord: FileStateRecord | undefined;
     sources?: ProviderSources;
   }
 
@@ -762,7 +783,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     const sources = stateRecord?.lastWrittenHash === hash ? stateRecord.sources : undefined;
     hideDefaultPrices(normalized.providers, sources);
     return {
-      hash, original, kinds, builtinProviders, stateRecord,
+      hash, original, kinds, builtinProviders,
       schema: normalized.schema ?? DEFAULT_MODELS_SCHEMA_URL,
       providers: normalized.providers,
       providerIds: new Set(Object.keys(original)),
@@ -833,15 +854,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     delete next[from];
     if (entry !== undefined) next[to] = entry;
     return next;
-  }
-
-  /** 回滚时不能把外部修改标成 managed，也不能为原本没有状态的文件补记指纹。 */
-  function restoreStateRecord(record: FileStateRecord | undefined, kinds: Record<string, ProviderKind>): void {
-    const state = readStateFile(statePath);
-    if (record === undefined) delete state.files[file];
-    else setFileRecord(state, file, record);
-    state.kinds = kinds;
-    writeStateFileAtomic(statePath, state);
   }
 
   /** 覆盖请求里的完整列表必须自带唯一 id。 */
@@ -932,7 +944,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     kinds: Record<string, ProviderKind>,
     sources?: ProviderSources,
     overwrite = false,
-  ): (record: FileStateRecord | undefined, previousKinds: Record<string, ProviderKind>) => void {
+  ): { rollback(): void; verify(): void } {
     const writtenHash = hashText(contents);
     function rollbackFile(conflict: boolean): void {
       if (backupPath !== null) {
@@ -943,15 +955,29 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       }
     }
     writeChecked(expectedHash, contents, overwrite);
+    let rollbackState: () => void;
     try {
-      writeSaveFingerprint(statePath, file, writtenHash, now(), sources, kinds);
+      rollbackState = writeSaveFingerprint(statePath, file, writtenHash, now(), sources, kinds);
     } catch (error) {
       rollbackFile(true);
       throw error;
     }
-    return (record, previousKinds) => {
-      rollbackFile(overwrite);
-      restoreStateRecord(record, previousKinds);
+    return {
+      rollback() {
+        try {
+          rollbackFile(overwrite);
+        } finally {
+          rollbackState();
+        }
+      },
+      verify() {
+        try {
+          assertWrittenHash(writtenHash, overwrite);
+        } catch (error) {
+          rollbackState();
+          throw error;
+        }
+      },
     };
   }
 
@@ -1057,12 +1083,12 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     }
     const backupPath = backupModelsFile(file, backupDir, overwrite ? "overwrite-external" : "save", now());
     // 外部修改后旧来源已失效（spec §9.3）：覆盖只保留本次请求带来的来源。
-    const rollback = commitModelsFile(snapshot.hash, backupPath, text, kinds,
+    const commit = commitModelsFile(snapshot.hash, backupPath, text, kinds,
       markDefaultPrices(nextProviders, mergeSources(overwrite ? undefined : snapshot.sources, sources, removedIds)), overwrite);
 
     const outcome = await verifyReadback(probe, collectWrittenProviders(next, kinds, changedBuiltins));
     if (outcome.failures.length > 0) {
-      rollback(snapshot.stateRecord, snapshot.kinds);
+      commit.rollback();
       const detail = outcome.missing.length === 0 ? "" : `（缺少模型 ${outcome.missing.join("、")}）`;
       const action = overwrite ? "覆盖" : "写入";
       const restored = overwrite ? "覆盖前的文件" : "保存前的配置";
@@ -1072,7 +1098,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         { providers: outcome.failures, missing: outcome.missing },
       );
     }
-    assertWrittenHash(hashText(text), overwrite);
+    commit.verify();
     return {
       file: readCurrentFile(file, statePath).info,
       warnings: unresolvedWarnings(overwrite ? "已覆盖" : "已保存", outcome.unresolved, outcome.missing),
@@ -1234,9 +1260,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         throw new HttpError(404, "not-found", "备份不存在");
       }
 
-      const state = readStateFile(statePath);
-      const previousRecord = getFileRecord(state, file);
-      const previousKinds = getProviderKinds(state);
+      const previousKinds = readKinds();
       const previousBytes = readModelsBytes();
       const original = providerEntries(parseBackupText(previousBytes?.toString("utf8") ?? null));
       const restoredText = restoredBytes.toString("utf8");
@@ -1253,13 +1277,13 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       // 备份原文不能重新序列化；有当前文件则先备份，以便回读失败时回滚。
       const beforeRestore = previousBytes === null
         ? null : backupModelsFile(file, backupDir, "before-restore", now());
-      const rollback = commitModelsFile(
+      const commit = commitModelsFile(
         previousBytes === null ? null : hashText(previousBytes), beforeRestore, restoredBytes, kinds,
       );
       const outcome = await verifyReadback(probe, written);
       if (outcome.failures.length > 0) {
         const ids = outcome.failures.join("、");
-        rollback(previousRecord, previousKinds);
+        commit.rollback();
         const detail = outcome.missing.length === 0
           ? ""
           : `（缺少模型 ${outcome.missing.join("、")}）`;
@@ -1272,7 +1296,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       }
 
       const overview = await getOverview();
-      assertWrittenHash(hashText(restoredBytes));
+      commit.verify();
       const warnings = unresolvedWarnings("已还原", outcome.unresolved, outcome.missing);
       if (warnings.length > 0) overview.warnings = [...(overview.warnings ?? []), ...warnings];
       return overview;

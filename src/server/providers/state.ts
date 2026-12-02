@@ -84,8 +84,8 @@ export function readStateFile(path: string): ProviderStateFile {
   return state;
 }
 
-function normalizeLegacySources(sources: Record<string, unknown>): ProviderSources {
-  // 旧版目录徽章在读取时迁移，兼容旧状态文件，不为此触发写盘。
+export function normalizeLegacySources(sources: Record<string, unknown>): ProviderSources {
+  // 兼容旧版目录徽章；读取时迁移不会触发写盘。
   for (const provider of Object.values(sources)) {
     if (!isRecord(provider)) continue;
     for (const model of Object.values(provider)) {

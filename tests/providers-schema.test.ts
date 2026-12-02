@@ -111,6 +111,36 @@ it("校验：cost 允许缺项但拒绝非法值，advanced 不能覆盖表单�
   expect(issues.find((i) => i.path === "models[0].maxTokens")?.level).toBe("warning");
 });
 
+it("请求价格拒绝未知键，即使同时有有效价格", () => {
+  const cost = { inpt: 1 };
+  const provider = {
+    id: "relay", kind: "custom" as const, api: "openai-completions" as const,
+    baseUrl: "http://x/v1", models: [{ id: "m1", cost: cost as { input?: number } }, { id: "m2", cost: { ...cost, input: 0 } }],
+  };
+  expect(validateProviderConfig(provider, { reservedIds: new Set(), existingIds: new Set() })).toEqual([
+    { level: "error", path: "models[0].cost.inpt", message: "未知价格字段" },
+    { level: "error", path: "models[1].cost.inpt", message: "未知价格字段" },
+  ]);
+});
+
+it("空请求价格视为缺省；磁盘价格仍接受四项齐全或部分字段", () => {
+  const provider = {
+    id: "relay", kind: "custom" as const, api: "openai-completions" as const,
+    baseUrl: "http://x/v1", models: [{ id: "empty", cost: {} }, { id: "partial", cost: { input: 0 } }],
+  };
+  expect(validateProviderConfig(provider, { reservedIds: new Set(), existingIds: new Set() })).toEqual([]);
+  const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  expect(JSON.parse(serializeModelsFile([provider])).providers.relay.models).toEqual([
+    { id: "empty" }, { id: "partial", cost },
+  ]);
+  const disk = { providers: { relay: { ...provider, models: [
+    { id: "full", cost }, { id: "partial", cost: { input: 0, extra: 1 } },
+  ] } } };
+  expect(normalizeModelsFile(disk, { managed: true }).providers[0]?.models).toEqual([
+    { id: "full", cost }, { id: "partial", cost: { input: 0 } },
+  ]);
+});
+
 it("校验：保留/占用标识与自身 currentId 的规则", () => {
   const options = {
     reservedIds: new Set(["anthropic"]),

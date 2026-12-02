@@ -981,20 +981,53 @@ it.each(["literal", "$K", "!key-command"])("内置 Key %s 回读失败时一律�
   expect(readStateFile(providersStatePath(config)).kinds).not.toHaveProperty("opencode");
 });
 
-it("内置回读期间外部改写文件时不覆盖外部内容", async () => {
+it.each([false, true])("内置回读（通过=%s）期间外部改写时保留外部内容，不留下本次指纹或身份", async (visible) => {
   const changedText = JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: { apiKey: "externally-edited" } } });
+  const service = makeService({
+    fileText: '{"$m-pi":{"managed":true},"providers":{}}',
+    builtinCatalog: () => opencodeCatalog(),
+    probe: { probeAvailableModels: async () => {
+      writeFileSync(file, changedText);
+      return new Set<string>(visible ? ["opencode/m1"] : []);
+    } },
+  });
+  const statePath = providersStatePath(config);
+  const revision = hashText(readFileSync(file));
+  await expect(service.create({ id: "opencode", kind: "builtin", apiKey: "literal" }, revision))
+    .rejects.toMatchObject({ statusCode: 409, code: "drift" });
+  expect(readFileSync(file, "utf8")).toBe(changedText);
+  const state = readStateFile(statePath);
+  expect.soft(getFileRecord(state, file)).toBeUndefined();
+  expect(state.kinds).toEqual({});
+});
+
+it.each(["其他身份", "同一身份", "文件记录"])("回读冲突保留其他写入者修改的%s", async (edit) => {
+  const changedText = '{"$m-pi":{"managed":true},"providers":{}}\n';
+  const statePath = providersStatePath(config);
+  const newerRecord = { lastWrittenHash: hashText(changedText), lastWrittenAt: "2026-12-02T00:00:00.000Z" };
   const service = makeService({
     builtinCatalog: () => opencodeCatalog(),
     probe: { probeAvailableModels: async () => {
       writeFileSync(file, changedText);
+      const state = readStateFile(statePath);
+      if (edit === "文件记录") setFileRecord(state, file, newerRecord);
+      if (edit === "同一身份") state.kinds.opencode = "custom";
+      state.kinds.other = "custom";
+      writeStateFileAtomic(statePath, state);
       return new Set<string>();
     } },
   });
   const { file: { revision } } = await confirmTakeover(service);
+  const previousRecord = getFileRecord(readStateFile(statePath), file);
   await expect(service.create({ id: "opencode", kind: "builtin", apiKey: "literal" }, revision!))
     .rejects.toMatchObject({ statusCode: 409, code: "drift" });
   expect(readFileSync(file, "utf8")).toBe(changedText);
-  expect(readStateFile(providersStatePath(config)).kinds.opencode).toBe("builtin");
+  const state = readStateFile(statePath);
+  expect(getFileRecord(state, file)).toEqual(edit === "文件记录" ? newerRecord : previousRecord);
+  expect(state.kinds).toEqual({
+    other: "custom",
+    ...(edit === "文件记录" ? { opencode: "builtin" } : edit === "同一身份" ? { opencode: "custom" } : {}),
+  });
 });
 
 it("目录不可用时保存自定义供应商不改动已有 builtin 覆盖", async () => {
@@ -1224,6 +1257,15 @@ it("状态文件写入失败时不覆盖已改变的配置，并报告冲突", a
   }
 });
 
+it("空请求价格不写盘，也不登记合成价格来源", async () => {
+  const service = makeService({ probe: mutableProbe(["relay/m1"]) });
+  const { file: { revision } } = await confirmTakeover(service);
+  const provider = { ...myrelayProvider, id: "relay", models: [{ id: "m1", cost: {} }] };
+  await service.create(provider, revision!);
+  expect.soft(JSON.parse(readFileSync(file, "utf8")).providers.relay.models[0]).not.toHaveProperty("cost");
+  expect((await service.getOverview()).sources).toEqual({});
+});
+
 it("部分价格只在磁盘补零，状态标记合成零，概览和后续编辑仍按缺省处理", async () => {
   const service = makeService({ probe: mutableProbe(["relay/m1", "other/m1"]) });
   const { file: { revision } } = await confirmTakeover(service);
@@ -1260,7 +1302,35 @@ it("还原回读失败后保留原 drift 指纹、身份和来源，不采纳外
   await expect(service.restore(backup)).rejects.toMatchObject({ code: "readback-failed" });
   expect(readFileSync(file, "utf8")).toBe(drift);
   expect(readStateFile(statePath)).toEqual(stateBefore);
-  expect(await service.getOverview()).toMatchObject({ file: { state: "drift" }, sources: {} });
+  const overview = await service.getOverview();
+  expect(overview.file.state).toBe("drift");
+  expect(overview.sources).toEqual({});
+});
+
+it("还原回读通过但生成概览时发生冲突，保留外部字节并恢复原状态", async () => {
+  const original = '{"$m-pi":{"managed":true},"providers":{}}';
+  const external = `${original}\n`;
+  const probe = { probeAvailableModels: vi.fn(async () => new Set(["opencode/m1"])) };
+  const service = makeService({
+    fileText: '{"$m-pi":{"managed":true},"providers":{"opencode":{"apiKey":"$K"}}}',
+    builtinCatalog: () => opencodeCatalog(),
+    probe,
+  });
+  const backup = backupCurrentFile();
+  writeFileSync(file, original);
+  const statePath = providersStatePath(config);
+  writeStateFileAtomic(statePath, {
+    version: 1, kinds: {}, files: { [file]: { lastWrittenHash: hashText(original), lastWrittenAt: "2026-12-01T00:00:00.000Z" } },
+  });
+  const stateBefore = readStateFile(statePath);
+  probe.probeAvailableModels.mockResolvedValueOnce(new Set(["opencode/m1"]))
+    .mockImplementationOnce(async () => {
+      writeFileSync(file, external);
+      return new Set(["opencode/m1"]);
+    });
+  await expect(service.restore(backup)).rejects.toMatchObject({ statusCode: 409, code: "drift" });
+  expect(readFileSync(file, "utf8")).toBe(external);
+  expect(readStateFile(statePath)).toEqual(stateBefore);
 });
 
 it("内置回读失败逐字节恢复已有空文件及其自定义 schema", async () => {

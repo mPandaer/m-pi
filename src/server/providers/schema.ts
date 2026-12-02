@@ -414,7 +414,7 @@ function serializeModel(model: ProviderModel): UnknownRecord {
   if (model.input !== undefined) body.input = model.input;
   if (model.contextWindow !== undefined) body.contextWindow = model.contextWindow;
   if (model.maxTokens !== undefined) body.maxTokens = model.maxTokens;
-  if (model.cost !== undefined) {
+  if (hasModelCost(model.cost)) {
     // pi 的自定义模型定义要求四项齐全；缺失项只在这个写盘边界补零。
     body.cost = Object.fromEntries(MODEL_COST_FIELDS.map((field) => [field, model.cost?.[field] ?? 0]));
   }
@@ -659,16 +659,20 @@ function validateInput(value: unknown, path: string, error: ErrorFn): void {
   }
 }
 
+export function hasModelCost(cost: ModelCost | undefined): boolean {
+  return cost !== undefined && MODEL_COST_FIELDS.some((field) => Object.hasOwn(cost, field));
+}
+
 function validateCost(value: unknown, path: string, error: ErrorFn): void {
   if (value === undefined) return;
   if (!isRecord(value)) {
     error(path, "价格必须是对象");
     return;
   }
-  for (const field of MODEL_COST_FIELDS) {
-    if (!Object.hasOwn(value, field)) continue;
-    const price = value[field];
-    if (typeof price !== "number" || !Number.isFinite(price)) {
+  for (const [field, price] of Object.entries(value)) {
+    if (!MODEL_COST_FIELDS.some((supported) => supported === field)) {
+      error(`${path}.${field}`, "未知价格字段");
+    } else if (typeof price !== "number" || !Number.isFinite(price)) {
       error(`${path}.${field}`, "价格字段不是数字");
     } else if (price < 0) {
       error(`${path}.${field}`, "价格不能为负数");

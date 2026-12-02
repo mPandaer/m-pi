@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { MODEL_COST_FIELDS, type ModelCost, type CostSourceField } from "../../shared/providers.js";
+import { identityThinkingLevels, MODEL_COST_FIELDS, type ModelCost, type CostSourceField } from "../../shared/providers.js";
 import { normalizeModelId, THINKING_LEVEL_TAGS } from "./normalize.js";
 
 export const MODELS_DEV_URL = "https://models.dev/api.json";
@@ -143,10 +143,15 @@ export function createVoteAccumulator(): VoteAccumulator {
         for (const component of MODEL_COST_FIELDS) add(`cost.${component}`, vendor, value[component]);
         return;
       }
-      // 输入模态和档位按集合计票，输出固定顺序。
+      // 只对实际能投影到配置的档位计票。
+      if (field === "thinkingLevels") {
+        const levels = Array.isArray(value) ? identityThinkingLevels(value) : [];
+        if (levels.length > 0) add(field, vendor, levels);
+        return;
+      }
       const ballot = field === "input" && Array.isArray(value)
         ? (["text", "image"] as const).filter((modality) => value.includes(modality))
-        : field === "thinkingLevels" && Array.isArray(value) ? canonicalThinkingLevels(value) : value;
+        : value;
       add(field, vendor, ballot);
     },
     finish() {

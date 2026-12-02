@@ -850,8 +850,25 @@ it("价格按项合并，只给实际有值的价格标来源；档位也按来�
     "cost.input": "provider", "cost.output": "pi-catalog", "cost.cacheRead": "models-dev", thinkingLevelMap: "provider",
   });
   expect(models[0]?.sources).not.toHaveProperty("cost");
-  expect(models[0]?.thinkingLevels).toEqual(["off", "low", "high"]);
+  expect(models[0]?.thinkingLevels).toEqual(["low", "high"]);
   expect(models[1]).toMatchObject({ thinkingLevels: ["max"], sources: { thinkingLevelMap: "pi-catalog" } });
+});
+
+it("不能写成恒等映射的档位不会挡住可用目录来源", async () => {
+  const { models } = await fetchModelsFromProvider({ api: "openai-completions", baseUrl: "http://x/v1" }, {
+    fetchImpl: async () => json({ data: [
+      { id: "m1", reasoning_levels: ["ultra"] },
+      { id: "m2", reasoning_levels: ["off"] },
+      { id: "m3", supported_reasoning_levels: [{ effort: "ultra" }], reasoning_levels: ["high"] },
+    ] }),
+    piCatalog: { lookup: async (id) => ({
+      values: { thinkingLevels: id === "m1" ? ["low"] : ["ultra", "off"] }, ambiguous: false, ambiguousFields: [],
+    }) },
+    modelsDevCatalog: fakeCatalog({ values: { thinkingLevels: ["medium"] }, ambiguous: false, ambiguousFields: [] }),
+  });
+  expect(models[0]).toMatchObject({ thinkingLevels: ["low"], sources: { thinkingLevelMap: "pi-catalog" } });
+  expect(models[1]).toMatchObject({ thinkingLevels: ["medium"], sources: { thinkingLevelMap: "models-dev" } });
+  expect(models[2]).toMatchObject({ thinkingLevels: ["high"], sources: { thinkingLevelMap: "provider" } });
 });
 
 it("parseModelRows 保留 CLIProxyAPI 已按百万 token 报的价格", () => {

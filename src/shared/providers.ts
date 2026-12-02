@@ -10,6 +10,13 @@ export const MODEL_COST_FIELDS = ["input", "output", "cacheRead", "cacheWrite"] 
 export type ModelCostField = (typeof MODEL_COST_FIELDS)[number];
 export type ModelCost = Partial<Record<ModelCostField, number>>;
 
+/** 拉取后可按恒等映射写入的档位；off 交给 pi 默认。 */
+const IDENTITY_THINKING_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+export function identityThinkingLevels(levels: readonly unknown[] = []): string[] {
+  return IDENTITY_THINKING_LEVELS.filter((level) => levels.includes(level));
+}
+
 export interface ProviderModel {
   id: string;
   name?: string;
