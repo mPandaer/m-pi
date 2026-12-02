@@ -16,10 +16,14 @@ export function useAppHeight(): void {
 
     function sync(): void {
       const current = window.visualViewport;
-      const height = Math.round(current?.height ?? window.innerHeight);
-      const top = Math.round(current?.offsetTop ?? 0);
-      root.style.setProperty(APP_HEIGHT_VAR, `${height}px`);
-      root.style.setProperty(APP_TOP_VAR, `${top}px`);
+      if (current) {
+        root.style.setProperty(APP_HEIGHT_VAR, `${Math.round(current.height)}px`);
+        root.style.setProperty(APP_TOP_VAR, `${Math.round(current.offsetTop)}px`);
+        return;
+      }
+      // 没有 visualViewport 时不留高度变量，让 CSS 的 100dvh 回退生效。
+      root.style.removeProperty(APP_HEIGHT_VAR);
+      root.style.setProperty(APP_TOP_VAR, "0px");
     }
 
     sync();

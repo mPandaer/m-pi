@@ -30,9 +30,12 @@ it("按 visualViewport 写入壳高度与顶部偏移，并在 resize 后更新"
   expect(document.documentElement.style.getPropertyValue(APP_HEIGHT_VAR)).toBe("");
 });
 
-it("没有 visualViewport 时回落到 innerHeight，且不抛错", () => {
+it("没有 visualViewport 时不留壳高度并回落到 100dvh，顶部偏移归零，且不抛错", () => {
   vi.stubGlobal("visualViewport", undefined);
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 720 });
+  // 先写一个高度，确认丢失 visualViewport 后变量被移除，CSS 的 100dvh 回退才能生效。
+  document.documentElement.style.setProperty(APP_HEIGHT_VAR, "600px");
   render(<Probe />);
-  expect(document.documentElement.style.getPropertyValue(APP_HEIGHT_VAR)).toBe("720px");
+  expect(document.documentElement.style.getPropertyValue(APP_HEIGHT_VAR)).toBe("");
+  expect(document.documentElement.style.getPropertyValue(APP_TOP_VAR)).toBe("0px");
 });
