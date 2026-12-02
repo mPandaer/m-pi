@@ -123,7 +123,7 @@ function supportsClientVersion(api: ProviderApi): boolean {
   return api.startsWith("openai-") || api.startsWith("azure-");
 }
 
-/** 统一拼成 `{baseUrl}/models`；保留 baseUrl 的查询串（Azure 需要 api-version）。 */
+/** 统一拼成 `{baseUrl}/models`；除 `client_version` 外保留原有参数（如 Azure 的 `api-version`）。 */
 export function buildModelsUrl(
   api: ProviderApi,
   baseUrl: string,
@@ -143,6 +143,8 @@ export function buildModelsUrl(
   if (api === "google-generative-ai" && key !== null) url.searchParams.set("key", key);
   if (options?.clientVersion && supportsClientVersion(api)) {
     url.searchParams.set("client_version", "pi");
+  } else if (url.searchParams.has("client_version")) {
+    url.searchParams.delete("client_version");
   }
   return url;
 }
@@ -241,11 +243,11 @@ async function requestJson(
   }
 }
 
-function modelItems(data: unknown): unknown[] | undefined {
+function modelItems(data: unknown): { items: unknown[]; container: "data" | "models" } | undefined {
   if (!isRecord(data)) return undefined;
-  if (Array.isArray(data.data) && data.data.length > 0) return data.data;
-  if (Array.isArray(data.models)) return data.models;
-  if (Array.isArray(data.data)) return data.data;
+  if (Array.isArray(data.data) && data.data.length > 0) return { items: data.data, container: "data" };
+  if (Array.isArray(data.models)) return { items: data.models, container: "models" };
+  if (Array.isArray(data.data)) return { items: data.data, container: "data" };
   return undefined;
 }
 
@@ -302,14 +304,14 @@ function readModelCost(item: Record<string, unknown>): ModelCost | undefined {
   return { input: input ?? 0, output: output ?? 0, cacheRead: cacheRead ?? 0, cacheWrite: cacheWrite ?? 0 };
 }
 
-function parseModelItems(items: unknown[], gemini = false): ParsedModelRow[] {
+function parseModelItems(items: unknown[], allowNameId = false): ParsedModelRow[] {
   const models: ParsedModelRow[] = [];
   const seen = new Set<string>();
   for (const item of items) {
     if (!isRecord(item)) continue;
-    // Gemini 用 name 存资源路径；其它协议的 name 仍只作为显示名。
+    // 仅 Gemini 的 models[] 用 name 存资源路径；其余仍只作为显示名。
     const rawId = nonEmptyString(item.id) ?? nonEmptyString(item.slug) ?? nonEmptyString(item.model)
-      ?? (gemini ? nonEmptyString(item.name) : undefined);
+      ?? (allowNameId ? nonEmptyString(item.name) : undefined);
     if (rawId === undefined) continue;
     const id = rawId.startsWith("models/") ? rawId.slice("models/".length) : rawId;
     if (nonEmptyString(id) === undefined || seen.has(id)) continue;
@@ -357,7 +359,7 @@ function parseModelItems(items: unknown[], gemini = false): ParsedModelRow[] {
 }
 
 export function parseModelRows(data: unknown): ParsedModelRow[] {
-  return parseModelItems(modelItems(data) ?? []);
+  return parseModelItems(modelItems(data)?.items ?? []);
 }
 
 function pick(
@@ -480,9 +482,9 @@ export async function fetchModelsFromProvider(
 
     async function readVariant(url: URL): Promise<{ rows: ParsedModelRow[]; reason?: string }> {
       const data = await requestJson(url, headers, fetchImpl);
-      const items = modelItems(data);
-      if (items === undefined) return { rows: [], reason: "上游响应缺少 data 或 models 数组" };
-      const rows = parseModelItems(items, api === "google-generative-ai");
+      const list = modelItems(data);
+      if (list === undefined) return { rows: [], reason: "上游响应缺少 data 或 models 数组" };
+      const rows = parseModelItems(list.items, api === "google-generative-ai" && list.container === "models");
       return rows.length === 0 ? { rows, reason: "供应商没返回模型" } : { rows };
     }
 
@@ -498,7 +500,6 @@ export async function fetchModelsFromProvider(
         reason = error.message;
       }
       warnings.push(`完整清单不可用（${reason}），已改用标准 /models`);
-      plain.searchParams.delete("client_version");
     }
 
     const { rows, reason } = await readVariant(plain);

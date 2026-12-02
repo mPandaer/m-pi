@@ -184,6 +184,43 @@ it("google-generative-ai 把 key 放查询串并解析 models[]", async () => {
   });
 });
 
+it.each(["anthropic-messages", "google-generative-ai"] as const)(
+  "%s 的标准请求移除已有 client_version，保留其它查询参数",
+  async (api) => {
+    const requests: URL[] = [];
+    await fetchModelsFromProvider(
+      { api, baseUrl: "https://example.com/v1?api-version=2024-10-21&client_version=other" },
+      {
+        catalog: EMPTY_CATALOG,
+        fetchImpl: async (input) => {
+          requests.push(new URL(String(input)));
+          return json({ data: [{ id: "m1" }] });
+        },
+      },
+    );
+    expect(requests.map((url) => url.href)).toEqual([
+      "https://example.com/v1/models?api-version=2024-10-21",
+    ]);
+  },
+);
+
+it("google-generative-ai 的 data[] 不用 name 作为模型 id，即使响应也含 models[]", async () => {
+  const result = await fetchModelsFromProvider(
+    { api: "google-generative-ai", baseUrl: "https://example.com/v1beta" },
+    {
+      catalog: EMPTY_CATALOG,
+      fetchImpl: async () => json({
+        data: [{ name: "Display label" }, { model: "gemini-x", name: "Gemini X" }],
+        models: [{ name: "models/gemini-y" }],
+      }),
+    },
+  );
+  expect(result.models.map(({ id, name }) => ({ id, name }))).toEqual([
+    { id: "gemini-x", name: "Gemini X" },
+  ]);
+  expect(result.warnings).toEqual([]);
+});
+
 it("azure-openai-responses 使用 api-key 头并保留 baseUrl 查询串", async () => {
   let requested = new URL("http://unset");
   let init: RequestInit | undefined;
