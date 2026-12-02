@@ -69,7 +69,7 @@ export interface SessionStore {
   setThinkingLevel(sessionId: string, level: string): Promise<ModelState>;
   runCommand(name: string, args: string): void;
   reconnectSession(sessionId: string): void;
-  closeSession(sessionId: string): void;
+  closeSession(sessionId: string): boolean;
   reconnect(): void;
   disconnect(): void;
   clearError(): void;
@@ -362,6 +362,14 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       return socket;
     }
 
+    async function refreshLists(): Promise<void> {
+      try {
+        await useAppStore.getState().loadLists();
+      } catch {
+        // 保留现有列表，等服务端下一次 sessionsChanged。
+      }
+    }
+
     function clearPendingPrompt(): void {
       pendingPromptAt = null;
       if (get().pendingPromptUnknown) set({ pendingPromptUnknown: false });
@@ -579,6 +587,13 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
               && rejectModelRequest(message.requestId, new Error(message.message))) {
               return;
             }
+            if (message.code === "session-not-found" && message.sessionId !== undefined) {
+              const app = useAppStore.getState();
+              if (app.optimisticIds.includes(message.sessionId)) {
+                app.forgetOptimistic(message.sessionId);
+                void refreshLists();
+              }
+            }
             // 停止请求出错时不能猜结果：标记为等权威视图，并重新同步同一会话。
             const stopSessionId = message.sessionId;
             const pendingStop = stopSessionId === undefined
@@ -595,11 +610,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           }
 
           case "sessionsChanged": {
-            try {
-              void Promise.resolve(useAppStore.getState().loadLists()).catch(() => {});
-            } catch {
-              // 保留现有列表，等服务端下一次 sessionsChanged。
-            }
+            void refreshLists();
             return;
           }
 
@@ -747,7 +758,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       },
 
       closeSession(sessionId) {
-        getSocket().send({ type: "closeSession", sessionId });
+        return getSocket().send({ type: "closeSession", sessionId });
       },
 
       reconnect() {

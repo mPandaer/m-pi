@@ -8,7 +8,7 @@ function fakeSocket(sent: ClientMessage[]): SessionSocket {
   return {
     connect: () => {},
     close: () => {},
-    send: (message) => { sent.push(message); },
+    send: (message) => { sent.push(message); return true; },
     subscribe: () => {},
     unsubscribe: () => {},
   };

@@ -11,6 +11,7 @@ import { useSessionStore } from "../../client/src/store/session.js";
 import { setVisibleView } from "./view.js";
 
 class FakeWebSocket {
+  static readonly OPEN = 1;
   static instances: FakeWebSocket[] = [];
 
   readonly url: string;
@@ -35,6 +36,11 @@ class FakeWebSocket {
   close(): void {
     this.closed = true;
     this.readyState = 3;
+  }
+
+  emitOpen(): void {
+    this.readyState = FakeWebSocket.OPEN;
+    this.onopen?.();
   }
 }
 
@@ -94,6 +100,7 @@ beforeEach(() => {
   useAppStore.setState({
     projects: [],
     sessions: [],
+    optimisticIds: [],
     selectedSessionId: null,
     selectedProjectPath: null,
     needsAction: {},
@@ -226,6 +233,67 @@ it("输入区挂 dock 类，对话区带滚动承接样式钩子", async () => {
   expect(container.querySelector(".mpi-chat-feed")).not.toBeNull();
 });
 
+it("删除成功后即使刷新失败也不恢复该行，错误在列表重试提示中显示", async () => {
+  useAppStore.setState({ projects: [PROJECT] });
+  useAppStore.getState().addSession({ ...SESSION, sessionFile: null });
+  useAppStore.getState().selectSession(SESSION.id);
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(
+    { error: { code: "not-found", message: "会话不存在" } }, { status: 404 },
+  )));
+  render(<AppShell />);
+  await screen.findByRole("heading", { name: SESSION.title });
+  loadLists.mockRejectedValueOnce(new Error("列表刷新失败"));
+
+  const sidebar = screen.getByTestId("sidebar");
+  fireEvent.contextMenu(within(sidebar).getByRole("button", { name: /任务/ }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "从列表移除" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("列表刷新失败");
+  expect(within(alert).getByRole("button", { name: "重试" })).toBeInTheDocument();
+  expect(useAppStore.getState().optimisticIds).toEqual([]);
+  expect(within(sidebar).queryByRole("button", { name: /任务/ })).not.toBeInTheDocument();
+  expect(useAppStore.getState().selectedSessionId).toBeNull();
+  expect(localStorage.getItem("m-pi.selectedSessionId")).toBeNull();
+});
+
+it.each(["header", "sidebar"])("%s 关闭进程只在请求发出后忘记乐观标记", async (source) => {
+  useAppStore.setState({ projects: [PROJECT] });
+  useAppStore.getState().addSession({ ...SESSION, sessionFile: null });
+  useAppStore.getState().selectSession(SESSION.id);
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<AppShell />);
+  const socket = FakeWebSocket.instances[0]!;
+  await screen.findByRole("heading", { name: SESSION.title });
+
+  function confirmClose() {
+    if (source === "header") {
+      fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+    } else {
+      const sidebar = screen.getByTestId("sidebar");
+      fireEvent.contextMenu(within(sidebar).getByRole("button", { name: /任务/ }));
+    }
+    fireEvent.click(screen.getByRole("menuitem", { name: "关闭进程" }));
+    if (source === "header") {
+      const dialog = screen.getByRole("dialog", { name: "关闭进程" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "关闭进程" }));
+    }
+  }
+
+  confirmClose();
+  expect(socket.sent).toEqual([]);
+  expect(useAppStore.getState().optimisticIds).toEqual([SESSION.id]);
+  expect(useAppStore.getState().selectedSessionId).toBe(SESSION.id);
+
+  act(() => socket.emitOpen());
+  confirmClose();
+  expect(socket.sent).toContain(JSON.stringify({ type: "closeSession", sessionId: SESSION.id }));
+  expect(useAppStore.getState().optimisticIds).toEqual([]);
+  expect(useAppStore.getState().sessions.map((session) => session.id)).toEqual([SESSION.id]);
+  expect(useAppStore.getState().selectedSessionId).toBe(SESSION.id);
+});
+
 it("选中会话时接入会话头、聊天、命令与模型选择器", async () => {
   useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: "s1" });
   setVisibleView(makeSnapshot());
@@ -246,7 +314,7 @@ it("选中会话时接入会话头、聊天、命令与模型选择器", async (
 
   // 打开底层连接，否则 socket.send 会在 OPEN 前被丢弃。
   const socket = FakeWebSocket.instances[0]!;
-  act(() => socket.onopen?.());
+  act(() => socket.emitOpen());
   // 缓存视图在服务器确认之后才可操作。
   act(() => socket.onmessage?.({ data: JSON.stringify({ type: "subscribed", sessionId: "s1", revision: 1 }) }));
 
@@ -285,7 +353,7 @@ it("选中会话与已同步视图不是同一个时，会话头的停止按钮�
   try {
     render(<AppShell />);
     const socket = FakeWebSocket.instances[0]!;
-    act(() => socket.onopen?.());
+    act(() => socket.emitOpen());
     // 链路已打开，订阅却还没跟上新选择：会话 store 的可见视图仍是已同步的 s1。
     act(() => {
       setVisibleView(makeSnapshot());

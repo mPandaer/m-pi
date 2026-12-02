@@ -375,13 +375,12 @@ export function AppShell() {
       `确定从列表移除会话“${session.title}”？pi 会话文件会保留在磁盘上。`,
     );
     if (!confirmed) return;
-    void removeSession(session.id).catch((err: unknown) => setError(messageOf(err)));
+    removeSessionAndReload(session.id);
   }
 
-  // 会话头里的“关闭进程”已经经过确认，这里直接发送。
-  function handleHeaderCloseProcess(session: SessionSummary): void {
-    closeSession(session.id);
-    useAppStore.getState().forgetOptimistic(session.id);
+  // 会话头已确认；侧栏先确认，再调用同一个发送路径。
+  function sendCloseProcess(session: SessionSummary): void {
+    if (closeSession(session.id)) useAppStore.getState().forgetOptimistic(session.id);
   }
 
   // 侧栏会话菜单没有确认步骤，这里先确认再关闭。
@@ -390,13 +389,11 @@ export function AppShell() {
       `确定结束会话“${session.title}”的 pi 进程？对话内容已保存在磁盘上。`,
     );
     if (!confirmed) return;
-    closeSession(session.id);
-    useAppStore.getState().forgetOptimistic(session.id);
+    sendCloseProcess(session);
   }
 
-  // 会话头已经从列表移除确认过，这里不再重复确认。
-  function handleHeaderRemoveSession(session: SessionSummary): void {
-    void removeSession(session.id).catch((err: unknown) => setError(messageOf(err)));
+  function removeSessionAndReload(id: string): void {
+    void removeSession(id).then(reloadLists, (err: unknown) => setError(messageOf(err)));
   }
 
   function handleExportSession(session: SessionSummary): void {
@@ -633,8 +630,8 @@ export function AppShell() {
             onStop={() => abort()}
             onReconnect={() => reconnectSession(selectedSession.id)}
             onRename={() => handleRenameSession(selectedSession)}
-            onCloseProcess={() => handleHeaderCloseProcess(selectedSession)}
-            onRemove={() => handleHeaderRemoveSession(selectedSession)}
+            onCloseProcess={() => sendCloseProcess(selectedSession)}
+            onRemove={() => removeSessionAndReload(selectedSession.id)}
             onExport={() => handleExportSession(selectedSession)}
             narrow={narrow}
             onOpenDrawer={() => setDrawerOpen(true)}

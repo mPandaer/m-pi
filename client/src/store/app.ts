@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api } from "../lib/api.js";
+import { ApiError, api } from "../lib/api.js";
 import type { Project, SessionSummary } from "@shared/types.js";
 
 const SELECTED_SESSION_KEY = "m-pi.selectedSessionId";
@@ -26,6 +26,7 @@ export interface AppStore {
   loadLists(): Promise<void>;
   /** 空会话首次 prompt 前不落库，创建后先乐观加入列表。 */
   addSession(session: SessionSummary): void;
+  /** 只摘标记；下一次列表刷新根据服务端数据决定是否保留会话与选择。 */
   forgetOptimistic(id: string): void;
   patchSession(id: string, patch: Partial<Omit<SessionSummary, "id">>): void;
   setNeedsAction(id: string, value: boolean): void;
@@ -100,18 +101,9 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   },
 
   forgetOptimistic(id) {
-    const { optimisticIds, sessions, selectedSessionId } = get();
+    const { optimisticIds } = get();
     if (!optimisticIds.includes(id)) return;
-    const remaining = {
-      optimisticIds: optimisticIds.filter((optimisticId) => optimisticId !== id),
-      sessions: sessions.filter((session) => session.id !== id),
-    };
-    if (selectedSessionId === id) {
-      writeStoredSelection(null);
-      set({ ...remaining, selectedSessionId: null, selectedProjectPath: null });
-    } else {
-      set(remaining);
-    }
+    set({ optimisticIds: optimisticIds.filter((optimisticId) => optimisticId !== id) });
   },
 
   patchSession(id, patch) {
@@ -191,12 +183,23 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   },
 
   async removeSession(id) {
-    await api<void>("DELETE", `/api/sessions/${encodeURIComponent(id)}`);
-    get().forgetOptimistic(id);
-    await get().loadLists();
-    if (get().selectedSessionId === id) {
+    try {
+      await api<void>("DELETE", `/api/sessions/${encodeURIComponent(id)}`);
+    } catch (error) {
+      // 空会话的进程已结束；没有数据库记录时，删除接口仍返回 404。
+      if (!(error instanceof ApiError && error.status === 404 && error.code === "not-found"
+        && get().optimisticIds.includes(id))) throw error;
+    }
+    const { sessions, optimisticIds, selectedSessionId } = get();
+    const removed = {
+      sessions: sessions.filter((session) => session.id !== id),
+      optimisticIds: optimisticIds.filter((optimisticId) => optimisticId !== id),
+    };
+    if (selectedSessionId === id) {
       writeStoredSelection(null);
-      set({ selectedSessionId: null, selectedProjectPath: null });
+      set({ ...removed, selectedSessionId: null, selectedProjectPath: null });
+    } else {
+      set(removed);
     }
   },
 }));

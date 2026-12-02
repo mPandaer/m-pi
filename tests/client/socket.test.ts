@@ -83,6 +83,28 @@ it("connect() 打开后状态为 open，并设置 binaryType", () => {
   expect(statuses.at(-1)).toBe("open");
 });
 
+it("send 只在连接打开且发送成功时返回 true", () => {
+  const { socket } = createFakeSocket();
+  const message = { type: "closeSession", sessionId: "s1" } as const;
+  expect(socket.send(message)).toBe(false);
+
+  socket.connect();
+  const ws = FakeWebSocket.instances[0]!;
+  expect(socket.send(message)).toBe(false);
+  ws.emitOpen();
+  expect(socket.send(message)).toBe(true);
+  expect(ws.sent.at(-1)).toBe(JSON.stringify(message));
+
+  const send = vi.spyOn(ws, "send").mockImplementationOnce(() => { throw new Error("发送失败"); });
+  expect(socket.send(message)).toBe(false);
+
+  // readyState 已进入 CLOSING，onclose 尚未触发，此时浏览器可能静默丢弃。
+  send.mockClear();
+  ws.readyState = 2;
+  expect(socket.send(message)).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+});
+
 it("异常关闭后按 500ms→1000ms 退避重连", () => {
   const { socket, statuses } = createFakeSocket();
 
