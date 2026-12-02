@@ -9,6 +9,14 @@ it("同名 agent 追加 label 或序号", () => {
   ])).toEqual(["explorer · 验收清单", "reviewer", "explorer 2"]);
 });
 
+it("同名同 label 的 agent 按该组合的出现顺序追加序号", () => {
+  expect(chipTexts([
+    { id: "a", agent: "explorer", label: "验收清单" },
+    { id: "b", agent: "explorer", label: "检查" },
+    { id: "c", agent: "explorer", label: "验收清单" },
+  ])).toEqual(["explorer · 验收清单", "explorer · 检查", "explorer · 验收清单 2"]);
+});
+
 it("宽度不够时只保留放得下的前缀", () => {
   expect(visibleChipCount([50, 50, 50, 50], 120)).toBe(2);
   expect(visibleChipCount([50, 80, 10], 110)).toBe(1);

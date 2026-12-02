@@ -4,12 +4,18 @@ export function chipTexts(subagents: readonly SubagentInfo[]): string[] {
   const totals = new Map<string, number>();
   for (const { agent } of subagents) totals.set(agent, (totals.get(agent) ?? 0) + 1);
 
-  const seen = new Map<string, number>();
+  const seenAgents = new Map<string, number>();
+  const seenAgentLabels = new Map<string, number>();
   return subagents.map(({ agent, label }) => {
     if (totals.get(agent) === 1) return agent;
-    const ordinal = (seen.get(agent) ?? 0) + 1;
-    seen.set(agent, ordinal);
-    return label ? `${agent} · ${label}` : `${agent} ${ordinal}`;
+    const ordinal = (seenAgents.get(agent) ?? 0) + 1;
+    seenAgents.set(agent, ordinal);
+    if (!label) return `${agent} ${ordinal}`;
+
+    const pair = JSON.stringify([agent, label]);
+    const labelOrdinal = (seenAgentLabels.get(pair) ?? 0) + 1;
+    seenAgentLabels.set(pair, labelOrdinal);
+    return labelOrdinal === 1 ? `${agent} · ${label}` : `${agent} · ${label} ${labelOrdinal}`;
   });
 }
 
