@@ -513,7 +513,10 @@ it("内置目录不可用时透传原因，不影响自定义供应商，未知�
   expect(missing.json().error.code).toBe("builtin-unknown-provider");
 });
 
-it("默认服务从 piInstallDir 读取目录，目录文件丢失后概览仍返回 200", async () => {
+it("默认服务给详情和只含 ID 的 fetch-models 共用 piInstallDir，目录丢失后降级", async () => {
+  const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+    Response.json(String(url).startsWith("https://models.dev/") ? {} : { data: [{ id: "relay/m1" }] }));
+  onTestFinished(() => upstream.mockRestore());
   const probeFactory = vi.spyOn(providerProbes, "createModelProbe").mockReturnValue({
     probeAvailableModels: async () => new Set(),
   });
@@ -534,6 +537,15 @@ it("默认服务从 piInstallDir 读取目录，目录文件丢失后概览仍�
   const detail = await ctx.app.inject({ url: "/api/providers/builtin/opencode", headers });
   expect(detail.statusCode).toBe(200);
   expect(detail.json().models).toEqual([{ id: "m1", api: "openai-completions", contextWindow: 128_000 }]);
+
+  const fetched = await ctx.app.inject({
+    method: "POST", url: "/api/providers/fetch-models", headers: { ...headers, origin: ORIGIN, host: HOST },
+    payload: { api: "openai-completions", baseUrl: "http://127.0.0.1:8317/v1" },
+  });
+  expect(fetched.statusCode).toBe(200);
+  expect(fetched.json().models).toMatchObject([{
+    id: "relay/m1", contextWindow: 128_000, source: "pi-catalog", sources: { contextWindow: "pi-catalog" },
+  }]);
 
   rmSync(dataDir, { recursive: true });
   const overview = await ctx.app.inject({ url: "/api/providers", headers });

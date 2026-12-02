@@ -118,19 +118,28 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerAuthRoutes(app, deps);
   registerFsRoutes(app, deps);
   registerProjectRoutes(app, deps);
+  const builtinCatalog = () => loadPiCatalog({
+    piAgentDir: deps.config.piAgentDir,
+    piInstallDir: deps.config.piInstallDir,
+    piPath: deps.config.piPath,
+  });
   const providerService = deps.providerService ?? createProviderService({
     config: deps.config,
     manager: deps.manager,
     probe: createModelProbe(deps.config),
-    builtinCatalog: () => loadPiCatalog({
-      piAgentDir: deps.config.piAgentDir,
-      piInstallDir: deps.config.piInstallDir,
-      piPath: deps.config.piPath,
-    }),
+    builtinCatalog,
   });
   // model-state 接口需要 providerService 补充供应商名称与托管标记。
   registerSessionRoutes(app, { ...deps, providerService });
-  registerProviderRoutes(app, { ...deps, providerService });
+  registerProviderRoutes(app, {
+    ...deps, providerService,
+    piCatalog: {
+      async lookup(modelId) {
+        const catalog = builtinCatalog();
+        return catalog.available ? catalog.lookup(modelId) : null;
+      },
+    },
+  });
   registerSettingsRoutes(app, deps);
   registerWsRoutes(app, deps);
 

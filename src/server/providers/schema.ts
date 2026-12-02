@@ -1,5 +1,4 @@
 import type {
-  BuiltinProviderWrite,
   ModelCost,
   ProviderApi,
   ProviderConfig,
@@ -460,7 +459,7 @@ export function validateBuiltinApiKey(value: unknown): ValidationIssue[] {
 }
 
 /** 保存前的本地校验；返回空数组表示可以写入。 */
-export function validateBuiltinWriteKeys(provider: BuiltinProviderWrite): ValidationIssue[] {
+export function validateBuiltinWriteKeys(provider: ProviderWrite): ValidationIssue[] {
   const allowed = new Set<string>(["id", "kind", ...BUILTIN_OVERRIDE_KEYS]);
   return Object.keys(provider).filter((key) => !allowed.has(key)).map((path) => ({
     level: "error", path, message: "内置供应商仅发送 id、kind 和需要修改的 apiKey、baseUrl、name",
