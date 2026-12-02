@@ -381,6 +381,7 @@ export function AppShell() {
   // 会话头里的“关闭进程”已经经过确认，这里直接发送。
   function handleHeaderCloseProcess(session: SessionSummary): void {
     closeSession(session.id);
+    useAppStore.getState().forgetOptimistic(session.id);
   }
 
   // 侧栏会话菜单没有确认步骤，这里先确认再关闭。
@@ -390,6 +391,7 @@ export function AppShell() {
     );
     if (!confirmed) return;
     closeSession(session.id);
+    useAppStore.getState().forgetOptimistic(session.id);
   }
 
   // 会话头已经从列表移除确认过，这里不再重复确认。

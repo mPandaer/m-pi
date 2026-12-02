@@ -18,6 +18,7 @@ function writeStoredSelection(id: string | null): void {
 export interface AppStore {
   projects: Project[];
   sessions: SessionSummary[];
+  optimisticIds: string[];
   selectedSessionId: string | null;
   selectedProjectPath: string | null;
   /** 会话是否有待回答的扩展弹窗；来自 WebSocket，仅存在内存里，不新增会话状态。 */
@@ -25,6 +26,7 @@ export interface AppStore {
   loadLists(): Promise<void>;
   /** 空会话首次 prompt 前不落库，创建后先乐观加入列表。 */
   addSession(session: SessionSummary): void;
+  forgetOptimistic(id: string): void;
   patchSession(id: string, patch: Partial<Omit<SessionSummary, "id">>): void;
   setNeedsAction(id: string, value: boolean): void;
   markRead(id: string): Promise<SessionSummary>;
@@ -44,6 +46,7 @@ function projectUrl(path: string): string {
 export const useAppStore = create<AppStore>()((set, get) => ({
   projects: [],
   sessions: [],
+  optimisticIds: [],
   selectedSessionId: readStoredSelection(),
   selectedProjectPath: null,
   needsAction: {},
@@ -53,7 +56,13 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       api<{ projects: Project[] }>("GET", "/api/projects"),
       api<{ sessions: SessionSummary[] }>("GET", "/api/sessions"),
     ]);
-    const sessions = sessionsResponse.sessions;
+    const serverSessions = sessionsResponse.sessions;
+    const known = new Set(serverSessions.map((session) => session.id));
+    const optimisticIds = get().optimisticIds.filter((id) => !known.has(id));
+    const localOnly = get().sessions.filter((session) => optimisticIds.includes(session.id));
+    const sessions = [...serverSessions, ...localOnly].sort(
+      (a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt),
+    );
     const selectedSessionId = get().selectedSessionId;
     const selected = selectedSessionId === null
       ? undefined
@@ -64,6 +73,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       set({
         projects: projectsResponse.projects,
         sessions,
+        optimisticIds,
         selectedSessionId: null,
         selectedProjectPath: null,
       });
@@ -73,6 +83,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     set({
       projects: projectsResponse.projects,
       sessions,
+      optimisticIds,
       selectedProjectPath: selected?.projectPath ?? get().selectedProjectPath,
     });
   },
@@ -80,7 +91,27 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   addSession(session) {
     set((state) => state.sessions.some((item) => item.id === session.id)
       ? state
-      : { sessions: [...state.sessions, session] });
+      : {
+          sessions: [...state.sessions, session],
+          optimisticIds: state.optimisticIds.includes(session.id)
+            ? state.optimisticIds
+            : [...state.optimisticIds, session.id],
+        });
+  },
+
+  forgetOptimistic(id) {
+    const { optimisticIds, sessions, selectedSessionId } = get();
+    if (!optimisticIds.includes(id)) return;
+    const remaining = {
+      optimisticIds: optimisticIds.filter((optimisticId) => optimisticId !== id),
+      sessions: sessions.filter((session) => session.id !== id),
+    };
+    if (selectedSessionId === id) {
+      writeStoredSelection(null);
+      set({ ...remaining, selectedSessionId: null, selectedProjectPath: null });
+    } else {
+      set(remaining);
+    }
   },
 
   patchSession(id, patch) {
@@ -136,6 +167,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
   async removeProject(path) {
     await api<void>("DELETE", projectUrl(path));
+    const { sessions, optimisticIds, forgetOptimistic } = get();
+    for (const session of sessions) {
+      if (session.projectPath === path && optimisticIds.includes(session.id)) forgetOptimistic(session.id);
+    }
     await get().loadLists();
     if (get().selectedProjectPath === path) set({ selectedProjectPath: null });
   },
@@ -157,6 +192,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
   async removeSession(id) {
     await api<void>("DELETE", `/api/sessions/${encodeURIComponent(id)}`);
+    get().forgetOptimistic(id);
     await get().loadLists();
     if (get().selectedSessionId === id) {
       writeStoredSelection(null);
