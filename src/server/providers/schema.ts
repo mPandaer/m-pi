@@ -534,11 +534,13 @@ function validateProviderId(
       error("id", "标识 builtin 保留给内置目录路径 /api/providers/builtin");
       return;
     }
-    if (isBuiltinIdForCustomValidation(id, options.kinds, options.builtinProviders)) {
+    const recordedCustom = id === options.currentId && options.existingIds.has(id)
+      && options.kinds?.[id] === "custom";
+    if (!recordedCustom && isBuiltinIdForCustomValidation(id, options.kinds, options.builtinProviders)) {
       error("id", "该标识属于 pi 内置供应商，请用「添加内置供应商」");
       return;
     }
-    if (options.reservedIds.has(id)) {
+    if (!recordedCustom && options.reservedIds.has(id)) {
       error("id", "该标识已被内置或扩展供应商占用");
       return;
     }

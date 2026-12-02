@@ -1432,6 +1432,22 @@ it.each(["目录", "状态"])("自定义创建与%s独有的内置 id 重名时�
   expect(await service.listBackups()).toEqual([]);
 });
 
+it("目录新增同名 ID 后既有 custom 仍能保存，但不能新建或改名为目录 ID", async () => {
+  let catalog = opencodeCatalog();
+  const service = makeService({ builtinCatalog: () => catalog });
+  const initial = await confirmTakeover(service);
+  const existing = await service.create({ ...myrelayProvider, id: "future-builtin" }, initial.file.revision!);
+  const other = await service.create({ ...myrelayProvider, id: "other" }, existing.file.revision!);
+  catalog = opencodeCatalog();
+  if (catalog.available) catalog.providers.push(...["future-builtin", "new-builtin"].map((id) => ({ id, fromStore: true, models: [] })));
+  expect((await service.getProvider("future-builtin"))?.kind).toBe("custom");
+  const updated = await service.update("other", { ...myrelayProvider, id: "other", name: "更新" }, other.file.revision!);
+  const sameId = await service.update("future-builtin", { ...myrelayProvider, id: "future-builtin", name: "仍为自定义" }, updated.file.revision!);
+  const bad = { code: "validation-failed", message: expect.stringContaining("内置供应商") };
+  await expect(service.create({ ...myrelayProvider, id: "new-builtin" }, sameId.file.revision!)).rejects.toMatchObject(bad);
+  await expect(service.update("other", { ...myrelayProvider, id: "new-builtin" }, sameId.file.revision!)).rejects.toMatchObject(bad);
+});
+
 it("目录不可用时接管仍按 V1 丢弃仅由旧保留清单识别的条目", async () => {
   const service = makeService({ fileText: JSON.stringify({ providers: { moonshot: null } }) });
   const preview = await service.takeover({ dryRun: true });

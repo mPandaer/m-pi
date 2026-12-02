@@ -678,7 +678,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       });
       // 试运行也要暴露校验问题；真实接管更要在写盘前拒绝。
       validateAll(normalized.providers.filter((provider) => provider.kind === "custom"),
-        new Set(Object.keys(parsed.providers)), builtinProviders);
+        new Set(Object.keys(parsed.providers)), builtinProviders, false, previousKinds);
       const original = parsed.providers;
       const providers = normalized.providers.map((provider) => provider.kind === "builtin"
         ? builtinOverrides(provider.id, original[provider.id]) : provider);
@@ -1036,7 +1036,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     builtinRequests: ProviderWrite[] = [],
   ): Promise<SaveResult> {
     validateAll(nextProviders.filter((provider) => provider.kind !== "builtin"),
-      snapshot.providerIds, snapshot.builtinProviders);
+      snapshot.providerIds, snapshot.builtinProviders, false, snapshot.kinds);
     const { text, kinds } = assembleProvidersForWrite(
       nextProviders, snapshot.schema, snapshot.kinds, snapshot.original, removedIds,
     );
@@ -1091,7 +1091,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       if (provider.kind === "builtin") throwValidationIssues(validateBuiltinWriteKeys(provider));
       const clean = stripSources(provider);
       if (clean.kind !== "builtin" && isBuiltinIdForCustomValidation(clean.id, snapshot.kinds, snapshot.builtinProviders)) {
-        validateAll([clean], snapshot.providerIds, snapshot.builtinProviders, false, snapshot.kinds);
+        validateAll([clean], snapshot.providerIds, snapshot.builtinProviders, false, { ...snapshot.kinds, [clean.id]: "builtin" });
       }
       if (snapshot.providerIds.has(clean.id)) {
         throw new HttpError(409, "conflict", "供应商已存在");
