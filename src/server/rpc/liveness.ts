@@ -47,6 +47,7 @@ export class PiLiveness {
 
   constructor(private readonly stream: Duplex, private readonly now: () => number) {
     stream.on("data", createJsonlDecoder((line) => {
+      if (this.closed) return;
       let message;
       try {
         message = JSON.parse(line);
@@ -54,12 +55,9 @@ export class PiLiveness {
         this.observe("unknown");
         return;
       }
-      const hasAgents = typeof message === "object" && message !== null && "agents" in message;
-      if (hasAgents) {
-        const agents = readAgents((message as { agents: unknown }).agents);
-        if (agents !== undefined) this.replaceAgents(agents);
-      } else {
-        this.replaceAgents([]);
+      let agents: SubagentInfo[] | undefined;
+      if (message?.version === 1) {
+        agents = "agents" in message ? readAgents(message.agents) : [];
       }
       const status = message?.version === 1 && (message.status === "idle" || message.status === "busy")
         ? message.status : "unknown";
@@ -69,6 +67,8 @@ export class PiLiveness {
       } else if (this.pending?.id === id) {
         this.pending?.finish(status);
       }
+      // 回调可能在状态记账后同步 close，此时不再写回名单。
+      if (agents !== undefined) this.replaceAgents(agents);
     }));
     stream.on("error", () => this.close());
     stream.on("end", () => this.close());
@@ -81,7 +81,7 @@ export class PiLiveness {
   }
 
   private replaceAgents(agents: SubagentInfo[]): void {
-    if (sameAgents(this.agents, agents)) return;
+    if (this.closed || sameAgents(this.agents, agents)) return;
     this.agents = agents;
     this.onAgents?.(agents);
   }

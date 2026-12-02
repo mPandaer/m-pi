@@ -79,3 +79,34 @@ it("close 清空名单并回调", async () => {
   expect(liveness.agents).toEqual([]);
   expect(onAgents).toHaveBeenCalledTimes(2);
 });
+
+it("非 v1 帧不清空或替换名单", async () => {
+  const { liveness, onAgents } = create();
+  frame(liveness, { version: 1, agents: roster });
+  await tick();
+
+  frame(liveness, null);
+  frame(liveness, { version: 2, status: "idle", agents: [{ id: "a2", agent: "plan" }] });
+  await tick();
+  expect(liveness.agents).toEqual(roster);
+  expect(onAgents).toHaveBeenCalledTimes(1);
+  liveness.close();
+});
+
+it("onAgents 中 close 后同块剩余行不再生效", async () => {
+  const stream = new PassThrough();
+  const liveness = new PiLiveness(stream, () => 1);
+  const seen: unknown[] = [];
+  liveness.onAgents = (agents) => {
+    seen.push(agents);
+    if (agents.length > 0) liveness.close();
+  };
+  const first = { version: 1, status: "idle", agents: [{ id: "a1", agent: "plan" }] };
+  const second = { version: 1, status: "idle", agents: [{ id: "a2", agent: "plan" }] };
+  stream.write(JSON.stringify(first) + "\n" + JSON.stringify(second) + "\n");
+  await tick();
+  expect(seen).toEqual([[{ id: "a1", agent: "plan" }], []]);
+  expect(liveness.agents).toEqual([]);
+  expect(liveness.status).toBe("unknown");
+  expect(liveness.idleSince).toBeUndefined();
+});
