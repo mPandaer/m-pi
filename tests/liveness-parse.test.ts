@@ -47,13 +47,33 @@ it("非法 agents 按无变化处理", async () => {
   await tick();
   expect(onAgents).toHaveBeenCalledTimes(1);
 
-  frame(liveness, { version: 1, agents: [{ id: 1 }] });
+  frame(liveness, { version: 1, status: "busy", agents: [{ id: 1 }] });
   frame(liveness, { version: 1, agents: "x" });
   frame(liveness, { version: 1, agents: [{ id: "", agent: "plan" }] });
   frame(liveness, { version: 1, agents: [{ id: "a1", agent: "plan", label: 2 }] });
   frame(liveness, { version: 1, agents: [{ id: "x".repeat(201), agent: "plan" }] });
   await tick();
   expect(liveness.agents).toEqual(roster);
+  expect(liveness.status).toBe("idle");
+  expect(onAgents).toHaveBeenCalledTimes(1);
+  liveness.close();
+});
+
+it.each([
+  { id: "bad", status: "idle" },
+  { id: null, status: "idle" },
+  { id: 1.5, status: "idle" },
+  { id: Number.MAX_SAFE_INTEGER + 1, status: "idle" },
+  { status: "invalid" },
+  { status: null },
+  { status: 0, agents: [] },
+])("非法 v1 信封不变更保活状态或名单：%j", async (invalid) => {
+  const { liveness, onAgents } = create();
+  frame(liveness, { version: 1, status: "busy", agents: roster });
+  frame(liveness, { version: 1, ...invalid });
+  await tick();
+  expect(liveness.agents).toEqual(roster);
+  expect(liveness.status).toBe("busy");
   expect(onAgents).toHaveBeenCalledTimes(1);
   liveness.close();
 });

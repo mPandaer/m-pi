@@ -55,13 +55,17 @@ export class PiLiveness {
         this.observe("unknown");
         return;
       }
-      let agents: SubagentInfo[] | undefined;
-      if (message?.version === 1) {
-        agents = "agents" in message ? readAgents(message.agents) : [];
-      }
-      const status = message?.version === 1 && (message.status === "idle" || message.status === "busy")
-        ? message.status : "unknown";
+      const isV1 = message?.version === 1;
       const id = message?.id;
+      let agents: SubagentInfo[] | undefined;
+      if (isV1) {
+        if ((id !== undefined && !Number.isSafeInteger(id)) ||
+          (message.status !== undefined && message.status !== "idle" && message.status !== "busy" && message.status !== "unknown")) return;
+        agents = "agents" in message ? readAgents(message.agents) : [];
+        if (agents === undefined) return;
+      }
+      const status = isV1 && (message.status === "idle" || message.status === "busy")
+        ? message.status : "unknown";
       if (id === undefined) {
         this.observe(status);
       } else if (this.pending?.id === id) {

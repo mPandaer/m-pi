@@ -73,7 +73,7 @@
 
 ### 4. 服务端：并入会话状态
 
-- `src/server/rpc/liveness.ts`：解析并校验 `agents`（数组、字符串 id/agent、可选 label、条数上限），保存 `agents: SubagentInfo[]`，变化时通知回调。非法帧按“无变化”处理，不覆盖上一份有效名单。
+- `src/server/rpc/liveness.ts`：先校验 v1 信封（若有 `id` 须为安全整数，若有 `status` 须为 `idle`、`busy` 或 `unknown`），再解析并逐项校验 `agents`（数组、字符串 id/agent、可选 label、条数上限）；只有合法信封缺省 `agents` 才视为空。名单变化时通知回调，非法帧不覆盖上一份有效名单。
 - `src/server/sessions/manager.ts`：
   - 进程打开时把 `proc.liveness.onAgents` 绑到该会话；回调核对 `session.proc === proc` 后写入 `session.subagents` 并 `emitOps(session, true)`，让 V2 补丁把新名单推给已订阅的页面。
   - `snapshotState` 增加 `subagents: session.subagents`（默认 `[]`）。
