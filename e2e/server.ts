@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,19 +10,20 @@ import type { Config } from "../src/server/config.js";
 import { openDatabase } from "../src/server/db.js";
 import { hashPassword } from "../src/server/password.js";
 import { modelsJsonPath } from "../src/server/providers/paths.js";
+import { loadPiCatalog } from "../src/server/providers/pi-catalog.js";
 import { createProviderService } from "../src/server/providers/service.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
 import { chatProcessEntries, chatProcessEvents, deployChatProcess, STOP_LATE_EVENT_DELAY_MS } from "../tests/fixtures/chat-process.js";
 import type { PiLine } from "../src/server/rpc/client.js";
 
 const HOST = "127.0.0.1";
-const PORT = 4173;
-// 假的供应商上游；与 m-pi 的 4173 分开，避免 auth 与 Origin 校验。
-const UPSTREAM_PORT = 4174;
+// 缺目录用例另起服务，交由系统分配端口，避免与 Playwright 的共享服务冲突。
+const noCatalog = process.env.M_PI_E2E_NO_CATALOG === "1";
+const PORT = noCatalog ? 0 : 4173;
+const UPSTREAM_PORT = noCatalog ? 0 : 4174;
 const PASSWORD = "correct horse battery";
-// 控制器裁决：固定项目路径，specs 直接填入该路径。
-const PROJECT_PATH = "/tmp/m-pi-e2e-project";
 const PROJECT_NAME = "m-pi-e2e-project";
+const OPENCODE_MODEL_ID = "e2e-opencode-model";
 const STATIC_ROOT = fileURLToPath(new URL("../dist/client", import.meta.url));
 const FAKE_PI = fileURLToPath(new URL("../tests/fixtures/fake-pi.mjs", import.meta.url));
 
@@ -30,6 +32,8 @@ if (!existsSync(STATIC_ROOT)) {
 }
 
 const tempDir = mkdtempSync(join(tmpdir(), "m-pi-e2e-"));
+// 共享服务仍用 specs 依赖的固定路径；独立服务不碰该目录。
+const PROJECT_PATH = noCatalog ? join(tempDir, PROJECT_NAME) : `/tmp/${PROJECT_NAME}`;
 // 假 pi 的每会话历史文件（persistHistory）落在本次运行的临时目录里：
 // 既不会与别的运行或真实会话混在一起，也能随 tempDir 一起清掉。
 const fakeSessionDir = join(tempDir, "fake-sessions");
@@ -74,7 +78,7 @@ const scenario = {
   persistHistory: true,
   historyDir: fakeSessionDir,
   state: {
-    sessionFile: join(tmpdir(), "m-pi-e2e-session.jsonl"),
+    sessionFile: join(tempDir, "m-pi-e2e-session.jsonl"),
     leafId: null,
     sessionId: "e2e-session",
     model: { id: "claude-sonnet-4", provider: "anthropic", name: "Claude Sonnet 4" },
@@ -453,6 +457,26 @@ const scenarioPath = join(tempDir, "scenario.json");
 const agentDir = join(tempDir, "agent");
 mkdirSync(agentDir, { recursive: true });
 writeFileSync(scenarioPath, `${JSON.stringify(scenario, null, 2)}\n`);
+
+const installRoot = join(agentDir, "install");
+const piVersion = "1.7.0";
+const dataDir = join(installRoot, "releases", piVersion, "node_modules/@earendil-works/pi-ai/dist/providers/data");
+const opencodeModel = {
+  id: OPENCODE_MODEL_ID,
+  name: "E2E OpenCode Model",
+  api: "openai-completions",
+  contextWindow: 64_000,
+};
+mkdirSync(dataDir, { recursive: true });
+if (!noCatalog) writeFileSync(join(installRoot, "current-version"), `${piVersion}\n`);
+writeFileSync(join(dataDir, ".manifest.json"), JSON.stringify({ schemaVersion: 6, files: { "opencode.json": "fixture" } }));
+writeFileSync(join(dataDir, "opencode.json"), JSON.stringify({
+  [opencodeModel.api]: { [`chat:${opencodeModel.id}`]: opencodeModel },
+}));
+writeFileSync(join(agentDir, "models-store.json"), JSON.stringify({
+  opencode: { models: [{ ...opencodeModel, name: "E2E OpenCode 更新模型" }] },
+}));
+
 // 预置空的 models.dev 目录缓存，让拉取模型不依赖外网（缺失字段按 pi 默认补齐）。
 mkdirSync(join(dbDir, "cache"), { recursive: true });
 writeFileSync(
@@ -465,7 +489,8 @@ const config: Config = {
   port: PORT,
   password: hashPassword(PASSWORD),
   cookieSecret: randomBytes(32).toString("base64url"),
-  piPath: "pi",
+  // RPC 使用下方的假 pi launcher；目录查找不能回退到 PATH 中的真实 pi。
+  piPath: join(tempDir, "pi-not-installed"),
   dbPath,
   logDir,
   secureCookie: false,
@@ -477,9 +502,12 @@ function availableModels(): Set<string> {
   const available = new Set(["anthropic/claude-sonnet-4", "openai/gpt-5"]);
   try {
     const parsed = JSON.parse(readFileSync(modelsJsonPath(config), "utf8")) as {
-      providers?: Record<string, { models?: Array<{ id?: unknown }> }>;
+      providers?: Record<string, { apiKey?: unknown; models?: Array<{ id?: unknown }> }>;
     };
     for (const [id, provider] of Object.entries(parsed.providers ?? {})) {
+      if (id === "opencode" && typeof provider?.apiKey === "string" && provider.apiKey !== "") {
+        available.add(`${id}/${OPENCODE_MODEL_ID}`);
+      }
       for (const model of provider?.models ?? []) {
         if (typeof model.id === "string" && model.id !== "") {
           available.add(`${id}/${model.id}`);
@@ -507,6 +535,7 @@ const providerService = createProviderService({
   config,
   manager,
   probe: { probeAvailableModels: async () => availableModels() },
+  builtinCatalog: () => loadPiCatalog(config),
 });
 const app = buildApp({
   config,
@@ -541,8 +570,21 @@ app.post<{ Params: { id: string; gate: string } }>("/api/_e2e/release/:id/:gate"
 const upstream = createServer((request, response) => {
   const url = new URL(request.url ?? "/", `http://${HOST}:${UPSTREAM_PORT}`);
   if (request.method === "GET" && url.pathname === "/v1/models") {
+    const rich = url.searchParams.get("client_version") === "pi";
+    if (url.searchParams.get("fixture") === "plain" && url.searchParams.has("client_version")) {
+      // 仅显式选择的上游拒绝富清单请求；不带 client_version 才能拉到模型。
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "client_version is not supported" } }));
+      return;
+    }
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ data: [{ id: "e2e-model" }] }));
+    response.end(JSON.stringify(rich ? { models: [{
+      id: "e2e-model",
+      context_window: 234_567,
+      max_output_tokens: 32_768,
+      input_modalities: ["text", "image"],
+      supported_reasoning_levels: ["low", "medium", "high"],
+    }] } : { data: [{ id: "e2e-model" }] }));
     return;
   }
   if (request.method === "POST" && url.pathname === "/v1/chat/completions") {
@@ -563,12 +605,11 @@ await new Promise<void>((resolve, reject) => {
   upstream.listen(UPSTREAM_PORT, HOST, resolve);
 });
 
-await app.listen({ host: HOST, port: PORT });
+const upstreamOrigin = `http://${HOST}:${(upstream.address() as AddressInfo).port}`;
+const origin = await app.listen({ host: HOST, port: PORT });
 // 供外部工具读取；specs 直接使用固定路径。
 writeFileSync(join(tempDir, "project-path.txt"), `${PROJECT_PATH}\n`);
-process.stdout.write(
-  `m-pi e2e server: http://${HOST}:${PORT} (project ${PROJECT_NAME}; upstream http://${HOST}:${UPSTREAM_PORT})\n`,
-);
+process.stdout.write(`m-pi e2e server: ${origin} (project ${PROJECT_NAME}; upstream ${upstreamOrigin})\n`);
 
 let closing: Promise<void> | undefined;
 function shutdown(): Promise<void> {
@@ -594,3 +635,4 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     void shutdown().catch(() => undefined).finally(() => process.exit(0));
   });
 }
+process.send?.({ origin, upstream: upstreamOrigin });

@@ -1,3 +1,4 @@
+import { fork } from "node:child_process";
 import { appendFileSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -6,6 +7,8 @@ const PROJECT_PATH = "/tmp/m-pi-e2e-project";
 const PROJECT_NAME = "m-pi-e2e-project";
 const ORIGIN = "http://127.0.0.1:4173";
 const UPSTREAM = "http://127.0.0.1:4174";
+const CUSTOM_KEY = "e2e-relay-key";
+const RICH_CONTEXT_WINDOW = 234_567;
 
 const UNMANAGED_MODELS = {
   $schema: "https://models.dev/schema.json",
@@ -29,11 +32,12 @@ interface ProvidersOverview {
   providers: Array<{ id: string }>;
 }
 
-async function login(page: Page): Promise<void> {
-  await page.goto("/");
+async function login(page: Page, origin = ORIGIN): Promise<void> {
+  await page.goto(origin);
   await page.getByLabel("口令").fill(PASSWORD);
   await page.getByRole("button", { name: "登录" }).click();
-  await expect(page.getByRole("navigation", { name: "项目与会话" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "项目与会话" })
+    .or(page.getByRole("button", { name: "打开项目列表" }))).toBeVisible();
 }
 
 /** 项目在多次测试间共享，已存在时只等待它出现在左栏。 */
@@ -57,8 +61,39 @@ async function newSession(page: Page): Promise<void> {
 }
 
 async function openSettings(page: Page): Promise<void> {
+  const openProjects = page.getByRole("button", { name: "打开项目列表" });
+  if (await openProjects.isVisible()) await openProjects.click();
   await page.getByRole("button", { name: "设置" }).click();
   await expect(page.getByRole("heading", { name: "供应商" })).toBeVisible();
+}
+
+async function createModelsFile(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "创建配置" }).click();
+  await page.getByRole("dialog", { name: "创建 models.json" })
+    .getByRole("button", { name: "创建配置" }).click();
+  await expect(page.getByText("models.json 由 m-pi 管理")).toBeVisible();
+}
+
+async function openFreshManagedSettings(page: Page): Promise<void> {
+  await login(page);
+  rmSync(await modelsPath(page), { force: true });
+  await openSettings(page);
+  await createModelsFile(page);
+}
+
+async function fetchCustomModels(page: Page, url: string): Promise<void> {
+  await page.getByRole("button", { name: "新建供应商" }).click();
+  await page.getByLabel("粘贴连接信息").fill(`${url}\n${CUSTOM_KEY}`);
+  await expect(page.getByLabel("API Key", { exact: true })).toHaveValue(CUSTOM_KEY);
+  await page.getByRole("button", { name: "检测并获取模型" }).click();
+  await expect(page.getByRole("checkbox", { name: /e2e-model/ })).toBeChecked();
+}
+
+async function saveCustomProvider(page: Page, id: string, name: string): Promise<void> {
+  await page.getByLabel("名称", { exact: true }).fill(name);
+  await page.getByLabel("标识", { exact: true }).fill(id);
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
 }
 
 async function overview(page: Page): Promise<ProvidersOverview> {
@@ -191,4 +226,117 @@ test("外部修改后出现 drift 横幅，可覆盖恢复管理状态", async (
   await expect(page.getByText(/models.json 已在 m-pi 之外被修改/)).toBeVisible();
   await page.getByRole("button", { name: "覆盖", exact: true }).click();
   await expect(page.getByText("models.json 由 m-pi 管理")).toBeVisible();
+});
+
+test("自定义供应商保存富清单，上下文值与供应商徽章保留在详情", async ({ page }) => {
+  await openFreshManagedSettings(page);
+  await fetchCustomModels(page, `${UPSTREAM}/v1`);
+  await saveCustomProvider(page, "rich-relay", "富清单中转");
+
+  const detail = page.getByTestId("provider-detail");
+  const row = detail.getByRole("row").filter({ hasText: "rich-relay/e2e-model" });
+  await expect(row.getByRole("cell", { name: String(RICH_CONTEXT_WINDOW), exact: true })).toBeVisible();
+  await detail.getByRole("button", { name: "编辑" }).click();
+  await detail.getByRole("button", { name: "展开模型 e2e-model" }).click();
+  const contextWindow = detail.getByLabel("模型 1 上下文", { exact: true });
+  await expect(contextWindow).toHaveValue(String(RICH_CONTEXT_WINDOW));
+  await expect(detail.locator("label").filter({ hasText: /^上下文/ })
+    .getByText("供应商", { exact: true })).toBeVisible();
+});
+
+test("富清单请求被拒绝后回退到普通清单，上下文显示默认来源", async ({ page }) => {
+  await openFreshManagedSettings(page);
+  await fetchCustomModels(page, `${UPSTREAM}/v1?fixture=plain`);
+
+  const detail = page.getByTestId("provider-detail");
+  await expect(detail.getByRole("status")).toContainText("完整清单不可用（上游返回 HTTP 400），已改用标准 /models");
+  await detail.getByRole("button", { name: "展开模型 e2e-model" }).click();
+  await expect(detail.locator("label").filter({ hasText: /^上下文/ })
+    .getByText("默认", { exact: true })).toBeVisible();
+});
+
+test("从内置供应商分组搜索并添加 opencode，只写入 apiKey", async ({ page }) => {
+  await openFreshManagedSettings(page);
+  const builtin = page.getByRole("region", { name: "内置供应商", exact: true });
+  await builtin.getByRole("button", { name: /^内置供应商/ }).click();
+  await builtin.getByRole("searchbox", { name: "搜索内置供应商" }).fill("opencode");
+  await builtin.getByRole("button", { name: /OpenCode Zen.*未配置/ }).click();
+
+  const detail = page.getByTestId("provider-detail");
+  await expect(detail.getByRole("heading", { name: "OpenCode Zen" })).toBeVisible();
+  await expect(detail.getByRole("region", { name: "内置模型" })
+    .getByText("E2E OpenCode 更新模型", { exact: true })).toBeVisible();
+  const apiKey = "e2e-opencode-key";
+  await detail.getByLabel("API Key", { exact: true }).fill(apiKey);
+  await detail.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(builtin.getByRole("button", { name: /OpenCode Zen.*已配置/ })).toBeVisible();
+
+  const path = await modelsPath(page);
+  expect(JSON.parse(readFileSync(path, "utf8")).providers.opencode).toEqual({ apiKey });
+});
+
+test("390×844 设置页从列表进入详情，保存按钮固定可点且无横向滚动", async ({ page }) => {
+  await openFreshManagedSettings(page);
+  await fetchCustomModels(page, `${UPSTREAM}/v1`);
+  await saveCustomProvider(page, "mobile-relay", "手机中转");
+  await page.getByRole("button", { name: "← 返回会话" }).click();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("button", { name: "打开项目列表" })).toBeVisible();
+  await openSettings(page);
+  const list = page.getByTestId("provider-list");
+  const detail = page.getByTestId("provider-detail");
+  const expectNoOverflow = async () => {
+    expect(await page.evaluate(() => {
+      const { scrollWidth, clientWidth } = document.documentElement;
+      return scrollWidth === clientWidth;
+    })).toBe(true);
+  };
+  await expect(list).toBeVisible();
+  await expect(detail).toBeHidden();
+  await expectNoOverflow();
+  await list.getByRole("button", { name: /手机中转/ }).click();
+  await expect(list).toBeHidden();
+  await detail.getByRole("button", { name: "编辑" }).click();
+  await detail.getByLabel("名称", { exact: true }).fill("手机中转已编辑");
+
+  const actions = detail.getByTestId("provider-actions");
+  await expect(actions).toHaveCSS("position", "sticky");
+  const save = actions.getByRole("button", { name: "保存", exact: true });
+  await expect(save).toBeInViewport();
+  await expectNoOverflow();
+  await save.click();
+  await expect(detail.getByRole("heading", { name: "手机中转已编辑", exact: true })).toBeVisible();
+});
+
+test.describe("pi 内置目录缺失", () => {
+  // 独立启动，不改动共享服务的安装目录、配置或模型文件。
+  test("内置分组显示不可用，自定义供应商仍可检测并保存", async ({ page }) => {
+    const server = fork(new URL("./server.ts", import.meta.url), {
+      execArgv: ["--import", "tsx"],
+      env: { ...process.env, M_PI_E2E_NO_CATALOG: "1" },
+    });
+    const closed = new Promise<void>((resolve) => server.once("close", () => resolve()));
+    try {
+      const { origin, upstream } = await new Promise<{ origin: string; upstream: string }>((resolve, reject) => {
+        server.once("message", (message) => resolve(message as { origin: string; upstream: string }));
+        server.once("error", reject);
+        void closed.then(() => reject(new Error("目录缺失场景的 e2e 服务未启动")));
+      });
+      await login(page, origin);
+      await openSettings(page);
+      const builtin = page.getByRole("region", { name: "内置供应商", exact: true });
+      await expect(builtin).toContainText("内置目录不可用，暂时只读：未找到包含内置目录的 pi 安装目录");
+      await expect(builtin.getByRole("button", { name: /^内置供应商/ })).toHaveCount(0);
+      await createModelsFile(page);
+      await fetchCustomModels(page, `${upstream}/v1`);
+      await saveCustomProvider(page, "no-catalog-relay", "无目录自定义中转");
+      await expect(page.getByTestId("provider-detail").getByRole("cell", {
+        name: "no-catalog-relay/e2e-model", exact: true,
+      })).toBeVisible();
+    } finally {
+      server.kill();
+      await closed;
+    }
+  });
 });
