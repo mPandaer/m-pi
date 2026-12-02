@@ -284,15 +284,17 @@ it("搜索可只命中模型显示名", async () => {
   expect(modelsList().getByRole("option", { name: /relay\/m0/ })).toBeInTheDocument();
 });
 
-it("搜索忽略大小写且无结果时给出空态", async () => {
+it("搜索按 modelId 匹配且忽略大小写，无结果时给出空态", async () => {
   installMocks();
   seed();
   const user = userEvent.setup();
   renderPicker();
   const search = screen.getByLabelText("搜索模型");
 
-  await user.type(search, "RELAY");
-  expect(modelsList().getAllByRole("option")).toHaveLength(2);
+  await user.type(search, "M0");
+  const options = modelsList().getAllByRole("option");
+  expect(options).toHaveLength(1);
+  expect(options[0]).toHaveAttribute("data-model-key", "relay/m0");
 
   await user.clear(search);
   await user.type(search, "zzz");
