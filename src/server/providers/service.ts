@@ -322,14 +322,14 @@ function hideDefaultPrices(providers: ProviderConfig[], sources?: ProviderSource
 function writeSaveFingerprint(
   statePath: string,
   path: string,
-  text: string,
+  hash: string,
   at: Date,
   sources: ProviderSources | undefined,
   kinds: Readonly<Record<string, ProviderKind>>,
 ): void {
   const state = readStateFile(statePath);
   const record: FileStateRecord = {
-    lastWrittenHash: hashText(text),
+    lastWrittenHash: hash,
     lastWrittenAt: at.toISOString(),
   };
   if (sources !== undefined) record.sources = sources;
@@ -646,8 +646,8 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         return { file: current.info, dropped: [], overrides: [] };
       }
 
-      // 请求带上旧 revision 时，文件必须仍是同一份。
-      if (revision !== null && revision !== current.info.revision) {
+      // 旧预览不能被用来初始化已消失的文件；试运行也不使用旧概览。
+      if ((dryRun || current.info.state === "absent") && revision !== null && revision !== current.info.revision) {
         throw new HttpError(409, "drift", "文件已被外部修改，请先处理");
       }
 
@@ -933,8 +933,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     sources?: ProviderSources,
     overwrite = false,
   ): (record: FileStateRecord | undefined, previousKinds: Record<string, ProviderKind>) => void {
-    const text = typeof contents === "string" ? contents : contents.toString("utf8");
-    const writtenHash = hashText(text);
+    const writtenHash = hashText(contents);
     function rollbackFile(conflict: boolean): void {
       if (backupPath !== null) {
         writeChecked(writtenHash, readFileSync(backupPath), conflict);
@@ -945,7 +944,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     }
     writeChecked(expectedHash, contents, overwrite);
     try {
-      writeSaveFingerprint(statePath, file, text, now(), sources, kinds);
+      writeSaveFingerprint(statePath, file, writtenHash, now(), sources, kinds);
     } catch (error) {
       rollbackFile(true);
       throw error;
@@ -1209,9 +1208,9 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     }
   }
 
-  function readModelsText(): string | null {
+  function readModelsBytes(): Buffer | null {
     try {
-      return readFileSync(file, "utf8");
+      return readFileSync(file);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "ENOENT" || code === "ENOTDIR") return null;
@@ -1238,8 +1237,8 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const state = readStateFile(statePath);
       const previousRecord = getFileRecord(state, file);
       const previousKinds = getProviderKinds(state);
-      const previousText = readModelsText();
-      const original = providerEntries(parseBackupText(previousText));
+      const previousBytes = readModelsBytes();
+      const original = providerEntries(parseBackupText(previousBytes?.toString("utf8") ?? null));
       const restoredText = restoredBytes.toString("utf8");
       const parsed = parseBackupText(restoredText);
       const next = providerEntries(parsed);
@@ -1252,10 +1251,10 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       }
       const written = collectWrittenProviders(parsed, kinds, changed);
       // 备份原文不能重新序列化；有当前文件则先备份，以便回读失败时回滚。
-      const beforeRestore = previousText === null
+      const beforeRestore = previousBytes === null
         ? null : backupModelsFile(file, backupDir, "before-restore", now());
       const rollback = commitModelsFile(
-        previousText === null ? null : hashText(previousText), beforeRestore, restoredBytes, kinds,
+        previousBytes === null ? null : hashText(previousBytes), beforeRestore, restoredBytes, kinds,
       );
       const outcome = await verifyReadback(probe, written);
       if (outcome.failures.length > 0) {
@@ -1273,7 +1272,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       }
 
       const overview = await getOverview();
-      assertWrittenHash(hashText(restoredText));
+      assertWrittenHash(hashText(restoredBytes));
       const warnings = unresolvedWarnings("已还原", outcome.unresolved, outcome.missing);
       if (warnings.length > 0) overview.warnings = [...(overview.warnings ?? []), ...warnings];
       return overview;

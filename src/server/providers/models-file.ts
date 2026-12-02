@@ -25,20 +25,21 @@ export interface ModelsFileContents {
 }
 
 /** 文件内容指纹：`sha256:<hex>`。 */
-export function hashText(text: string): string {
-  return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+export function hashText(contents: string | Buffer): string {
+  return `sha256:${createHash("sha256").update(contents).digest("hex")}`;
 }
 
 /** 读取 models.json；文件不存在返回 null，非法 JSON 抛 `ModelsFileError("invalid")`。 */
 export function readModelsFile(path: string): ModelsFileContents | null {
-  let text: string;
+  let bytes: Buffer;
   try {
-    text = readFileSync(path, "utf8");
+    bytes = readFileSync(path);
   } catch (error) {
     if (isMissing(error)) return null;
     throw error;
   }
 
+  const text = bytes.toString("utf8");
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -46,7 +47,7 @@ export function readModelsFile(path: string): ModelsFileContents | null {
     throw new ModelsFileError("invalid", "models.json 不是有效的 JSON", { cause: error });
   }
 
-  return { text, parsed, hash: hashText(text) };
+  return { text, parsed, hash: hashText(bytes) };
 }
 
 /**
@@ -98,7 +99,7 @@ export function writeIfUnchanged(path: string, expectedHash: string | null, cont
 /** null 表示期望文件尚不存在。 */
 export function matchesModelsFileHash(path: string, expectedHash: string | null): boolean {
   try {
-    return hashText(readFileSync(path, "utf8")) === expectedHash;
+    return hashText(readFileSync(path)) === expectedHash;
   } catch (error) {
     if (isMissing(error)) return expectedHash === null;
     throw error;

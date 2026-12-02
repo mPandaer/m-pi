@@ -1483,3 +1483,26 @@ it("目录不可用且无 kinds 时接管仍校验未知自定义供应商", asy
   });
   expect(readFileSync(file, "utf8")).toBe(original);
 });
+
+it("还原状态写入失败时按实际字节识别外部替换，不能把无效 UTF-8 字节都当成相同内容", async () => {
+  const withByte = (byte: number) => Buffer.concat([
+    Buffer.from('{"providers":{},"note":"'), Buffer.from([byte]), Buffer.from('"}'),
+  ]);
+  const service = makeService();
+  writeFileSync(file, withByte(0xff));
+  const backup = backupCurrentFile();
+  const before = Buffer.from('{"providers":{}}');
+  const external = withByte(0xfe);
+  writeFileSync(file, before);
+  const writer = vi.spyOn(providerState, "writeStateFileAtomic").mockImplementationOnce(() => {
+    expect(readFileSync(file)).toEqual(withByte(0xff));
+    writeFileSync(file, external);
+    throw new Error("状态文件 rename 失败");
+  });
+  try {
+    await expect(service.restore(backup)).rejects.toMatchObject({ statusCode: 409, code: "conflict" });
+    expect(readFileSync(file)).toEqual(external);
+  } finally {
+    writer.mockRestore();
+  }
+});
