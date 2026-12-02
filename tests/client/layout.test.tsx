@@ -214,6 +214,18 @@ it("列表加载失败时显示错误与重试", async () => {
   await waitFor(() => expect(loadLists).toHaveBeenCalledTimes(2));
 });
 
+it("输入区挂 dock 类，对话区带滚动承接样式钩子", async () => {
+  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: "s1" });
+  setVisibleView(makeSnapshot());
+  useSessionStore.setState({ connection: "open" });
+
+  const { container } = render(<AppShell />);
+
+  await waitFor(() => expect(screen.queryByText("正在加载会话…")).toBeNull());
+  expect(container.querySelector(".mpi-composer-dock")).not.toBeNull();
+  expect(container.querySelector(".mpi-chat-feed")).not.toBeNull();
+});
+
 it("选中会话时接入会话头、聊天、命令与模型选择器", async () => {
   useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: "s1" });
   setVisibleView(makeSnapshot());

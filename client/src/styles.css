@@ -81,7 +81,14 @@ details[open] > summary > .mpi-disclosure {
 }
 
 /* 对话列与输入区居中；输入区复用这里实测的总滚动条槽宽。 */
-.mpi-chat-feed { scrollbar-gutter: stable both-edges; }
+.mpi-chat-feed {
+  scrollbar-gutter: stable both-edges;
+  /* 对话滚到底后不再把滚动交给外层壳或页面。 */
+  overscroll-behavior: contain;
+}
+
+/* 手机上把输入区抬到底部安全区之上；桌面无 inset 时为 0。 */
+.mpi-composer-dock { padding-bottom: env(safe-area-inset-bottom, 0px); }
 
 @media (forced-colors: none) {
   :is(.mpi-scroll-x, .mpi-scroll-y) {
