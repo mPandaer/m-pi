@@ -178,6 +178,26 @@ it("窄屏默认收起侧栏，可打开覆盖层，聊天仍可用", async () =
   expect(sidebar).toHaveAttribute("aria-hidden", "true");
 });
 
+it("标签页被接管时不再播报子代理，仍保留对话", async () => {
+  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: "s1" });
+  const snapshot = makeSnapshot({ entries: [{ id: "msg", type: "user", text: "已缓存的对话" }] });
+  snapshot.state.subagents = [{ id: "a1", agent: "explorer" }];
+  setVisibleView(snapshot);
+  render(<AppShell />);
+  const socket = FakeWebSocket.instances[0]!;
+  act(() => {
+    socket.onopen?.();
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", protocolVersion: 2, ...snapshot }) });
+  });
+  const announcement = () => screen.queryByRole("status", { name: "1 个子代理运行中：explorer" });
+  await waitFor(() => expect(announcement()).toBeInTheDocument());
+
+  act(() => socket.onmessage?.({ data: JSON.stringify({ type: "error", code: "taken-over", message: "已在另一处打开" }) }));
+  expect(announcement()).not.toBeInTheDocument();
+  expect(screen.getByText("已缓存的对话")).toBeInTheDocument();
+  expect(useSessionStore.getState().views.get("s1")?.state.subagents).toEqual(snapshot.state.subagents);
+});
+
 it("没有选中会话时显示“添加项目或新建会话”空态并可打开添加项目", async () => {
   render(<AppShell />);
 
