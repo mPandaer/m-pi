@@ -6,6 +6,7 @@ export interface ModelCandidate {
   selected: boolean;
   expanded: boolean;
   valid: boolean;
+  manual: boolean;
   chat?: boolean;
   thinkingLevels?: string[];
   sources: Partial<Record<SourceField, SourceKind>>;
@@ -17,6 +18,7 @@ export function toModelCandidate(model: FetchedModel): ModelCandidate {
     selected: model.chat !== false,
     expanded: false,
     valid: true,
+    manual: model.source === "manual",
     chat: model.chat,
     thinkingLevels: model.thinkingLevels,
     sources: model.sources ?? {},
@@ -32,10 +34,6 @@ export function ModelCandidates({
   candidates: ModelCandidate[];
   onChange(key: string, patch: Partial<ModelCandidate>): void;
 }) {
-  if (candidates.length === 0) {
-    return <p className="text-sm text-[var(--mpi-muted)]">供应商没有返回模型。请检查连接后重新获取。</p>;
-  }
-
   return (
     <ul className="min-w-0 space-y-2">
       {candidates.map(({ draft, selected, expanded, valid, chat, sources, thinkingLevels }, index) => {

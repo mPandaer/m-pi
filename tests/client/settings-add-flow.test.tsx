@@ -18,8 +18,7 @@ const MODELS: FetchedModel[] = [
   { id: "embedding", chat: false, source: "provider" },
 ];
 
-function setup() {
-  const fetchModels = vi.fn(async () => ({ models: MODELS, warnings: [] }));
+function setup(fetchModels = vi.fn(async () => ({ models: MODELS, warnings: [] as string[] }))) {
   const onSave = vi.fn(async () => {});
   render(<AddProviderFlow
     reservedIds={new Set(["openai"])}
@@ -107,4 +106,49 @@ it("粘贴整条 curl（`curl https://x/v1/chat/completions -H 'Authorization: B
   });
   expect(parseConnection("https://api.anthropic.com").api).toBe("anthropic-messages");
   expect(parseConnection("https://x/v1/responses").baseUrl).toBe("https://x/v1");
+});
+
+it("parseConnection 不把 curl 选项值里的 URL 当作请求地址", () => {
+  const headers = "-H 'Authorization: Bearer sk-1'";
+  const prefix = `curl --referer https://dashboard.example --location ${headers}`;
+  const parsed = { baseUrl: "https://relay.example.com/v1", apiKey: "sk-1", api: "openai-completions" };
+  expect(parseConnection(`${prefix} https://relay.example.com/v1/chat/completions`)).toEqual(parsed);
+  expect(parseConnection(`${prefix} --url='https://relay.example.com/v1/chat/completions'`)).toEqual(parsed);
+  expect(parseConnection(`${prefix} --url https://relay.example.com/v1/chat/completions`)).toEqual(parsed);
+  expect(parseConnection(`${prefix} --proxy https://proxy.example`)).toEqual({
+    reason: expect.any(String),
+  });
+  expect(parseConnection(`${prefix} https://relay.example.com https://other.example`)).toEqual({
+    reason: expect.any(String),
+  });
+});
+
+it("拒绝含多个请求 URL 的 curl，不把解析失败的 Key 带入连接", () => {
+  const { fetchModels } = setup();
+  paste("curl --url https://relay.example.com --url https://other.example -H 'x-api-key: sk-1'");
+  expect(screen.getByRole("alert")).toHaveTextContent(/curl.*多个/);
+  expect(screen.getByLabelText("Base URL")).toHaveValue("");
+  expect(screen.getByLabelText("API Key")).toHaveValue("");
+  expect(screen.getByRole("button", { name: "检测并获取模型" })).toBeDisabled();
+  expect(fetchModels).not.toHaveBeenCalled();
+});
+
+it.each(["失败", "返回空列表"])("获取模型%s后可以按 ID 添加并保存", async (outcome) => {
+  const fetchModels = vi.fn(async () => {
+    if (outcome === "失败") throw new Error("供应商不支持模型列表");
+    return { models: [], warnings: [] };
+  });
+  const { onSave } = setup(fetchModels);
+  paste(CONNECTION);
+  expect(screen.queryByLabelText("名称")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "检测并获取模型" }));
+  const input = await screen.findByLabelText("手动模型 ID");
+  expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+  fireEvent.change(input, { target: { value: "manual-model" } });
+  fireEvent.click(screen.getByRole("button", { name: "按 ID 添加" }));
+  expect(screen.getByRole("checkbox", { name: "选择模型 manual-model" })).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "展开模型 manual-model" }));
+  expect(screen.getByLabelText("模型 1 上下文")).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  expect(onSave).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ models: [{ id: "manual-model" }] }), {});
 });

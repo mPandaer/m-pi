@@ -25,7 +25,7 @@ import {
   providerKey,
 } from "./ProviderList.js";
 import { ProviderDetail, type ProviderDetailSubject } from "./ProviderDetail.js";
-import { AddProviderFlowWithDraft } from "./AddProviderFlow.js";
+import { AddProviderFlowWithDraft, serializeAddProviderDraft, type AddProviderDraft } from "./AddProviderFlow.js";
 import { TakeoverDialog } from "./TakeoverDialog.js";
 
 /** 与 `src/server/providers/schema.ts` 的内置清单保持一致，仅用于前端冲突提示。 */
@@ -216,8 +216,7 @@ export function ProviderSettings({
   /** 新建表单的草稿；drift 重载会卸载表单，用它恢复并供「覆盖」提交。 */
   const [newDraft, setNewDraft] = useState<{
     view: ProviderView;
-    provider: ProviderConfig;
-    sources: ProviderSources;
+    draft: AddProviderDraft;
   } | null>(null);
 
   useEffect(() => {
@@ -449,13 +448,14 @@ export function ProviderSettings({
         : existing));
     let draftProviderId: string | null = null;
     let draftSources: ProviderSources[string] | undefined;
-    if (view.kind === "create" && newDraft !== null) {
-      // 新建供应商不在 overview 里：drift 重载后按草稿追加。
-      if (!nextProviders.some((provider) => provider.id === newDraft.provider.id)) {
-        nextProviders.push(newDraft.provider);
+    if (view.kind === "create" && newDraft?.view === view) {
+      // 新建供应商不在 overview 里：drift 重载后按当前勾选项追加。
+      const { provider, sources } = serializeAddProviderDraft(newDraft.draft);
+      if (!nextProviders.some((existing) => existing.id === provider.id)) {
+        nextProviders.push(provider);
       }
-      draftProviderId = newDraft.provider.id;
-      draftSources = newDraft.sources[draftProviderId];
+      draftProviderId = provider.id;
+      draftSources = sources[draftProviderId];
     } else if (pendingEdit !== null) {
       draftProviderId = pendingEdit.provider.id;
       draftSources = pendingEdit.sources[draftProviderId];
@@ -610,13 +610,12 @@ export function ProviderSettings({
             ) : null}
             {view.kind === "create" ? (
               <AddProviderFlowWithDraft
-                draftSeed={newDraft?.view === view ? newDraft : null}
+                draftSeed={newDraft?.view === view ? newDraft.draft : null}
                 reservedIds={createReservedIds}
                 existingIds={existingIds}
                 onSave={saveNewProvider}
                 onCancel={cancelCreate}
-                onDraftChange={(provider, draftSources) =>
-                  setNewDraft({ view, provider, sources: draftSources })}
+                onDraftChange={(draft) => setNewDraft({ view, draft })}
               />
             ) : subject === null ? (
               <EmptyState title="选择一个供应商查看详情" />

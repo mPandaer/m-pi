@@ -29,7 +29,66 @@ export interface AddProviderFlowProps {
   fetchModels?(request: FetchModelsRequest): Promise<{ models: FetchedModel[]; warnings: string[] }>;
 }
 
-type ParsedConnection = ReturnType<NonNullable<AddProviderFlowProps["parseConnection"]>>;
+type ParsedConnection = ReturnType<NonNullable<AddProviderFlowProps["parseConnection"]>> & { reason?: string };
+
+const CURL_SWITCHES = new Set([
+  "--compressed", "--fail", "--fail-with-body", "--globoff", "--head", "--include",
+  "--insecure", "--location", "--no-progress-meter", "--show-error", "--silent", "--verbose",
+]);
+const CURL_VALUE_OPTIONS = new Set([
+  "--connect-timeout", "--cookie", "--data", "--data-ascii", "--data-binary", "--data-raw",
+  "--data-urlencode", "--form", "--form-string", "--header", "--json", "--max-time",
+  "--output", "--proxy", "--referer", "--request", "--retry", "--url", "--user", "--user-agent",
+]);
+
+function unquoteCurlArg(arg: string): string {
+  return arg.replace(/^(['"])(.*)\1$/s, "$2");
+}
+
+function readCurlConnection(input: string): { url: URL; apiKey?: string } | { reason: string } {
+  // 只解析常见的单条 curl。无法确定参数边界时拒绝，不让 Key 和请求主机错配。
+  const command = input.replace(/\\\r?\n/g, "");
+  const token = /(?:[^\s'"`\\;&|<>()]+|'[^']*'|"(?:[^"\\]|\\.)*")+/g;
+  const args = command.match(token) ?? [];
+  if (/[^ \t]/.test(command.replace(token, ""))) {
+    return { reason: "无法识别 curl 参数，请手动填写连接信息" };
+  }
+  const urls: string[] = [];
+  let apiKey: string | undefined;
+  let positional = false;
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--" && !positional) {
+      positional = true;
+      continue;
+    }
+    if (positional || !arg.startsWith("-")) {
+      urls.push(unquoteCurlArg(arg));
+      continue;
+    }
+    if (CURL_SWITCHES.has(arg) || /^-[fGgIikLqsSv]+$/.test(arg)) continue;
+    const option = arg.startsWith("--") ? arg.split("=", 1)[0]! : arg.slice(0, 2);
+    if (!CURL_VALUE_OPTIONS.has(option) && !/^-[AbdeFHmouxX]$/.test(option)) {
+      return { reason: "无法识别 curl 选项，请手动填写连接信息" };
+    }
+    const attached = arg.slice(option.length);
+    const rawValue = attached === "" ? args[++i] : option.startsWith("--") ? attached.slice(1) : attached;
+    if (rawValue === undefined || (attached === "" && rawValue.startsWith("-"))) {
+      return { reason: "curl 选项缺少参数，请检查后重试" };
+    }
+    const value = unquoteCurlArg(rawValue);
+    if (option === "--url") urls.push(value);
+    if (option === "-H" || option === "--header") {
+      const key = /^(?:authorization:\s*bearer\s+|x-api-key:\s*)(\S+)/i.exec(value);
+      if (key !== null) apiKey ??= key[1];
+    }
+  }
+  if (urls.length > 1) return { reason: "curl 包含多个请求 URL，请只粘贴一个" };
+  const requestUrl = urls[0] ?? "";
+  const url = /[\s'"`\\${}\[\]]/.test(requestUrl) ? undefined : parseHttpUrl(requestUrl);
+  if (url === undefined) return { reason: "curl 未找到有效的请求 URL，请手动填写连接信息" };
+  return { url, apiKey };
+}
 
 function parseHttpUrl(text: string): URL | undefined {
   if (!/^https?:\/\//i.test(text)) return undefined;
@@ -45,15 +104,10 @@ export function parseConnection(text: string): ParsedConnection {
   const input = text.trim();
   let url: URL | undefined;
   let apiKey: string | undefined;
-  if (/^curl\s/i.test(input)) {
-    // 只读引号内的参数，不执行命令，也不展开变量。
-    const args = input.replace(/\\\r?\n/g, "").match(/(?:[^\s'"`]+|'[^']*'|"[^"]*")+/g) ?? [];
-    for (const arg of args.slice(1)) {
-      const value = arg.replace(/^(--url=|--header=|-H(?=['"]))/, "").replace(/^(['"])(.*)\1$/, "$2");
-      const key = /^(?:authorization:\s*bearer\s+|x-api-key:\s*)(\S+)/i.exec(value);
-      if (key !== null) apiKey ??= key[1];
-      else url ??= parseHttpUrl(value);
-    }
+  if (/^curl(?:\s|$)/i.test(input)) {
+    const parsed = readCurlConnection(input);
+    if ("reason" in parsed) return parsed;
+    ({ url, apiKey } = parsed);
   } else {
     const lines = input.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const urls = lines.map(parseHttpUrl);
@@ -75,14 +129,46 @@ export function parseConnection(text: string): ParsedConnection {
   };
 }
 
-interface AddProviderDraft {
-  provider: ProviderConfig;
-  sources: ProviderSources;
+export interface AddProviderDraft {
+  api: ProviderApi;
+  baseUrl: string;
+  apiKey: string;
+  editedName?: string;
+  editedId?: string;
+  candidates: ModelCandidate[];
+  fetchResult: { warnings: string[] } | { error: string } | null;
+}
+
+function providerIdentity(draft: AddProviderDraft) {
+  const hostname = parseHttpUrl(draft.baseUrl.trim())?.hostname ?? "";
+  // 主机名的点是分隔符，而不是用户手动标识里的点。
+  return {
+    name: draft.editedName ?? hostname,
+    id: draft.editedId ?? slugifyProviderName(hostname.replaceAll(".", "-")),
+  };
+}
+
+/** 普通保存和 drift 覆盖使用同一投影；不把未勾选候选写入配置。 */
+export function serializeAddProviderDraft(draft: AddProviderDraft): { provider: ProviderConfig; sources: ProviderSources } {
+  const { id, name } = providerIdentity(draft);
+  const selected = draft.candidates.filter((candidate) => candidate.selected);
+  const models = selected.map((candidate) => candidate.draft);
+  const provider: ProviderConfig = {
+    id,
+    kind: "custom",
+    api: draft.api,
+    baseUrl: draft.baseUrl.trim(),
+    models: models.map(toProviderModel),
+  };
+  if (name.trim() !== "") provider.name = name.trim();
+  if (draft.apiKey.trim() !== "") provider.apiKey = draft.apiKey.trim();
+  const modelSources = Object.fromEntries(selected.map(({ draft: model, sources }) => [model.id, sources]));
+  return { provider, sources: buildSources(id, models, modelSources) };
 }
 
 interface AddProviderFlowWithDraftProps extends AddProviderFlowProps {
   draftSeed?: AddProviderDraft | null;
-  onDraftChange?(provider: ProviderConfig, sources: ProviderSources): void;
+  onDraftChange?(draft: AddProviderDraft): void;
 }
 
 export function AddProviderFlow(props: AddProviderFlowProps) {
@@ -100,96 +186,96 @@ export function AddProviderFlowWithDraft({
   draftSeed,
   onDraftChange,
 }: AddProviderFlowWithDraftProps) {
-  const seed = draftSeed?.provider;
+  const [draft, setDraft] = useState<AddProviderDraft>(() => draftSeed ?? {
+    api: "openai-completions",
+    baseUrl: "",
+    apiKey: "",
+    candidates: [],
+    fetchResult: null,
+  });
+  const { api, baseUrl, apiKey, candidates, fetchResult } = draft;
   const [paste, setPaste] = useState("");
-  const [api, setApi] = useState<ProviderApi>(seed?.api ?? "openai-completions");
-  const [baseUrl, setBaseUrl] = useState(seed?.baseUrl ?? "");
-  const [apiKey, setApiKey] = useState(seed?.apiKey ?? "");
-  const [editedName, setEditedName] = useState(seed?.name);
-  const [editedId, setEditedId] = useState(seed?.id);
-  const [candidates, setCandidates] = useState<ModelCandidate[] | null>(() =>
-    seed === undefined ? null : seed.models.map((model) => toModelCandidate({
-      ...model,
-      source: "manual",
-      sources: draftSeed?.sources[seed.id]?.[model.id],
-    })));
-  const [warnings, setWarnings] = useState<string[]>([]);
+  const [parseError, setParseError] = useState<string | null>(null);
+  const [manualId, setManualId] = useState("");
   const [fetching, setFetching] = useState(false);
-  const [fetchError, setFetchError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const url = parseHttpUrl(baseUrl.trim());
-  const hostname = url?.hostname ?? "";
-  const name = editedName ?? hostname;
-  // 主机名的点是分隔符，而不是用户手动标识里的点。
-  const id = editedId ?? slugifyProviderName(hostname.replaceAll(".", "-"));
+  const { name, id } = providerIdentity(draft);
   const idIssue = providerIdIssue(id, reservedIds, existingIds);
-  const selected = candidates?.filter((candidate) => candidate.selected) ?? [];
+  const selected = candidates.filter((candidate) => candidate.selected);
   const modelsValid = selected.every((candidate) => candidate.valid);
-  const canFetch = url !== undefined && !fetching && !saving;
-  const canSave = canFetch && idIssue === null && selected.length > 0 && modelsValid;
   const busy = fetching || saving;
-
-  function buildDraft(): AddProviderDraft {
-    const models = selected.map(({ draft }) => draft);
-    const provider: ProviderConfig = {
-      id,
-      kind: "custom",
-      api,
-      baseUrl: baseUrl.trim(),
-      models: models.map(toProviderModel),
-    };
-    if (name.trim() !== "") provider.name = name.trim();
-    if (apiKey.trim() !== "") provider.apiKey = apiKey.trim();
-    const sources = Object.fromEntries(selected.map(({ draft, sources }) => [draft.id, sources]));
-    return { provider, sources: buildSources(id, models, sources) };
-  }
+  const canFetch = url !== undefined && parseError === null && !busy;
+  const canSave = canFetch && idIssue === null && selected.length > 0 && modelsValid;
+  const fetchError = fetchResult && "error" in fetchResult ? fetchResult.error : null;
+  const warnings = fetchResult && "warnings" in fetchResult ? fetchResult.warnings : [];
+  const showModelStage = fetchResult !== null || candidates.length > 0;
+  const manualIdExists = candidates.some((candidate) => candidate.draft.id.trim() === manualId.trim());
+  const canAddModel = manualId.trim() !== "" && !manualIdExists;
 
   useEffect(() => {
-    if (onDraftChange === undefined) return;
-    const { provider, sources } = buildDraft();
-    onDraftChange(provider, sources);
+    onDraftChange?.(draft);
     // 只在草稿变化时通知；概览重渲染不应再次写入草稿状态。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, baseUrl, apiKey, name, id, candidates]);
+  }, [draft]);
 
-  function resetResults(): void {
-    setCandidates(null);
-    setWarnings([]);
-    setFetchError(null);
+  function changeConnection(patch: Partial<Pick<AddProviderDraft, "api" | "baseUrl" | "apiKey">>): void {
+    setDraft((current) => ({
+      ...current,
+      ...patch,
+      candidates: current.candidates.filter((item) => item.manual),
+      fetchResult: null,
+    }));
+    setParseError(null);
     setSaveError(null);
   }
 
   function changePaste(text: string): void {
     setPaste(text);
-    const parsed = parse(text);
+    const parsed: ParsedConnection = parse(text);
+    setParseError(parsed.reason ?? null);
     if (parsed.baseUrl === undefined) return;
-    setBaseUrl(parsed.baseUrl);
-    setApi(parsed.api ?? "openai-completions");
-    setApiKey(parsed.apiKey ?? "");
-    resetResults();
+    changeConnection({
+      baseUrl: parsed.baseUrl,
+      api: parsed.api ?? "openai-completions",
+      apiKey: parsed.apiKey ?? "",
+    });
   }
 
   function changeCandidate(key: string, patch: Partial<ModelCandidate>): void {
-    setCandidates((current) => {
-      return current?.map((item) => item.draft.key === key ? { ...item, ...patch } : item) ?? null;
-    });
+    setDraft((current) => ({
+      ...current,
+      candidates: current.candidates.map((item) => item.draft.key === key ? { ...item, ...patch } : item),
+    }));
+  }
+
+  function addManualModel(): void {
+    if (!canAddModel || busy) return;
+    const candidate = toModelCandidate({ id: manualId.trim(), source: "manual" });
+    setDraft((current) => ({ ...current, candidates: [...current.candidates, candidate] }));
+    setManualId("");
   }
 
   async function loadModels(): Promise<void> {
     if (!canFetch) return;
     setFetching(true);
-    resetResults();
+    setSaveError(null);
     try {
       const request: FetchModelsRequest = { api, baseUrl: baseUrl.trim() };
       if (apiKey.trim() !== "") request.apiKey = apiKey.trim();
       const result = await fetchModels(request);
-      setCandidates(result.models.map(toModelCandidate));
-      setWarnings(result.warnings);
+      setDraft((current) => {
+        const manual = current.candidates.filter((item) => item.manual);
+        const manualIds = new Set(manual.map((item) => item.draft.id.trim()));
+        const fetched = result.models.filter((model) => !manualIds.has(model.id)).map(toModelCandidate);
+        return { ...current, candidates: [...fetched, ...manual], fetchResult: { warnings: result.warnings } };
+      });
       setPaste("");
     } catch (error) {
-      setFetchError(error instanceof Error && error.message ? error.message : "获取模型失败");
+      const message = error instanceof Error && error.message ? error.message : "获取模型失败";
+      setDraft((current) => ({ ...current, fetchResult: { error: message } }));
     } finally {
       setFetching(false);
     }
@@ -201,7 +287,7 @@ export function AddProviderFlowWithDraft({
     setSaving(true);
     setSaveError(null);
     try {
-      const { provider, sources } = buildDraft();
+      const { provider, sources } = serializeAddProviderDraft(draft);
       await onSave(provider, sources);
     } catch (error) {
       setSaveError(error instanceof Error && error.message ? error.message : "保存失败");
@@ -243,7 +329,7 @@ export function AddProviderFlowWithDraft({
                   name="provider-api"
                   value={value}
                   checked={api === value}
-                  onChange={() => { setApi(value); resetResults(); }}
+                  onChange={() => changeConnection({ api: value })}
                   className="peer sr-only"
                 />
                 <span className="flex min-h-11 items-center wrap-anywhere rounded px-2 py-1 text-xs peer-checked:bg-[var(--mpi-selected)] peer-checked:text-[var(--mpi-strong)] peer-focus-visible:outline-2 peer-focus-visible:outline-[var(--mpi-focus)] hover:bg-[var(--mpi-hover)]">
@@ -256,13 +342,14 @@ export function AddProviderFlowWithDraft({
         <ProviderTextField
           label="Base URL"
           value={baseUrl}
-          onChange={(value) => { setBaseUrl(value); resetResults(); }}
+          onChange={(value) => changeConnection({ baseUrl: value })}
           issue={baseUrl.trim() !== "" && url === undefined ? "请输入不含用户名、密码或片段的 HTTP(S) 地址" : null}
           mono
           disabled={busy}
           placeholder="https://api.example.com/v1"
         />
-        <ProviderApiKeyField value={apiKey} onChange={(value) => { setApiKey(value); resetResults(); }} disabled={busy} />
+        <ProviderApiKeyField value={apiKey} onChange={(value) => changeConnection({ apiKey: value })} disabled={busy} />
+        {parseError === null ? null : <p role="alert" className={alert}>{parseError}</p>}
         {fetchError === null ? null : (
           <p role="alert" className={alert}>{fetchError}。可修改协议、Base URL 或 API Key 后重试。</p>
         )}
@@ -270,13 +357,13 @@ export function AddProviderFlowWithDraft({
           <button type="button" disabled={!canFetch} onClick={() => void loadModels()} className={action}>
             {fetching ? "获取中…" : fetchError !== null ? "重试获取模型" : "检测并获取模型"}
           </button>
-          {candidates === null ? (
+          {!showModelStage ? (
             <button type="button" onClick={onCancel} className={`${button} hover:bg-[var(--mpi-hover)]`}>取消</button>
           ) : null}
         </div>
       </section>
 
-      {candidates === null ? null : (
+      {!showModelStage ? null : (
         <>
           <section className="min-w-0 space-y-3 border-t border-[var(--mpi-border)] pt-4" aria-label="模型">
             <h2 className={heading}>2. 模型</h2>
@@ -285,14 +372,28 @@ export function AddProviderFlowWithDraft({
                 {warnings.map((warning, index) => <li key={`${index}:${warning}`} className="wrap-anywhere">{warning}</li>)}
               </ul>
             )}
-            <fieldset disabled={saving} className="min-w-0">
-              <ModelCandidates candidates={candidates} onChange={changeCandidate} />
+            <fieldset disabled={busy} className="min-w-0 space-y-3">
+              {candidates.length === 0 ? (
+                <p className="text-sm text-[var(--mpi-muted)]">
+                  {fetchError === null ? "供应商没有返回模型。" : "无法获取模型列表。"}可以按 ID 添加模型。
+                </p>
+              ) : <ModelCandidates candidates={candidates} onChange={changeCandidate} />}
+              <ProviderTextField
+                label="手动模型 ID"
+                value={manualId}
+                onChange={setManualId}
+                mono
+                issue={manualId !== "" && manualIdExists ? "该模型 ID 已在列表中" : null}
+              />
+              <button type="button" disabled={!canAddModel || busy} onClick={addManualModel} className={`${button} hover:bg-[var(--mpi-hover)]`}>
+                按 ID 添加
+              </button>
             </fieldset>
           </section>
           <section className="min-w-0 space-y-3 border-t border-[var(--mpi-border)] pt-4" aria-label="保存">
             <h2 className={heading}>3. 保存</h2>
-            <ProviderTextField label="名称" value={name} onChange={setEditedName} disabled={saving} />
-            <ProviderTextField label="标识" value={id} onChange={setEditedId} mono issue={idIssue} disabled={saving} />
+            <ProviderTextField label="名称" value={name} onChange={(editedName) => setDraft((current) => ({ ...current, editedName }))} disabled={busy} />
+            <ProviderTextField label="标识" value={id} onChange={(editedId) => setDraft((current) => ({ ...current, editedId }))} mono issue={idIssue} disabled={busy} />
             {modelsValid ? null : <p role="alert" className={alert}>请修正所选模型的高级 JSON 后再保存。</p>}
             {saveError === null ? null : <p role="alert" className={alert}>{saveError}</p>}
             <div className="flex flex-wrap items-center gap-2 max-md:sticky max-md:bottom-0 max-md:-mx-4 max-md:-mb-4 max-md:border-t max-md:border-[var(--mpi-border)] max-md:bg-[var(--mpi-surface)] max-md:px-4 max-md:pt-2 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))]">

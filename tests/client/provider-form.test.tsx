@@ -633,6 +633,7 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
     file: { path: "/a/models.json", state: "drift", revision: "sha256:drift" },
   };
   let loads = 0;
+  const driftOverview = Promise.withResolvers<Response>();
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input.url;
     if (url === "/api/providers" && init?.method === "POST") {
@@ -648,10 +649,13 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
       });
     }
     if (url === "/api/providers/fetch-models") {
-      return jsonResponse({ models: [{ id: "new-chat", source: "provider" }], warnings: [] });
+      return jsonResponse({ models: [
+        { id: "new-chat", source: "provider" },
+        { id: "embedding", chat: false, source: "provider" },
+      ], warnings: [] });
     }
     loads += 1;
-    return jsonResponse(loads === 1 ? managed : drift);
+    return loads === 2 ? driftOverview.promise : jsonResponse(managed);
   });
 
   render(<ProviderSettings />);
@@ -662,11 +666,27 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
   await userEvent.type(screen.getByLabelText("名称"), "New Relay");
   await userEvent.clear(screen.getByLabelText("标识"));
   await userEvent.type(screen.getByLabelText("标识"), "new-relay");
+  await userEvent.click(screen.getByRole("button", { name: "展开模型 embedding" }));
+  await userEvent.type(screen.getByLabelText("模型 2 上下文"), "24000");
+  await userEvent.type(screen.getByLabelText("手动模型 ID"), "manual-model");
+  await userEvent.click(screen.getByRole("button", { name: "按 ID 添加" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 manual-model" }));
   await userEvent.click(screen.getByRole("button", { name: "保存" }));
+  const createCall = fetchMock.mock.calls.find(([input, init]) => input === "/api/providers" && init?.method === "POST");
+  expect(JSON.parse(String(createCall?.[1]?.body)).provider.models).toEqual([{ id: "new-chat" }]);
 
+  await screen.findByText("正在加载供应商配置…");
+  expect(screen.queryByLabelText("Base URL")).not.toBeInTheDocument();
+  driftOverview.resolve(jsonResponse(drift));
   expect(await screen.findByRole("button", { name: "重新加载" })).toBeInTheDocument();
-  // 重载后表单从草稿恢复。
+  // 未勾选的候选和字段编辑也随草稿恢复。
   expect(await screen.findByLabelText("Base URL")).toHaveValue("http://new/v1");
+  expect(screen.getByRole("checkbox", { name: "选择模型 embedding" })).not.toBeChecked();
+  expect(screen.getByLabelText("模型 2 上下文")).toHaveValue("24000");
+  expect(screen.getByRole("checkbox", { name: "选择模型 manual-model" })).not.toBeChecked();
+  await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 embedding" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 manual-model" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 new-chat" }));
 
   await userEvent.click(screen.getByRole("button", { name: "覆盖" }));
   await waitFor(() => expect(
@@ -680,5 +700,6 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
   };
   const created = body.providers.find((provider) => provider.id === "new-relay");
   expect(created?.baseUrl).toBe("http://new/v1");
+  expect(created?.models).toEqual([{ id: "embedding", contextWindow: 24000 }, { id: "manual-model" }]);
   fetchMock.mockRestore();
 });
