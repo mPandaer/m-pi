@@ -834,19 +834,22 @@ for (const viewport of [{ width: 1280, height: 820 }, { width: 390, height: 780 
     const tooltip = page.getByRole("tooltip");
     await expect(tooltip).toBeVisible();
     const box = (await tooltip.boundingBox())!;
-    const ringBox = (await ring.boundingBox())!;
+    // 该行用 items-center 对齐，行内容顶部取行内控件 y 的最小值（发送按钮 32px 最高）。
+    const rowControls = await Promise.all([
+      page.getByRole("button", { name: "发送" }).boundingBox(),
+      page.getByTestId("composer-model").boundingBox(),
+      ring.boundingBox(),
+    ]);
+    const rowTop = Math.min(...rowControls.map((control) => control!.y));
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
     expect(box.y).toBeGreaterThanOrEqual(0);
-    // 2px 容差只吸收亚像素舍入：tooltip 整体落在环形按钮所在行之上。
-    expect(box.y + box.height).toBeLessThanOrEqual(ringBox.y + 2);
-    // 零容差：tooltip 不得压住含环形按钮的输入行。
-    expect(box.y + box.height).toBeLessThanOrEqual(ringBox.y);
+    expect(box.y + box.height).toBeLessThanOrEqual(rowTop);
   });
 }
 ```
 
-纵向断言以 `context-ring` 的 `boundingBox()` 为基准：tooltip 的 `bottom-full` 让它贴在含环形按钮的输入行之上（`mb-1` 留 4px 间隙），用 composer 底边做基准会结构性恒真、挡不住下移。
+纵向断言以输入行的**真实顶部**为基准：`Composer.tsx` 里那行是 `div.relative.flex.items-center`，行内控件（发送按钮 32px、模型 chip、环形按钮 22px）都 `items-center` 对齐，所以行内容顶部 = 这三个控件 `boundingBox().y` 的最小值。环形按钮自身 22px、垂直居中，比行顶低 5px，用它做基准会漏过「tooltip 压住行首 5px」；用 composer 底边则结构性恒真。
 
 - [ ] **Step 2: 跑 e2e**
 
