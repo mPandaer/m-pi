@@ -180,7 +180,7 @@ pi 目录与 models.dev 都按「同一个模型」查，而不是精确 id。�
 查找顺序（两份目录均按归一化 id 查找）：
 
 1. **供应商自报**（含 `[..]` 标签）。
-2. **pi 内置目录**（§9.1 的数据，按 provider 无关的全局 id 索引；优先取与本供应商 `api` 相同的条目）。
+2. **pi 内置目录**（§9.1 的数据，按全局归一化 id 索引；不按 `api` 分组计票）。
 3. **models.dev**（沿用 v1 缓存，TTL 7 天）。
 4. **pi 默认**：`contextWindow 128000`、`maxTokens 16384`，`input` 不填。
 
@@ -188,7 +188,7 @@ pi 目录与 models.dev 都按「同一个模型」查，而不是精确 id。�
 
 **档位（`thinkingLevelMap`）不从目录照搬。** pi 目录里的 map 带具体厂商语义（如 anthropic 的 `{"off": null, "xhigh": "xhigh", "max": "max"}`，`off: null` 是 Claude 的 `forceAdaptiveThinking` 行为）。照搬到中转站会隐藏 `off`、并可能发出对方不接受的 effort 值。规则：
 
-- 目录层只贡献「这模型有哪些档位」的**集合**（`thinkingLevels`），`reasoning = 集合非空`。
+- pi 目录加载器保留原始 map，并提供映射值为非 `null` 的档位集合（`thinkingLevels`）。填充中转站档位时只使用该集合，`reasoning = 集合非空`，不照搬原始 map。
 - 写进 `models.json` 的 map 由 m-pi 按恒等映射生成：`low/medium/high` 一定给（集合里有才给），`xhigh`/`max` 仅在集合里有时给；`off` 不写（交给 pi 默认）。
 - 供应商自己报的档位优先，同样按恒等映射写。
 
@@ -212,12 +212,12 @@ v1 的「字段冲突就留空」在真实中转站上等于不填。改为：
 
 - 解析 pi 安装目录，按顺序尝试：
   1. 配置项 `piInstallDir`（新增，可选）。
-  2. `dirname(piAgentDir)/install` 下的 `managed-install.json`（`entrypoint.path`）与 `current-version`。**这是本机真实布局**：`piPath` 默认 `pi` 解析到 `~/.pi/agent/bin/pi`，那是个 shell shim，`install/` 是它的兄弟目录而不是祖先；shim 里的 `PI_MANAGED_INSTALL_ROOT` 只导出进 pi 自己的进程，m-pi 服务端看不到。
-  3. `realpath(piPath)` 的祖先里含 `install/current-version` 时，读该版本目录（非 shim 安装时才有）。
-  4. `require.resolve('@earendil-works/pi-ai/package.json', { paths: [dirname(realpath(piPath))] })`。
+  2. 先检查 `dirname(piAgentDir)/install`，再检查 `piAgentDir/install`；每处优先尝试 `managed-install.json` 的 `entrypoint.path`，否则读取 `current-version`。本机 `piPath` 默认 `pi` 指向 `~/.pi/agent/bin/pi` 的 shell shim，由 `~/.pi/agent/install/current-version` 选择发行目录；shim 里导出的 `PI_MANAGED_INSTALL_ROOT` 只在 pi 自己的进程中可见。
+  3. `realpath(piPath)` 的祖先里含 `install/current-version` 时，读该版本目录。
+  4. 以 `realpath(piPath)` 为起点解析 `@earendil-works/pi-ai/package.json`；包未导出 `package.json` 时，按同一 Node 模块搜索路径查找包目录。
 - 读 `<pi-ai>/dist/providers/data/.manifest.json` 校验 `schemaVersion`（当前 6，支持 6–7，其余报不支持），再读同目录 `*.json`。
 - 每个 provider 文件形状：`{ [api]: { "chat:<id>": Model, ... } }`。只取 `type === "chat"`（或 `type` 缺省）的条目。
-- **再叠一层 `models-store.json`**：pi 会把 pi.dev 下发的较新目录持久化到 `<agent-dir>/models-store.json`（本机就有，`opencode-go` 等 provider 带 `checkedAt`/`etag`）。同一 provider/model 以 store 里的为准，store 出现而 bundled 没有的 provider 也算内置（标「来自更新目录」）。只读该文件，不写。
+- **再叠一层 `models-store.json`**：pi 会把 pi.dev 下发的较新目录持久化到 `<agent-dir>/models-store.json`（如 `opencode-go` 带 `checkedAt`/`etag`）。先按供应商和原始模型 id 整条替换 bundled 条目，再按归一化 id 跨供应商计票；store 独有的供应商也算内置（标「来自更新目录」）。只读该文件，不写。
 - 内存缓存：按 `(install 目录, manifest mtime, models-store mtime)` 键控，进程重启即失效。
 - 失败（目录不存在、版本不支持、解析失败）：`ProvidersResponse.builtinCatalog` 返回 `{ available: false, reason }`，前端只隐藏内置分组并显示一行说明，不影响自定义供应商；此时**内置条目一律只读**（§9.3）。
 

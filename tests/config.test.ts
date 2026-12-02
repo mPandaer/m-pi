@@ -158,6 +158,25 @@ describe("piAgentDir", () => {
   });
 });
 
+describe("piInstallDir", () => {
+  const env = { HOME: "/home/u" };
+  const base = { password, cookieSecret: "s" };
+
+  it("默认未设置，按 HOME 展开显式目录", () => {
+    expect(defaultConfig(env).piInstallDir).toBeUndefined();
+    expect(loadConfig(writeConfig(base), { env }).piInstallDir).toBeUndefined();
+    expect(loadConfig(writeConfig({ ...base, piInstallDir: "~/custom-install" }), { env }).piInstallDir)
+      .toBe("/home/u/custom-install");
+  });
+
+  it("拒绝非字符串安装目录并报 invalid", () => {
+    for (const piInstallDir of [1, null, {}]) {
+      expect(() => loadConfig(writeConfig({ ...base, piInstallDir }), { env }))
+        .toThrow(expect.objectContaining({ name: "ConfigError", code: "invalid", message: expect.stringContaining("piInstallDir") }));
+    }
+  });
+});
+
 describe("newSessionDefaults", () => {
   it("newSessionDefaults 只接受 provider/modelId/可选 thinkingLevel", () => {
     const ok = writeConfig({
