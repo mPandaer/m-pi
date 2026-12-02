@@ -164,28 +164,76 @@ it.each([
   [409, "builtin-catalog-unavailable", "pi 内置目录不可用，暂时只读"],
 ] as const)("内置保存收到 %s 时原样显示返回的中文原因并禁止继续写入", async (status, code, message) => {
   vi.spyOn(providerApi, "updateProvider").mockRejectedValueOnce(new providerApi.ApiError(status, code, message));
-  const loadOverview = openSettings(overview([{ ...ZEN, configured: true }], [ZEN_OVERRIDE]));
+  const configured = overview([{ ...ZEN, configured: true }], [ZEN_OVERRIDE]);
+  const loadOverview = openSettings(configured)
+    .mockResolvedValueOnce(configured)
+    .mockRejectedValueOnce(new Error("无法连接服务"));
   const detail = await openBuiltin(ZEN.name);
-  fireEvent.change(detail.getByLabelText("API Key"), { target: { value: "new-key" } });
+  const input = detail.getByLabelText("API Key");
+  fireEvent.change(input, { target: { value: "new-key" } });
   fireEvent.click(detail.getByRole("button", { name: "保存" }));
-  expect(await detail.findByRole("alert")).toHaveTextContent(message);
+
+  expect(await detail.findByText(/刷新供应商配置失败：无法连接服务/)).toBeInTheDocument();
+  expect(detail.getByText(message, { exact: true })).toHaveAttribute("role", "alert");
+  expect(detail.getByLabelText("API Key")).toBe(input);
+  expect(input).toHaveValue("new-key");
   expect(detail.getByRole("button", { name: "保存" })).toBeDisabled();
   expect(detail.getByRole("button", { name: "移除配置" })).toBeDisabled();
-  await waitFor(() => expect(loadOverview).toHaveBeenCalledTimes(2));
+  expect(loadOverview).toHaveBeenCalledTimes(2);
+
+  fireEvent.click(detail.getByRole("button", { name: "重试刷新" }));
+  await waitFor(() => expect(detail.getByRole("button", { name: "移除配置" })).toBeEnabled());
+  expect(detail.getByRole("button", { name: "保存" })).toBeEnabled();
+  expect(detail.getByText(message, { exact: true })).toBeInTheDocument();
+  expect(detail.queryByText(/刷新供应商配置失败/)).not.toBeInTheDocument();
+  expect(loadOverview).toHaveBeenCalledTimes(3);
 });
 
-it("目录详情显示加载及失败状态；未建模字段只有只读 JSON", async () => {
+it("目录详情 404 时停用写入，重新读取目录后仍缺少该项则保持只读；未建模字段只有只读 JSON", async () => {
   const { promise, reject } = Promise.withResolvers<never>();
+  const refresh = Promise.withResolvers<ProvidersResponse>();
   vi.spyOn(providerApi, "fetchBuiltinDetail").mockReturnValueOnce(promise);
-  openSettings(overview([{ ...ZEN, configured: true }], [{ ...ZEN_OVERRIDE, advanced: { modelOverrides: { chat: {} } } }]));
+  const override = { ...ZEN_OVERRIDE, advanced: { modelOverrides: { chat: {} } } };
+  const configured = overview([{ ...ZEN, configured: true }], [override]);
+  const loadOverview = openSettings(configured)
+    .mockResolvedValueOnce(configured)
+    .mockReturnValueOnce(refresh.promise);
   const detail = await openBuiltin(ZEN.name);
   expect(detail.getByRole("status")).toHaveTextContent("正在加载内置模型…");
   const fold = detail.getByText("此条目含 m-pi 不管理的字段").closest("details");
   expect(fold).not.toHaveAttribute("open");
   expect(fold?.querySelector("pre")).toHaveTextContent('"modelOverrides":');
   expect(fold?.querySelector("textarea")).toBeNull();
+  fireEvent.change(detail.getByLabelText("API Key"), { target: { value: "new-key" } });
   reject(new providerApi.ApiError(404, "builtin-unknown-provider", "内置供应商不存在"));
+
   expect(await detail.findByRole("alert")).toHaveTextContent("内置供应商不存在");
+  expect(loadOverview).toHaveBeenCalledTimes(2);
+  expect(detail.getByRole("button", { name: "保存" })).toBeDisabled();
+  expect(detail.getByRole("button", { name: "移除配置" })).toBeDisabled();
+  refresh.resolve(overview([], [override]));
+  expect(await detail.findByText(/pi 已不再内置该供应商/)).toBeInTheDocument();
+  expect(detail.queryByRole("button", { name: "保存" })).not.toBeInTheDocument();
+  expect(detail.queryByRole("button", { name: "移除配置" })).not.toBeInTheDocument();
+});
+
+it("目录详情 404 且刷新失败时保持只读，直到重试拿到符合条件的概览", async () => {
+  vi.spyOn(providerApi, "fetchBuiltinDetail").mockRejectedValueOnce(new providerApi.ApiError(404, "builtin-unknown-provider", "内置供应商不存在"));
+  const configured = overview([{ ...ZEN, configured: true }], [ZEN_OVERRIDE]);
+  const loadOverview = openSettings(configured)
+    .mockResolvedValueOnce(configured)
+    .mockRejectedValueOnce(new Error("无法连接服务"));
+  const detail = await openBuiltin(ZEN.name);
+  expect(await detail.findByText(/刷新供应商配置失败：无法连接服务/)).toBeInTheDocument();
+  expect(detail.getByLabelText("API Key")).toBeDisabled();
+  expect(detail.getByRole("button", { name: "保存" })).toBeDisabled();
+  expect(detail.getByRole("button", { name: "移除配置" })).toBeDisabled();
+
+  fireEvent.click(detail.getByRole("button", { name: "重试刷新" }));
+  await waitFor(() => expect(detail.getByRole("button", { name: "移除配置" })).toBeEnabled());
+  expect(loadOverview).toHaveBeenCalledTimes(3);
+  fireEvent.change(detail.getByLabelText("API Key"), { target: { value: "new-key" } });
+  expect(detail.getByRole("button", { name: "保存" })).toBeEnabled();
 });
 
 it("内置目录 API helper 使用独立的摘要和详情端点，并编码详情 ID", async () => {

@@ -1,6 +1,5 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
 import type { BuiltinCatalogDetail, BuiltinCatalogSummary, ProviderConfig } from "@shared/providers.js";
-import { ApiError } from "../../lib/api.js";
 
 const BUTTON = "min-h-11 rounded-md border border-[var(--mpi-border)] px-3 py-1.5 text-sm text-[var(--mpi-text)] enabled:hover:bg-[var(--mpi-hover)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)] disabled:opacity-50";
 
@@ -68,31 +67,26 @@ export function BuiltinProviderDetail({
 }: BuiltinProviderDetailProps) {
   const keyId = useId();
   const [apiKey, setApiKey] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [writeError, setWriteError] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [writeRejected, setWriteRejected] = useState(false);
   const supportsKey = summary?.auth.includes("apiKey") === true;
   const requires = summary?.requires ?? [];
   const advanced = override?.advanced;
-  const disabled = busy || writeRejected;
 
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (disabled || onSave === undefined || apiKey.trim() === "") return;
+    if (busy || onSave === undefined || apiKey.trim() === "") return;
     await write(() => onSave(apiKey));
   }
 
   async function write(action: () => Promise<void>): Promise<void> {
-    setError(null);
+    setWriteError(null);
     try {
       await action();
       setApiKey("");
       setConfirmRemove(false);
     } catch (err) {
-      setError(errorMessage(err, "无法写入内置供应商配置"));
-      if (err instanceof ApiError && ["builtin-catalog-unavailable", "builtin-unsupported-auth", "builtin-unknown-provider"].includes(err.code)) {
-        setWriteRejected(true);
-      }
+      setWriteError(errorMessage(err, "无法写入内置供应商配置"));
     }
   }
 
@@ -115,7 +109,7 @@ export function BuiltinProviderDetail({
             aria-label="API Key"
             autoComplete="new-password"
             placeholder={override?.apiKey ? "已配置，输入新 Key 可替换" : undefined}
-            disabled={disabled || onSave === undefined}
+            disabled={busy || onSave === undefined}
             value={apiKey}
             onChange={(event) => setApiKey(event.target.value)}
             className="min-h-11 w-full min-w-0 rounded border border-[var(--mpi-border)] bg-[var(--mpi-canvas)] px-2 text-sm text-[var(--mpi-text)] outline-none focus:border-[var(--mpi-focus)] disabled:opacity-50"
@@ -146,23 +140,23 @@ export function BuiltinProviderDetail({
       ) : null}
       {summary === undefined ? null : <BuiltinModels id={id} count={summary.modelCount} loadDetail={loadDetail} />}
 
-      {error === null ? null : <p role="alert" className="text-sm text-red-300 wrap-anywhere">{error}</p>}
+      {writeError === null ? null : <p role="alert" className="text-sm text-red-300 wrap-anywhere">{writeError}</p>}
       {supportsKey ? (
         <div
           data-testid="provider-actions"
           className={`flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--mpi-border)] pt-2 ${narrow ? "sticky bottom-0 -mx-4 -mb-4 bg-[var(--mpi-surface)] px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))]" : ""}`}
         >
-          <button type="submit" className={BUTTON} disabled={disabled || onSave === undefined || apiKey.trim() === ""}>
+          <button type="submit" className={BUTTON} disabled={busy || onSave === undefined || apiKey.trim() === ""}>
             保存
           </button>
           {confirmRemove && onRemove !== undefined ? (
             <div role="alertdialog" aria-label="确认移除配置" className="flex min-w-0 flex-wrap items-center gap-2">
               <p className="min-w-0 text-xs text-[var(--mpi-muted)] wrap-anywhere">移除「{id}」的覆盖配置？移除前会先备份。</p>
-              <button type="button" disabled={disabled} className={BUTTON} onClick={() => void write(onRemove)}>确认移除</button>
+              <button type="button" disabled={busy} className={BUTTON} onClick={() => void write(onRemove)}>确认移除</button>
               <button type="button" disabled={busy} className={BUTTON} onClick={() => setConfirmRemove(false)}>取消</button>
             </div>
           ) : (
-            <button type="button" disabled={disabled || onRemove === undefined} className={BUTTON} onClick={() => setConfirmRemove(true)}>移除配置</button>
+            <button type="button" disabled={busy || onRemove === undefined} className={BUTTON} onClick={() => setConfirmRemove(true)}>移除配置</button>
           )}
         </div>
       ) : null}

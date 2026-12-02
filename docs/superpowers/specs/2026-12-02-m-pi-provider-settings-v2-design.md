@@ -469,7 +469,7 @@ export interface ProvidersResponse {
 
 内置详情新增覆盖用 POST，已有覆盖用 PUT；两者提交 Key 时都只带 `id`／`kind`／`apiKey` 和 `revision`。保存、移除或覆盖后重读 `GET /api/providers` 更新配置状态；该接口只附带内置目录摘要（一个 provider 数据文件几十 KB，约 44 个），客户端打开内置供应商详情时才按 id 拉取并缓存模型清单。
 
-错误码新增：`builtin-catalog-unavailable`、`builtin-unsupported-auth`、`builtin-unknown-provider`。
+错误码新增：`builtin-catalog-unavailable`、`builtin-unsupported-auth`、`builtin-unknown-provider`。详情请求收到 `404 builtin-unknown-provider` 后，暂停写入并重读概览，直到最新概览重新确认可写。后台重读失败时保留已打开的详情和原写入错误，单独显示可重试的刷新错误；概览未更新前保持只读。
 
 ### 13.4 状态文件
 

@@ -203,7 +203,7 @@ export function ProviderSettings({
   onRestore,
 }: ProviderSettingsProps) {
   const [data, setData] = useState<ProvidersResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [{ view, viewBeforeCreate }, setNavigation] = useState<ProviderNavigation>({
     view: { kind: "list" },
@@ -231,7 +231,7 @@ export function ProviderSettings({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    setError(null);
+    if (overviewRequest.mode === "replace") setOverviewError(null);
 
     const load = loadOverview ?? fetchProviders;
     void Promise.resolve()
@@ -240,11 +240,12 @@ export function ProviderSettings({
         (value) => {
           if (cancelled) return;
           setData(value);
+          setOverviewError(null);
           setLoading(false);
         },
         (err: unknown) => {
           if (cancelled) return;
-          setError(errorMessage(err));
+          setOverviewError(errorMessage(err));
           setLoading(false);
         },
       );
@@ -258,34 +259,39 @@ export function ProviderSettings({
     setOverviewRequest({ mode: "replace" });
   }, []);
 
-  function refreshOverview(): void {
-    // 内置详情写入后刷新徽章，不卸载当前页面或重置列表的展开及搜索状态。
+  const refreshOverview = useCallback((): void => {
+    // 后台刷新保留当前详情、错误消息及列表的展开和搜索状态。
     setLoading(true);
     setOverviewRequest({ mode: "refresh" });
-  }
+  }, []);
 
   const loadBuiltinDetail = useCallback((id: string): Promise<BuiltinCatalogDetail> => {
     const cached = builtinDetails.current.get(id);
     if (cached !== undefined) return cached;
     const request = fetchBuiltinDetail(id).catch((error: unknown) => {
       builtinDetails.current.delete(id);
+      // 详情 404 比旧概览更新；写入必须等新概览重新确认资格。
+      if (error instanceof ApiError && error.status === 404 && error.code === "builtin-unknown-provider") {
+        refreshOverview();
+      }
       throw error;
     });
     builtinDetails.current.set(id, request);
     return request;
-  }, []);
+  }, [refreshOverview]);
 
   if (loading && (data === null || overviewRequest.mode === "replace")) {
     return <EmptyState className="flex-1" title="正在加载供应商配置…" />;
   }
 
-  if (error !== null || data === null) {
+  const refreshError = overviewRequest.mode === "refresh" ? overviewError : null;
+  if (data === null || (overviewError !== null && refreshError === null)) {
     return (
       <div
         role="alert"
         className="flex items-center justify-between gap-3 bg-red-950/70 px-4 py-2 text-sm text-red-200"
       >
-        <span className="min-w-0 break-words">{error ?? "供应商配置加载失败"}</span>
+        <span className="min-w-0 break-words">{overviewError ?? "供应商配置加载失败"}</span>
         <button
           type="button"
           onClick={reload}
@@ -313,7 +319,7 @@ export function ProviderSettings({
   const showList = !narrow || view.kind === "list";
   const showDetail = !narrow || view.kind !== "list";
   const revision = data.file.revision;
-  const canEdit = !loading && data.file.state === "managed" && revision !== null;
+  const canEdit = !loading && refreshError === null && data.file.state === "managed" && revision !== null;
   const reservedIds = reservedProviderIds(data);
   const createReservedIds = new Set([...reservedIds, "builtin", ...catalogIds]);
   const existingIds = new Set(data.providers.map((provider) => provider.id));
@@ -323,6 +329,12 @@ export function ProviderSettings({
       ? "已有同名配置，无法在内置目录中编辑。"
       : undefined;
   const canEditBuiltin = canEdit && builtinReadOnlyReason === undefined && builtinSummary?.auth.includes("apiKey") === true;
+  const refreshNotice = refreshError === null ? null : (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border-b border-red-900 bg-red-950/60 px-4 py-2 text-sm text-red-200">
+      <span className="min-w-0 wrap-anywhere">刷新供应商配置失败：{refreshError}</span>
+      <ActionButton label="重试刷新" onClick={loading ? undefined : refreshOverview} />
+    </div>
+  );
 
   async function beginTakeover(): Promise<void> {
     setActionError(null);
@@ -605,6 +617,8 @@ export function ProviderSettings({
         onRestore={onRestore ?? (() => setShowBackups(true))}
       />
 
+      {view.kind === "builtin" ? null : refreshNotice}
+
       {actionError === null ? null : (
         <div
           role="alert"
@@ -682,6 +696,7 @@ export function ProviderSettings({
                 ← 返回
               </button>
             ) : null}
+            {view.kind === "builtin" ? refreshNotice : null}
             {view.kind === "create" ? (
               <AddProviderFlowWithDraft
                 draftSeed={newDraft?.view === view ? newDraft.draft : null}
