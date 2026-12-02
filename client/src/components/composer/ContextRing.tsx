@@ -41,13 +41,16 @@ export function ContextRing({ usage }: ContextRingProps): JSX.Element | null {
   useEffect(() => {
     function handleNavigationKey(event: KeyboardEvent) {
       switch (event.key) {
-        case "Tab":
         case "Escape":
+          setExplicit(false);
+          break;
+        case "Tab":
         case "ArrowUp":
         case "ArrowDown":
         case "ArrowLeft":
         case "ArrowRight":
           setExplicit(null);
+          break;
       }
     }
     document.addEventListener("keydown", handleNavigationKey, true);
@@ -82,12 +85,14 @@ export function ContextRing({ usage }: ContextRingProps): JSX.Element | null {
         aria-expanded={expanded}
         aria-describedby={expanded ? tooltipId : undefined}
         onPointerEnter={(event) => {
-          if (event.pointerType === "mouse") setHovered(true);
+          if (event.pointerType !== "mouse") return;
+          setHovered(true);
+          setExplicit(null);
         }}
         onPointerLeave={(event) => {
+          if (event.pointerType !== "mouse") return;
           setHovered(false);
-          // 触屏或笔的 pointerleave 可能早于 click，不能重置点按状态。
-          if (event.pointerType === "mouse") setExplicit(null);
+          setExplicit((value) => value === true ? null : value);
         }}
         onPointerDown={(event) => {
           if (event.pointerType !== "mouse") {

@@ -86,9 +86,40 @@ it("鼠标点击两次收起，悬停与焦点不再接管", async () => {
   await user.click(ring);
   expect(ring).toHaveAttribute("aria-expanded", "true");
   await user.click(ring);
+  expect(ring).toHaveFocus();
   expect(ring).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   await user.unhover(ring);
+  expect(ring).toHaveFocus();
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+
+  await user.hover(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  await user.unhover(ring);
+  expect(ring).toHaveFocus();
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  await user.tab();
+  expect(ring).not.toHaveFocus();
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+
+  await user.hover(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+  await user.unhover(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+});
+
+it("Escape 关闭悬停提示，鼠标重新进入时恢复", async () => {
+  const user = userEvent.setup();
+  render(<ContextRing usage={{ tokens: 50000, contextWindow: 200000, percent: 25 }} />);
+  const ring = screen.getByRole("button", { name: /上下文/ });
+  await user.hover(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "true");
+
+  await user.keyboard("{Escape}");
+  expect(ring).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  await user.unhover(ring);
+  expect(ring).toHaveAttribute("aria-expanded", "false");
   await user.hover(ring);
   expect(ring).toHaveAttribute("aria-expanded", "true");
 });
