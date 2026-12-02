@@ -598,3 +598,45 @@ it("输入区上方渲染子代理行，空名单不占位", () => {
   view.rerender(<ChatView sessionId="s1" expectedSessionId="s1" entries={[]} subagents={[{ id: "a", agent: "explorer" }]} />);
   expect(screen.queryByTestId("subagent-activity")).not.toBeInTheDocument();
 });
+
+it("切换会话时子代理行复位为收起", () => {
+  // 行的展开态是本地状态：会话切换必须重挂，不能沿用上一个会话的展开选择。
+  // 行宽 125、计数与 +N 各 30、名字各 40：三个名字只能放下一部分，收起态必然出现 +N。
+  const measureRect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      const text = this.dataset.text;
+      const width = this.dataset.testid === "subagent-activity"
+        ? 125
+        : text === undefined || text.startsWith("+") || text.includes("个运行中") ? 30 : 40;
+      return new DOMRect(0, 0, width, 0);
+    });
+  const roster = [
+    { id: "a", agent: "explorer" },
+    { id: "b", agent: "reviewer" },
+    { id: "c", agent: "builder" },
+  ];
+  const chat = (sessionId: string, subagents: typeof roster) => (
+    <ChatView
+      sessionId={sessionId}
+      expectedSessionId={sessionId}
+      entries={[]}
+      onSend={() => undefined}
+      subagents={subagents}
+    />
+  );
+
+  try {
+    const view = render(chat("a", roster));
+    fireEvent.click(screen.getByRole("button", { name: "+2", expanded: false }));
+    expect(screen.getByRole("button", { name: "收起", expanded: true })).toBeInTheDocument();
+    expect(screen.getByText("builder")).toBeVisible();
+
+    // 同名同形但全新对象：展开态不应因为 roster 换了引用就被重置，只应跟随会话。
+    view.rerender(chat("b", roster.map((agent) => ({ ...agent }))));
+    expect(screen.getByRole("button", { name: "+2", expanded: false })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "收起" })).not.toBeInTheDocument();
+    expect(screen.queryByText("builder")).not.toBeInTheDocument();
+  } finally {
+    measureRect.mockRestore();
+  }
+});

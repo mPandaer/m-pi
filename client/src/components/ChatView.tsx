@@ -247,7 +247,9 @@ export function ChatView({
         <div className="border-t border-[var(--mpi-border)] bg-[var(--mpi-canvas)] px-[calc(1rem+var(--mpi-chat-gutter,0px))]">
           <div data-testid="composer-column" className="mx-auto w-full max-w-[var(--mpi-content-width)]">
             {subagents === undefined || subagents.length === 0 ? null : (
-              <SubagentActivity subagents={subagents} />
+              // 展开态是行的本地状态；换会话必须重挂，不能沿用上一个会话的展开选择。
+              // key 与同级的 Composer 区分，避免同一父级下重复 key。
+              <SubagentActivity key={`subagents:${sessionId}`} subagents={subagents} />
             )}
             <Composer
               key={sessionId}
