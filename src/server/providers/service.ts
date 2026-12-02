@@ -180,27 +180,9 @@ function invalidFile(path: string, revision: string, message: string): CurrentFi
   };
 }
 
-/**
- * 内置/扩展供应商 id = 核心清单 ∪ 探针里「不在 models.json 中」的 provider id。
- *
- * 探针读的是同一个 agent 目录，models.json 里的自定义供应商也会出现在可用模型里；
- * 若把它们也算作保留 id，接管会把用户自己的供应商整条丢进 `overrides`。
- * 因此只有文件之外、pi 仍然认识的 id 才是内置/扩展供应商；这与 `external` 的定义一致。
- */
-function reservedIds(
-  available: Set<string> | null,
-  definedIds: ReadonlySet<string>,
-): Set<string> {
-  const ids = new Set<string>(CORE_PROVIDER_IDS);
-  if (available !== null) {
-    for (const entry of available) {
-      const slash = entry.indexOf("/");
-      if (slash <= 0) continue;
-      const id = entry.slice(0, slash);
-      if (!definedIds.has(id)) ids.add(id);
-    }
-  }
-  return ids;
+/** 仅用于接管时整条丢弃，不用于判断供应商身份。 */
+function isTakeoverReservedId(id: string): boolean {
+  return CORE_PROVIDER_IDS.has(id) || Object.hasOwn(BUILTIN_META, id);
 }
 
 async function loadAvailable(probe: ProviderProbe): Promise<AvailableModels> {
@@ -585,7 +567,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         };
       }
 
-      // 新目录确认的内置条目保留覆盖字段；旧保留清单仍按 V1 整条丢弃。
       const parsed = current.contents?.parsed;
       if (!isRecord(parsed) || !isRecord(parsed.providers)) {
         throw new HttpError(422, "file-invalid", "models.json 不是有效的配置对象");
@@ -593,10 +574,9 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const previousKinds = readKinds();
       const builtinProviders = loadBuiltinProviders();
       assertBuiltinEntriesAreObjects(parsed.providers, previousKinds, builtinProviders);
-      const { available } = await loadAvailable(probe);
       const normalized = normalizeModelsFile(parsed, {
         managed: false,
-        reservedIds: reservedIds(available, new Set(Object.keys(parsed.providers))),
+        isTakeoverReservedId,
         kinds: previousKinds,
         builtinProviders,
       });

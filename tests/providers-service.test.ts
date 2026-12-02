@@ -1248,9 +1248,37 @@ it.each(["目录", "状态"])("自定义创建与%s独有的内置 id 重名时�
 });
 
 it("目录不可用时接管仍按 V1 丢弃仅由旧保留清单识别的条目", async () => {
-  const service = makeService({ fileText: JSON.stringify({ providers: { anthropic: null } }) });
+  const service = makeService({ fileText: JSON.stringify({ providers: { moonshot: null } }) });
   const preview = await service.takeover({ dryRun: true });
-  expect(preview.overrides).toEqual(["anthropic"]);
+  expect(preview.overrides).toEqual(["moonshot"]);
   await service.takeover({ revision: preview.file.revision });
   expect(JSON.parse(readFileSync(file, "utf8")).providers).toEqual({});
+});
+
+it("目录不可用且无 kinds 时接管整条丢弃 opencode 并保留有效自定义供应商", async () => {
+  const service = makeService({ fileText: JSON.stringify({
+    providers: { opencode: { apiKey: "$K" }, relay: relayProvider },
+  }) });
+  expect(existsSync(providersStatePath(config))).toBe(false);
+  expect((await service.getOverview()).providers).toContainEqual(expect.objectContaining({
+    id: "opencode", kind: "custom",
+  }));
+
+  const preview = await service.takeover({ dryRun: true });
+  expect(preview.overrides).toEqual(["opencode"]);
+  const result = await service.takeover({ revision: preview.file.revision });
+  expect(result.file.state).toBe("managed");
+  expect(result.overrides).toEqual(["opencode"]);
+  expect(JSON.parse(readFileSync(file, "utf8")).providers).toEqual({ relay: relayProvider });
+});
+
+it("目录不可用且无 kinds 时接管仍校验未知自定义供应商", async () => {
+  const original = JSON.stringify({ providers: { relay: { apiKey: "$K" } } });
+  const service = makeService({ fileText: original });
+  await expect(service.takeover()).rejects.toMatchObject({
+    statusCode: 400, code: "validation-failed", details: expect.arrayContaining([
+      expect.objectContaining({ level: "error", path: "baseUrl" }),
+    ]),
+  });
+  expect(readFileSync(file, "utf8")).toBe(original);
 });

@@ -20,7 +20,7 @@ it("未接管文件：只保留建模字段，未知键和内置覆盖进 droppe
     },
   };
   const result = normalizeModelsFile(parsed, {
-    managed: false, reservedIds: new Set(["anthropic"]),
+    managed: false, isTakeoverReservedId: (id) => id === "anthropic",
   });
   expect(result.providers).toEqual([{
     id: "relay", kind: "custom", name: "Relay", baseUrl: "http://127.0.0.1:8317/v1",
@@ -45,7 +45,7 @@ it("已接管文件：未知键进 advanced，序列化时合并回去", () => {
       },
     },
   };
-  const result = normalizeModelsFile(parsed, { managed: true, reservedIds: new Set() });
+  const result = normalizeModelsFile(parsed, { managed: true });
   expect(result.providers[0]?.advanced).toEqual({ compat: { thinkingFormat: "deepseek" } });
   expect(result.providers[0]?.models[0]?.advanced).toEqual({ headers: { "X-A": "1" } });
   expect(JSON.parse(serializeModelsFile(result.providers))).toMatchObject({
@@ -56,9 +56,9 @@ it("已接管文件：未知键进 advanced，序列化时合并回去", () => {
 });
 
 it("顶层或 providers 不是对象时抛 ModelsFileError", () => {
-  expect(() => normalizeModelsFile(null, { managed: false, reservedIds: new Set() }))
+  expect(() => normalizeModelsFile(null, { managed: false }))
     .toThrow(ModelsFileError);
-  expect(() => normalizeModelsFile({ providers: [] }, { managed: false, reservedIds: new Set() }))
+  expect(() => normalizeModelsFile({ providers: [] }, { managed: false }))
     .toThrow(ModelsFileError);
 });
 
@@ -66,10 +66,10 @@ it("保留原 $schema；没有时不返回 schema", () => {
   const withSchema = normalizeModelsFile({
     "$schema": "https://example.com/custom.json",
     providers: {},
-  }, { managed: false, reservedIds: new Set() });
+  }, { managed: false });
   expect(withSchema.schema).toBe("https://example.com/custom.json");
   const without = normalizeModelsFile({ providers: {} }, {
-    managed: false, reservedIds: new Set(),
+    managed: false,
   });
   expect(without.schema).toBeUndefined();
 });
@@ -153,7 +153,7 @@ it("部分 cost 按 0 补齐；非法建模字段进入 dropped", () => {
         }],
       },
     },
-  }, { managed: false, reservedIds: new Set() });
+  }, { managed: false });
 
   expect(result.providers[0]?.models[0]?.cost).toEqual({
     input: 1,
@@ -176,7 +176,7 @@ it("部分 cost 里的非法值归零并记录到 dropped", () => {
         models: [{ id: "m1", cost: { input: 1, output: "free" } }],
       },
     },
-  }, { managed: false, reservedIds: new Set() });
+  }, { managed: false });
 
   expect(result.providers[0]?.models[0]?.cost).toEqual({
     input: 1,

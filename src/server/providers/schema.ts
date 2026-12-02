@@ -20,10 +20,7 @@ export const PROVIDER_APIS: readonly ProviderApi[] = [
 
 export const DEFAULT_MODELS_SCHEMA_URL = "https://pi.dev/schemas/models.schema.json";
 
-/**
- * 保守的内置供应商清单。服务层会把它与 pi 探针返回的 id 取并集；
- * 这里不调用任何探针。
- */
+/** 旧版保留的内置供应商标识。 */
 export const CORE_PROVIDER_IDS: ReadonlySet<string> = new Set([
   "openai",
   "anthropic",
@@ -123,7 +120,7 @@ function isNonNegativeNumber(value: unknown): value is number {
 
 interface NormalizeOptions {
   managed: boolean;
-  reservedIds?: ReadonlySet<string>;
+  isTakeoverReservedId?: (id: string) => boolean;
   kinds?: Readonly<Record<string, ProviderKind>>;
   builtinProviders?: ReadonlyMap<string, PiCatalogProvider>;
 }
@@ -139,7 +136,7 @@ export interface NormalizeModelsFileResult {
  * 把 models.json 归一化为 m-pi 建模的供应商列表。
  *
  * 已确认的内置条目在接管时保留覆盖字段、列出丢弃的额外字段；
- * 仅由旧保留清单识别的条目仍按 V1 整条进入 `overrides`。
+ * 无身份记录、也未被目录识别的保留 id 按 V1 整条进入 `overrides`。
  */
 export function normalizeModelsFile(
   parsed: unknown,
@@ -159,7 +156,7 @@ export function normalizeModelsFile(
 
   for (const [id, rawProvider] of Object.entries(rawProviders)) {
     const kind = resolveProviderKind(id, options.kinds, options.builtinProviders);
-    if (kind !== "builtin" && !Object.hasOwn(options.kinds ?? {}, id) && options.reservedIds?.has(id)) {
+    if (kind !== "builtin" && !Object.hasOwn(options.kinds ?? {}, id) && options.isTakeoverReservedId?.(id)) {
       overrides.push(id);
       continue;
     }
