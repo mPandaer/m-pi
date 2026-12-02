@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import type { ProviderModel, SourceField, SourceKind } from "@shared/providers.js";
 import { AdvancedJson } from "./AdvancedJson.js";
 import { SourceBadge } from "./SourceBadge.js";
@@ -80,7 +80,9 @@ export interface ModelRowProps {
   expanded: boolean;
   onToggle(): void;
   onChange(next: ModelDraft): void;
-  onRemove(): void;
+  onRemove?(): void;
+  /** 候选行用勾选框和元数据替代普通标题。 */
+  summary?: ReactNode;
   /** 两个高级 JSON 文本框是否都可解析；父表单据此阻止提交。 */
   onValidityChange?(valid: boolean): void;
 }
@@ -100,6 +102,7 @@ export function ModelRow({
   onToggle,
   onChange,
   onRemove,
+  summary,
   onValidityChange,
 }: ModelRowProps) {
   const prefix = useId();
@@ -138,28 +141,34 @@ export function ModelRow({
 
   return (
     <li className="rounded border border-neutral-800">
-      <div className="flex items-center gap-2 px-3 py-2">
+      <div className="flex min-w-0 items-center gap-2 px-3 py-2">
+        {summary}
         <button
           type="button"
           onClick={onToggle}
           aria-expanded={expanded}
+          aria-label={`${expanded ? "收起" : "展开"}模型 ${title}`}
           className="max-md:max-w-[45%] max-md:truncate rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
         >
-          {expanded ? `收起模型 ${title}` : `展开模型 ${title}`}
+          {expanded ? "收起" : "展开"}{summary === undefined ? `模型 ${title}` : ""}
         </button>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-neutral-300">
-          {title}
-          {draft.name === "" ? null : (
-            <span className="ml-2 font-sans text-neutral-500">{draft.name}</span>
-          )}
-        </span>
-        <button
-          type="button"
-          onClick={onRemove}
-          className="max-md:max-w-[45%] max-md:truncate rounded border border-neutral-700 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950"
-        >
-          删除模型 {title}
-        </button>
+        {summary === undefined ? (
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-neutral-300">
+            {title}
+            {draft.name === "" ? null : (
+              <span className="ml-2 font-sans text-neutral-500">{draft.name}</span>
+            )}
+          </span>
+        ) : null}
+        {onRemove === undefined ? null : (
+          <button
+            type="button"
+            onClick={onRemove}
+            className="max-md:max-w-[45%] max-md:truncate rounded border border-neutral-700 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950"
+          >
+            删除模型 {title}
+          </button>
+        )}
       </div>
 
       {expanded ? (

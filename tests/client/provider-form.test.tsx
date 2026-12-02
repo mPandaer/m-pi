@@ -647,14 +647,21 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
         affectedSessions: [],
       });
     }
+    if (url === "/api/providers/fetch-models") {
+      return jsonResponse({ models: [{ id: "new-chat", source: "provider" }], warnings: [] });
+    }
     loads += 1;
     return jsonResponse(loads === 1 ? managed : drift);
   });
 
   render(<ProviderSettings />);
   await userEvent.click(await screen.findByRole("button", { name: "新建供应商" }));
-  await userEvent.type(screen.getByLabelText("名称"), "New Relay");
   await userEvent.type(screen.getByLabelText("Base URL"), "http://new/v1");
+  await userEvent.click(screen.getByRole("button", { name: "检测并获取模型" }));
+  await userEvent.clear(await screen.findByLabelText("名称"));
+  await userEvent.type(screen.getByLabelText("名称"), "New Relay");
+  await userEvent.clear(screen.getByLabelText("标识"));
+  await userEvent.type(screen.getByLabelText("标识"), "new-relay");
   await userEvent.click(screen.getByRole("button", { name: "保存" }));
 
   expect(await screen.findByRole("button", { name: "重新加载" })).toBeInTheDocument();

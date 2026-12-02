@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import type {
   FetchedModel,
   FetchModelsRequest,
@@ -38,6 +38,7 @@ export const PROVIDER_ADVANCED_FORBIDDEN = [
 ] as const;
 
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+const PROVIDER_INPUT = "min-w-0 rounded border border-[var(--mpi-border)] bg-[var(--mpi-canvas)] px-2 py-1 text-sm text-[var(--mpi-text)] outline-none focus:border-[var(--mpi-focus)]";
 const SOURCE_FIELDS: readonly SourceField[] = [
   "contextWindow",
   "maxTokens",
@@ -49,11 +50,6 @@ const SOURCE_FIELDS: readonly SourceField[] = [
 export interface ProviderFormProps {
   initial: ProviderConfig | null;
   narrow?: boolean;
-  /**
-   * 新建表单在 drift 重载后用来恢复表单初值；只在 `initial === null` 时生效，
-   * 不改变「新建」的解锁/删除语义。
-   */
-  draftSeed?: ProviderConfig | null;
   /** 逐字段来源，按供应商/模型标识索引。 */
   sources?: ProviderSources;
   reservedIds: ReadonlySet<string>;
@@ -67,6 +63,90 @@ export interface ProviderFormProps {
   onDelete?(): Promise<void>;
   /** 编辑中的草稿，供 drift 覆盖时带上未保存修改。 */
   onDraftChange?(provider: ProviderConfig, sources: ProviderSources): void;
+}
+
+export function providerIdIssue(
+  id: string,
+  reservedIds: ReadonlySet<string>,
+  existingIds: ReadonlySet<string>,
+  initialId?: string,
+): string | null {
+  if (id === "") return "标识不能为空";
+  if (!PROVIDER_ID_PATTERN.test(id)) {
+    return "标识只能包含小写字母、数字、点、下划线和连字符，且必须以字母或数字开头";
+  }
+  if (reservedIds.has(id)) return "该标识已被内置或扩展供应商占用";
+  if (id !== initialId && existingIds.has(id)) return "已存在同名供应商";
+  return null;
+}
+
+export function ProviderTextField({
+  label, value, onChange, mono = false, disabled, placeholder, issue, children,
+}: {
+  label: string;
+  value: string;
+  onChange(value: string): void;
+  mono?: boolean;
+  disabled?: boolean;
+  placeholder?: string;
+  issue?: string | null;
+  children?: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div className="grid min-w-0 grid-cols-1 items-start gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
+      <label htmlFor={id} className="pt-1 text-xs text-[var(--mpi-muted)]">{label}</label>
+      <div className="min-w-0">
+        <input
+          id={id}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          disabled={disabled}
+          placeholder={placeholder}
+          aria-invalid={issue ? true : undefined}
+          aria-describedby={issue ? `${id}-issue` : undefined}
+          className={`${PROVIDER_INPUT} w-full disabled:cursor-not-allowed disabled:opacity-60 ${mono ? "font-mono" : ""}`}
+        />
+        {issue ? <p id={`${id}-issue`} role="alert" className="mt-1 text-xs text-red-300">{issue}</p> : null}
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function ProviderApiKeyField({
+  value, onChange, disabled,
+}: {
+  value: string;
+  onChange(value: string): void;
+  disabled?: boolean;
+}) {
+  const id = useId();
+  const [showKey, setShowKey] = useState(false);
+  return (
+    <div className="grid min-w-0 grid-cols-1 items-center gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
+      <label htmlFor={id} className="text-xs text-[var(--mpi-muted)]">API Key</label>
+      <div className="flex min-w-0 gap-2">
+        <input
+          id={id}
+          type={showKey ? "text" : "password"}
+          autoComplete="off"
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          disabled={disabled}
+          className={`${PROVIDER_INPUT} flex-1 font-mono`}
+        />
+        <button
+          type="button"
+          onClick={() => setShowKey((current) => !current)}
+          aria-pressed={showKey}
+          className="shrink-0 rounded border border-[var(--mpi-border)] px-2 py-0.5 text-xs text-[var(--mpi-text)] hover:bg-[var(--mpi-hover)]"
+        >
+          {showKey ? "隐藏" : "显示"}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function messageOf(error: unknown): string {
@@ -103,7 +183,7 @@ function buildCost(draft: ModelDraft): ModelCost | undefined {
   };
 }
 
-function toProviderModel(draft: ModelDraft): ProviderModel {
+export function toProviderModel(draft: ModelDraft): ProviderModel {
   const model: ProviderModel = { id: draft.id.trim() };
   if (draft.name.trim() !== "") model.name = draft.name.trim();
   if (draft.reasoning || draft.reasoningWasDefined) model.reasoning = draft.reasoning;
@@ -128,7 +208,7 @@ function toProviderModel(draft: ModelDraft): ProviderModel {
   return model;
 }
 
-function buildSources(
+export function buildSources(
   providerId: string,
   drafts: ModelDraft[],
   base: ProviderSources[string] | undefined,
@@ -151,7 +231,6 @@ function buildSources(
 export function ProviderForm({
   initial,
   narrow = false,
-  draftSeed,
   sources,
   reservedIds,
   existingIds,
@@ -161,14 +240,13 @@ export function ProviderForm({
   onDelete,
   onDraftChange,
 }: ProviderFormProps) {
-  const seed = initial ?? draftSeed ?? null;
+  const seed = initial;
   const [name, setName] = useState(seed?.name ?? "");
   const [id, setId] = useState(seed?.id ?? "");
   const [idTouched, setIdTouched] = useState(seed !== null);
   const [api, setApi] = useState<ProviderApi>(seed?.api ?? "openai-completions");
   const [baseUrl, setBaseUrl] = useState(seed?.baseUrl ?? "");
   const [apiKey, setApiKey] = useState(seed?.apiKey ?? "");
-  const [showKey, setShowKey] = useState(false);
   const [models, setModels] = useState<ModelDraft[]>(
     () => seed?.models.map(toModelDraft) ?? [],
   );
@@ -198,17 +276,8 @@ export function ProviderForm({
   const [keyPrompt, setKeyPrompt] = useState(false);
   const [temporaryKey, setTemporaryKey] = useState("");
 
-  const idIssue = ((): string | null => {
-    if (id === "") return "标识不能为空";
-    if (!PROVIDER_ID_PATTERN.test(id)) {
-      return "标识只能包含小写字母、数字、点、下划线和连字符，且必须以字母或数字开头";
-    }
-    if (reservedIds.has(id)) return "该标识已被内置或扩展供应商占用";
-    if (id !== initial?.id && existingIds.has(id)) return "已存在同名供应商";
-    return null;
-  })();
-
-  const providerSources = sources?.[initial?.id ?? draftSeed?.id ?? ""];
+  const idIssue = providerIdIssue(id, reservedIds, existingIds, initial?.id);
+  const providerSources = sources?.[initial?.id ?? ""];
   const jsonValid = providerJsonValid
     && Object.values(modelJsonValidity).every((valid) => valid);
 
@@ -487,76 +556,48 @@ export function ProviderForm({
 
   return (
     <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4 p-4">
-      <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
-        <label htmlFor="provider-name" className="text-xs text-neutral-400">
-          名称
-        </label>
-        <input
-          id="provider-name"
-          value={name}
-          onChange={(event) => handleName(event.target.value)}
-          className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-200 outline-none focus:border-neutral-500"
-        />
-      </div>
-
-      <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
-        <label htmlFor="provider-id" className="pt-1 text-xs text-neutral-400">
-          标识
-        </label>
-        <div>
-          <input
-            id="provider-id"
-            value={id}
-            disabled={!idUnlocked}
-            onChange={(event) => handleId(event.target.value)}
-            className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 font-mono text-sm text-neutral-200 outline-none focus:border-neutral-500 disabled:cursor-not-allowed disabled:opacity-60"
-          />
-          {idIssue === null ? null : (
-            <p role="alert" className="mt-1 text-xs text-red-300">
-              {idIssue}
-            </p>
-          )}
-          {initial !== null && !idUnlocked && !confirmUnlock ? (
+      <ProviderTextField label="名称" value={name} onChange={handleName} />
+      <ProviderTextField label="标识" value={id} onChange={handleId} mono disabled={!idUnlocked} issue={idIssue}>
+        {initial !== null && !idUnlocked && !confirmUnlock ? (
+          <button
+            type="button"
+            onClick={() => setConfirmUnlock(true)}
+            className="mt-1 rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
+          >
+            修改标识
+          </button>
+        ) : null}
+        {confirmUnlock ? (
+          <div
+            role="alertdialog"
+            className="mt-1 flex flex-wrap items-center gap-2 text-xs text-amber-300"
+          >
+            <span>修改标识会让旧会话里的模型选择失效。确认继续？</span>
             <button
               type="button"
-              onClick={() => setConfirmUnlock(true)}
-              className="mt-1 rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
+              onClick={() => {
+                setIdUnlocked(true);
+                setConfirmUnlock(false);
+              }}
+              className="rounded border border-amber-700 px-2 py-0.5 hover:bg-amber-950"
             >
-              修改标识
+              确认修改标识
             </button>
-          ) : null}
-          {confirmUnlock ? (
-            <div
-              role="alertdialog"
-              className="mt-1 flex flex-wrap items-center gap-2 text-xs text-amber-300"
+            <button
+              type="button"
+              onClick={() => setConfirmUnlock(false)}
+              className="rounded border border-neutral-700 px-2 py-0.5 text-neutral-300 hover:bg-neutral-800"
             >
-              <span>修改标识会让旧会话里的模型选择失效。确认继续？</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setIdUnlocked(true);
-                  setConfirmUnlock(false);
-                }}
-                className="rounded border border-amber-700 px-2 py-0.5 hover:bg-amber-950"
-              >
-                确认修改标识
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmUnlock(false)}
-                className="rounded border border-neutral-700 px-2 py-0.5 text-neutral-300 hover:bg-neutral-800"
-              >
-                取消
-              </button>
-            </div>
-          ) : null}
-          {initial !== null && idUnlocked ? (
-            <p className="mt-1 text-xs text-amber-300">
-              修改标识会让旧会话里的模型选择失效。
-            </p>
-          ) : null}
-        </div>
-      </div>
+              取消
+            </button>
+          </div>
+        ) : null}
+        {initial !== null && idUnlocked ? (
+          <p className="mt-1 text-xs text-amber-300">
+            修改标识会让旧会话里的模型选择失效。
+          </p>
+        ) : null}
+      </ProviderTextField>
 
       <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
         <label htmlFor="provider-api" className="text-xs text-neutral-400">
@@ -581,40 +622,8 @@ export function ProviderForm({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
-        <label htmlFor="provider-base-url" className="text-xs text-neutral-400">
-          Base URL
-        </label>
-        <input
-          id="provider-base-url"
-          value={baseUrl}
-          onChange={(event) => setBaseUrl(event.target.value)}
-          placeholder="https://api.example.com/v1"
-          className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 font-mono text-sm text-neutral-200 outline-none focus:border-neutral-500"
-        />
-      </div>
-
-      <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
-        <label htmlFor="provider-api-key" className="text-xs text-neutral-400">
-          API Key
-        </label>
-        <div className="flex gap-2">
-          <input
-            id="provider-api-key"
-            type={showKey ? "text" : "password"}
-            value={apiKey}
-            onChange={(event) => setApiKey(event.target.value)}
-            className="min-w-0 flex-1 rounded border border-neutral-700 bg-neutral-950 px-2 py-1 font-mono text-sm text-neutral-200 outline-none focus:border-neutral-500"
-          />
-          <button
-            type="button"
-            onClick={() => setShowKey((value) => !value)}
-            className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
-          >
-            {showKey ? "隐藏" : "显示"}
-          </button>
-        </div>
-      </div>
+      <ProviderTextField label="Base URL" value={baseUrl} onChange={setBaseUrl} mono placeholder="https://api.example.com/v1" />
+      <ProviderApiKeyField value={apiKey} onChange={setApiKey} />
 
       <fieldset className="min-w-0">
         <legend className="text-xs font-medium text-neutral-400">模型</legend>

@@ -25,7 +25,7 @@ import {
   providerKey,
 } from "./ProviderList.js";
 import { ProviderDetail, type ProviderDetailSubject } from "./ProviderDetail.js";
-import { ProviderForm } from "./ProviderForm.js";
+import { AddProviderFlowWithDraft } from "./AddProviderFlow.js";
 import { TakeoverDialog } from "./TakeoverDialog.js";
 
 /** 与 `src/server/providers/schema.ts` 的内置清单保持一致，仅用于前端冲突提示。 */
@@ -285,6 +285,11 @@ export function ProviderSettings({
   const revision = data.file.revision;
   const canEdit = data.file.state === "managed" && revision !== null;
   const reservedIds = reservedProviderIds(data);
+  const createReservedIds = new Set([
+    ...reservedIds,
+    "builtin",
+    ...(data.builtinCatalog?.available ? data.builtinCatalog.providers.map(({ id }) => id) : []),
+  ]);
   const existingIds = new Set(data.providers.map((provider) => provider.id));
 
   async function beginTakeover(): Promise<void> {
@@ -502,7 +507,7 @@ export function ProviderSettings({
                   view: { kind: "create" },
                   viewBeforeCreate: current.view,
                 });
-                setNewDraft(null);
+                if (view.kind !== "create") setNewDraft(null);
                 setActionError(null);
               }}
               className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800"
@@ -604,12 +609,9 @@ export function ProviderSettings({
               </button>
             ) : null}
             {view.kind === "create" ? (
-              <ProviderForm
-                initial={null}
-                narrow={narrow}
-                draftSeed={newDraft?.provider}
-                sources={newDraft === null ? sources : { ...sources, ...newDraft.sources }}
-                reservedIds={reservedIds}
+              <AddProviderFlowWithDraft
+                draftSeed={newDraft?.view === view ? newDraft : null}
+                reservedIds={createReservedIds}
                 existingIds={existingIds}
                 onSave={saveNewProvider}
                 onCancel={cancelCreate}

@@ -206,12 +206,17 @@ it("桌面新建的 drift 覆盖完成时回到请求期间选中的最新供应
       return Response.json({ error: { code: "drift", message: "文件已修改" } }, { status: 409 });
     }
     if (input === "/api/providers/overwrite") return promise;
+    if (input === "/api/providers/fetch-models") {
+      return Response.json({ models: [{ id: "new-chat", source: "provider" }], warnings: [] });
+    }
     return Response.json(drifted ? drift : overview);
   });
   const { row } = await openSettings(1280);
   fireEvent.click(row);
   fireEvent.click(screen.getByRole("button", { name: "新建供应商" }));
-  fireEvent.change(screen.getByLabelText("名称"), { target: { value: "New Relay" } });
+  fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "https://new-relay.example.com/v1" } });
+  fireEvent.click(screen.getByRole("button", { name: "检测并获取模型" }));
+  fireEvent.change(await screen.findByLabelText("名称"), { target: { value: "New Relay" } });
   fireEvent.click(screen.getByRole("button", { name: "保存" }));
   fireEvent.click(await screen.findByRole("button", { name: "覆盖" }));
   fireEvent.click(screen.getByRole("button", { name: /Other/ }));

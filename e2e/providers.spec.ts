@@ -41,14 +41,14 @@ async function ensureProject(page: Page): Promise<void> {
   const projectRealPath = realpathSync(PROJECT_PATH);
   const response = await page.request.get("/api/projects");
   const { projects } = (await response.json()) as { projects: Array<{ path: string }> };
+  const nav = page.getByRole("navigation", { name: "项目与会话" });
   if (!projects.some((project) => project.path === projectRealPath)) {
-    const nav = page.getByRole("navigation", { name: "项目与会话" });
     await nav.getByRole("button", { name: /添加项目/ }).click();
     await page.getByLabel("项目路径").fill(PROJECT_PATH);
     const form = page.locator("form").filter({ has: page.getByLabel("项目路径") });
     await form.getByRole("button", { name: "添加项目" }).click();
   }
-  await expect(page.getByText(PROJECT_NAME, { exact: true })).toBeVisible();
+  await expect(nav.getByText(PROJECT_NAME, { exact: true })).toBeVisible();
 }
 
 async function newSession(page: Page): Promise<void> {
@@ -89,14 +89,42 @@ test("供应商设置：创建、拉取、保存、测试、切模型", async ({
   await createDialog.getByRole("button", { name: "创建配置" }).click();
   await expect(page.getByText("models.json 由 m-pi 管理")).toBeVisible();
 
+  const desktop = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  const detail = page.getByTestId("provider-detail");
+  const expectNoOverflow = async () => {
+    const widths = await detail.evaluate((node) => [
+      node.scrollWidth - node.clientWidth,
+      document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    ]);
+    expect(widths).toEqual([0, 0]);
+  };
   await page.getByRole("button", { name: "新建供应商" }).click();
-  await page.getByLabel("名称", { exact: true }).fill("E2E Relay");
-  await page.getByLabel("Base URL", { exact: true }).fill(`${UPSTREAM}/v1`);
-  await page.getByRole("button", { name: "获取模型列表" }).click();
+  await page.getByLabel("粘贴连接信息").fill(`${UPSTREAM}/v1`);
+  await expectNoOverflow();
+  await page.route("**/api/providers/fetch-models", (route) => route.fulfill({
+    status: 502,
+    json: { error: { code: "test", message: "上游连接失败" } },
+  }), { times: 1 });
+  await page.getByRole("button", { name: "检测并获取模型" }).click();
+  await expect(detail.getByRole("alert")).toContainText("上游连接失败");
+  await expect(page.getByLabel("Base URL", { exact: true })).toBeEditable();
+  await expect(page.getByRole("radio", { name: "anthropic-messages" })).toBeEnabled();
+  await page.getByRole("button", { name: "重试获取模型" }).click();
   const modelCheckbox = page.getByRole("checkbox", { name: /e2e-model/ });
   await expect(modelCheckbox).toBeVisible();
-  await modelCheckbox.check();
+  await expect(modelCheckbox).toBeChecked();
+  await page.getByRole("button", { name: "展开模型 e2e-model" }).click();
+  await expectNoOverflow();
+  const modelId = page.getByLabel("模型 ID", { exact: true });
+  await modelId.fill("long-model-id-".repeat(12));
+  await expectNoOverflow();
+  await modelId.fill("e2e-model");
+  await page.getByLabel("名称", { exact: true }).fill("E2E Relay");
+  await page.getByLabel("标识", { exact: true }).fill("e2e-relay");
+  await expectNoOverflow();
   await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.setViewportSize(desktop);
 
   // 保存后回到详情页；文件状态由 absent 变为 managed。
   await expect(page.getByText("models.json 由 m-pi 管理")).toBeVisible();
