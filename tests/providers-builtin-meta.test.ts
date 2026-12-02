@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -19,7 +19,8 @@ function realProviderDataDir(): string | undefined {
     join(releaseDir, "node_modules", "@earendil-works", "pi-ai", "dist", "providers", "data"),
     join(releaseDir, "dist", "providers", "data"),
   ];
-  return candidates.find((dir) => existsSync(join(dir, MANIFEST)));
+  // 只看数据目录本身；缺 .manifest.json 时目录仍可能带有供应商文件，不能当成不存在。
+  return candidates.find((dir) => statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true);
 }
 
 function bundledProviderIds(dataDir: string): string[] {
@@ -59,6 +60,6 @@ describe.skipIf(providerDataDir === undefined)("与 pi 安装目录的内置供�
     if (dataDir === undefined) throw new Error("契约测试不应在缺少 pi 目录时运行");
     const ids = bundledProviderIds(dataDir);
     expect(ids.length).toBeGreaterThan(0);
-    expect(ids.filter((id) => BUILTIN_META[id] === undefined)).toEqual([]);
+    expect(ids.filter((id) => !Object.hasOwn(BUILTIN_META, id))).toEqual([]);
   });
 });
