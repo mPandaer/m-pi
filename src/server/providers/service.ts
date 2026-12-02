@@ -1,5 +1,6 @@
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type {
   BackupInfo,
   BuiltinProviderWrite,
@@ -18,7 +19,7 @@ import type {
 import type { SessionSummary } from "../../shared/types.js";
 import type { Config } from "../config.js";
 import { HttpError } from "../http-errors.js";
-import { builtinForm, builtinMeta } from "./builtin-meta.js";
+import { BUILTIN_META, builtinForm, builtinMeta } from "./builtin-meta.js";
 import { testProviderModel, type TestProviderModelFn } from "./fetch.js";
 import {
   backupModelsFile,
@@ -39,6 +40,7 @@ import {
   normalizeModelsFile,
   resolveProviderKind,
   serializeModelsFile,
+  validateBuiltinApiKey,
   validateProviderConfig,
 } from "./schema.js";
 import {
@@ -290,6 +292,20 @@ function stripSources(provider: ProviderWrite): ProviderWrite {
 
 type RawProviders = Record<string, unknown>;
 
+function providerEntries(parsed: unknown): RawProviders {
+  return isRecord(parsed) && isRecord(parsed.providers) ? parsed.providers : {};
+}
+
+function parseBackupText(text: string | null): unknown {
+  if (text === null) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    // 备份可以是非法 JSON；仍按原文还原，概览会报告 invalid。
+    return undefined;
+  }
+}
+
 interface WriteAssembly {
   text: string;
   kinds: Record<string, ProviderKind>;
@@ -337,14 +353,14 @@ interface WrittenProvider {
 function collectWrittenProviders(
   parsed: unknown,
   kinds: Readonly<Record<string, ProviderKind>>,
-  changedBuiltins?: ReadonlySet<string>,
+  changedBuiltins: ReadonlySet<string>,
 ): WrittenProvider[] {
   if (!isRecord(parsed) || !isRecord(parsed.providers)) return [];
   const result: WrittenProvider[] = [];
   for (const [id, rawProvider] of Object.entries(parsed.providers)) {
     if (!isRecord(rawProvider)) continue;
     const builtin = Object.hasOwn(kinds, id) && kinds[id] === "builtin";
-    if (builtin && changedBuiltins !== undefined && !changedBuiltins.has(id)) continue;
+    if (builtin && !changedBuiltins.has(id)) continue;
     const models: string[] = [];
     if (!builtin && Array.isArray(rawProvider.models)) {
       for (const rawModel of rawProvider.models) {
@@ -367,9 +383,9 @@ function isLiteralCredential(apiKey: string | undefined): boolean {
 }
 
 interface ReadbackOutcome {
-  /** 字面量 key 且回读看不到的供应商：必须回滚。 */
+  /** 内置或使用字面量 key 的自定义供应商回读不可见时必须回滚。 */
   failures: string[];
-  /** 无 key 或引用型 key 且回读看不到的供应商：保留文件并警告。 */
+  /** 无 key 或引用型 key 的自定义供应商回读不可见时只警告。 */
   unresolved: string[];
   /** 回读缺失的完整 `provider/modelId` 列表。 */
   missing: string[];
@@ -413,7 +429,7 @@ async function verifyReadback(
       );
     if (providerMissing.length === 0) continue;
     missing.push(...providerMissing.map((modelId) => `${provider.id}/${modelId}`));
-    if (isLiteralCredential(provider.apiKey)) failures.push(provider.id);
+    if (provider.builtin || isLiteralCredential(provider.apiKey)) failures.push(provider.id);
     else unresolved.push(provider.id);
   }
   return { failures, unresolved, missing };
@@ -593,7 +609,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         };
       }
 
-      const backupPath = backupModelsFile(file, backupDir, "takeover", now());
       const original = parsed.providers;
       const { text, kinds } = assembleProvidersForWrite(
         normalized.providers.map((provider) => provider.kind === "builtin"
@@ -601,11 +616,13 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         normalized.schema ?? DEFAULT_MODELS_SCHEMA_URL,
         previousKinds,
       );
+      const next: unknown = JSON.parse(text);
+      const changed = gateBuiltinChanges(original, providerEntries(next), previousKinds, builtinProviders, { nextKinds: kinds });
+      const backupPath = backupModelsFile(file, backupDir, "takeover", now());
       writeChecked(current.info.revision, text);
       writeSaveFingerprint(statePath, file, text, now(), undefined, kinds);
 
-      // 回读确认；字面量 key 看不到模型时把刚做的 takeover 备份还回去。
-      const outcome = await verifyReadback(probe, collectWrittenProviders(JSON.parse(text), kinds));
+      const outcome = await verifyReadback(probe, collectWrittenProviders(next, kinds, changed));
       if (outcome.failures.length > 0) {
         const backupText = readFileSync(backupPath, "utf8");
         writeChecked(hashText(text), backupText);
@@ -616,12 +633,13 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         throw new HttpError(
           422,
           "readback-failed",
-          `回读失败：供应商 ${outcome.failures.join("、")} 在接管后不可见（apiKey 为字面量）${detail}，`
+          `回读失败：供应商 ${outcome.failures.join("、")} 在接管后不可见${detail}，`
             + "已还原接管前的文件",
           { providers: outcome.failures, missing: outcome.missing },
         );
       }
 
+      assertWrittenHash(hashText(text));
       return {
         file: readCurrentFile(file, statePath).info,
         dropped: normalized.dropped,
@@ -792,6 +810,10 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         currentId: provider.id,
       }));
     }
+    throwValidationIssues(issues);
+  }
+
+  function throwValidationIssues(issues: ValidationIssue[]): void {
     const errors = issues.filter((issue) => issue.level === "error");
     if (errors.length > 0) {
       throw new HttpError(
@@ -818,20 +840,45 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     rmSync(file, { force: true });
   }
 
-  function assertBuiltinWritable(snapshot: WriteSnapshot, id: string): void {
-    if (snapshot.builtinProviders === undefined) {
-      throw new HttpError(409, "builtin-catalog-unavailable", "pi 内置目录不可用，暂时只读");
-    }
-    if (!snapshot.builtinProviders.has(id)) {
-      throw new HttpError(409, "builtin-unknown-provider", "pi 内置目录中没有该供应商");
-    }
+  function assertWrittenHash(expectedHash: string, overwrite = false): void {
+    if (matchesModelsFileHash(file, expectedHash)) return;
+    if (overwrite) throw new HttpError(409, "conflict", "文件已再次被修改，请重新加载");
+    throw driftError();
   }
 
-  function assertBuiltinKeyWritable(snapshot: WriteSnapshot, id: string): void {
-    assertBuiltinWritable(snapshot, id);
-    if (builtinForm(builtinMeta(id)) === "read-only") {
-      throw new HttpError(422, "builtin-unsupported-auth", `该内置供应商不支持配置 API Key，请在 pi 中使用 pi auth login ${id}`);
+  /** 统一拦截内置增删改：比较文件条目（含透传字段），而不是概览补齐值。 */
+  function gateBuiltinChanges(
+    original: RawProviders,
+    next: RawProviders,
+    kinds: Readonly<Record<string, ProviderKind>>,
+    builtinProviders: WriteSnapshot["builtinProviders"],
+    options: { nextKinds?: Readonly<Record<string, ProviderKind>>; restoring?: boolean } = {},
+  ): Set<string> {
+    const changed = new Set<string>();
+    for (const id of new Set([...Object.keys(original), ...Object.keys(next)])) {
+      const before = Object.hasOwn(original, id) ? original[id] : undefined;
+      const after = Object.hasOwn(next, id) ? next[id] : undefined;
+      if (isDeepStrictEqual(before, after)) continue;
+      const builtin = (before !== undefined && resolveProviderKind(id, kinds, builtinProviders) === "builtin")
+        || (after !== undefined && resolveProviderKind(id, options.nextKinds ?? kinds, builtinProviders) === "builtin")
+        // 备份可复活不再记录在 kinds 中的内置，元数据仅用于还原守卫。
+        || (options.restoring && !Object.hasOwn(kinds, id) && Object.hasOwn(BUILTIN_META, id));
+      if (!builtin) continue;
+      if (builtinProviders === undefined) {
+        throw new HttpError(409, "builtin-catalog-unavailable", "pi 内置目录不可用，暂时只读");
+      }
+      if (!builtinProviders.has(id)) {
+        throw new HttpError(409, "builtin-unknown-provider", "pi 内置目录中没有该供应商");
+      }
+      if (builtinForm(builtinMeta(id)) === "read-only") {
+        throw new HttpError(422, "builtin-unsupported-auth", `该内置供应商不支持配置 API Key，请在 pi 中使用 pi auth login ${id}`);
+      }
+      if (after !== undefined) {
+        throwValidationIssues(validateBuiltinApiKey(isRecord(after) ? after.apiKey : undefined));
+      }
+      changed.add(id);
     }
+    return changed;
   }
 
   function assertSameKind(id: string, provider: ProviderWrite, kind: ProviderKind): void {
@@ -844,14 +891,16 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     return provider.kind === "builtin" ? { id: provider.id, kind: "builtin" } : provider;
   }
 
-  /** 从概览 DTO 提取改动；目录补齐的值不能变成磁盘覆盖字段。 */
-  function changedBuiltinOverrides(provider: ProviderWrite, current: ProviderConfig): BuiltinProviderWrite {
-    const overrides: BuiltinProviderWrite = { id: provider.id, kind: "builtin" };
+  function builtinPatch(provider: ProviderWrite, raw: unknown): BuiltinProviderWrite {
+    const patch: BuiltinProviderWrite = { id: provider.id, kind: "builtin" };
+    const original = builtinOverrides(provider.id, raw);
     for (const key of BUILTIN_OVERRIDE_KEYS) {
       const value = provider[key];
-      if (value !== undefined && value !== current[key]) overrides[key] = value;
+      // 完整 DTO 的 name/baseUrl 可能是过期目录默认值。仅能改已有覆盖；新设请用窄 PUT。
+      if ("models" in provider && key !== "apiKey" && original[key] === undefined) continue;
+      if (value !== undefined && value !== original[key]) patch[key] = value;
     }
-    return overrides;
+    return patch;
   }
 
   /** 回读失败时的回滚：首次创建删文件留 failed-save，否则还原保存前备份。 */
@@ -873,7 +922,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       throw new HttpError(
         422,
         "readback-failed",
-        `回读失败：供应商 ${ids} 在写入后不可见（apiKey 为字面量）${detail}，`
+        `回读失败：供应商 ${ids} 在写入后不可见${detail}，`
           + "已删除新文件并保留 failed-save 备份",
         { providers: failures, missing },
       );
@@ -884,7 +933,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     throw new HttpError(
       422,
       "readback-failed",
-      `回读失败：供应商 ${ids} 在写入后不可见（apiKey 为字面量）${detail}，已还原保存前的配置`,
+      `回读失败：供应商 ${ids} 在写入后不可见${detail}，已还原保存前的配置`,
       { providers: failures, missing },
     );
   }
@@ -894,21 +943,37 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     nextProviders: ProviderWrite[],
     sources?: ProviderSources,
     removedIds: readonly string[] = [],
-    changedBuiltins: ReadonlySet<string> = new Set(),
     overwrite = false,
+    builtinRequests: ProviderWrite[] = [],
   ): Promise<SaveResult> {
     validateAll(nextProviders.filter((provider) => provider.kind !== "builtin"),
       snapshot.providerIds, snapshot.builtinProviders);
     const { text, kinds } = assembleProvidersForWrite(
       nextProviders, snapshot.schema, snapshot.kinds, snapshot.original, removedIds,
     );
+    const next: unknown = JSON.parse(text);
+    const changedBuiltins = gateBuiltinChanges(
+      snapshot.original, providerEntries(next), snapshot.kinds, snapshot.builtinProviders, { nextKinds: kinds },
+    );
+    for (const request of builtinRequests) {
+      const exists = snapshot.providerIds.has(request.id);
+      if (!changedBuiltins.has(request.id)) {
+        // 显式清空一个原本没有 Key 的条目也不允许。
+        if (request.apiKey !== undefined) throwValidationIssues(validateBuiltinApiKey(request.apiKey));
+        continue;
+      }
+      const effective = exists && request.apiKey === undefined
+        ? { ...request, apiKey: builtinOverrides(request.id, snapshot.original[request.id]).apiKey }
+        : request;
+      validateAll([effective], snapshot.providerIds, snapshot.builtinProviders, exists);
+    }
     const backupPath = backupModelsFile(file, backupDir, overwrite ? "overwrite-external" : "save", now());
     writeChecked(snapshot.hash, text, overwrite);
     // 外部修改后旧来源已失效（spec §9.3）：覆盖只保留本次请求带来的来源。
     writeSaveFingerprint(statePath, file, text, now(),
       mergeSources(overwrite ? undefined : snapshot.sources, sources, removedIds), kinds);
 
-    const outcome = await verifyReadback(probe, collectWrittenProviders(JSON.parse(text), kinds, changedBuiltins));
+    const outcome = await verifyReadback(probe, collectWrittenProviders(next, kinds, changedBuiltins));
     if (outcome.failures.length > 0) {
       if (!overwrite) rollbackFailedSave(snapshot, backupPath, hashText(text), outcome.failures, outcome.missing);
       writeChecked(hashText(text), readFileSync(backupPath, "utf8"), true);
@@ -916,10 +981,11 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const detail = `（缺少模型 ${outcome.missing.join("、")}）`;
       throw new HttpError(
         422, "readback-failed",
-        `回读失败：供应商 ${outcome.failures.join("、")} 在覆盖后不可见（apiKey 为字面量）${detail}，已还原覆盖前的文件`,
+        `回读失败：供应商 ${outcome.failures.join("、")} 在覆盖后不可见${detail}，已还原覆盖前的文件`,
         { providers: outcome.failures, missing: outcome.missing },
       );
     }
+    assertWrittenHash(hashText(text), overwrite);
     return {
       file: readCurrentFile(file, statePath).info,
       warnings: unresolvedWarnings(overwrite ? "已覆盖" : "已保存", outcome.unresolved, outcome.missing),
@@ -935,18 +1001,16 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     return serialized(async () => {
       const snapshot = readManagedSnapshot(revision);
       const clean = stripSources(provider);
+      if (clean.kind !== "builtin" && Object.hasOwn(BUILTIN_META, clean.id)) {
+        validateAll([clean], snapshot.providerIds, snapshot.builtinProviders);
+      }
       if (snapshot.providerIds.has(clean.id)) {
         throw new HttpError(409, "conflict", "供应商已存在");
       }
       const knownKind = snapshot.kinds[clean.id];
       if (knownKind !== undefined) assertSameKind(clean.id, clean, knownKind);
-      const changed = new Set<string>();
-      if (clean.kind === "builtin") {
-        assertBuiltinKeyWritable(snapshot, clean.id);
-        validateAll([clean], snapshot.providerIds, snapshot.builtinProviders);
-        changed.add(clean.id);
-      }
-      return saveSnapshot(snapshot, [...snapshot.providers.map(keepBuiltinOverrides), clean], sources, [], changed);
+      return saveSnapshot(snapshot, [...snapshot.providers.map(keepBuiltinOverrides), clean], sources, [], false,
+        clean.kind === "builtin" ? [clean] : []);
     });
   }
 
@@ -963,7 +1027,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
 
       const clean = stripSources(provider);
       const old = snapshot.providers[index]!;
-      if (old.kind === "builtin") assertBuiltinKeyWritable(snapshot, id);
       assertSameKind(id, clean, old.kind);
       const newId = clean.id;
       const renaming = newId !== id;
@@ -979,17 +1042,8 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         );
       }
 
-      const changed = new Set<string>();
-      let replacement = clean;
-      if (clean.kind === "builtin") {
-        // 内置 PUT：省略 name/baseUrl 则保留原覆盖，显式传空字符串则清除。
-        // 请求里的 models/api/advanced 不参与更新；兼容已有表单提交的完整 DTO。
-        if ("models" in clean) {
-          replacement = { ...changedBuiltinOverrides(clean, old), apiKey: clean.apiKey };
-        }
-        validateAll([replacement], snapshot.providerIds, snapshot.builtinProviders, true);
-        changed.add(id);
-      }
+      // 省略 name/baseUrl 保留原覆盖；传空字符串清除。models/api/advanced 不参与更新。
+      const replacement = clean.kind === "builtin" ? builtinPatch(clean, snapshot.original[id]) : clean;
       const next = snapshot.providers.map((existing, current) =>
         (current === index ? replacement : keepBuiltinOverrides(existing)));
       // 改标识时把旧来源搬到新标识；请求里的 sources 继续保持新标识。
@@ -1001,7 +1055,8 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         next,
         sources,
         renaming ? [id] : [],
-        changed,
+        false,
+        clean.kind === "builtin" ? [{ ...replacement, apiKey: clean.apiKey }] : [],
       );
     });
   }
@@ -1017,36 +1072,24 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       assertUniqueProviderIds(clean);
       const nextIds = new Set(clean.map((provider) => provider.id));
       const removedIds = [...snapshot.providerIds].filter((id) => !nextIds.has(id));
-      for (const id of removedIds) {
-        if (resolveProviderKind(id, snapshot.kinds, snapshot.builtinProviders) === "builtin") {
-          assertBuiltinWritable(snapshot, id);
-        }
-      }
-      const existing = new Map(snapshot.providers.map((provider) => [provider.id, provider]));
-      const changed = new Set<string>();
+      const builtinRequests: ProviderWrite[] = [];
       const next = clean.map((provider) => {
-        const old = existing.get(provider.id);
-        if (old !== undefined || Object.hasOwn(snapshot.kinds, provider.id)) {
+        const exists = snapshot.providerIds.has(provider.id);
+        if (exists || Object.hasOwn(snapshot.kinds, provider.id)) {
           assertSameKind(provider.id, provider,
             resolveProviderKind(provider.id, snapshot.kinds, snapshot.builtinProviders));
         }
         if (provider.kind !== "builtin") return provider;
-        if (old === undefined) {
-          assertBuiltinKeyWritable(snapshot, provider.id);
-          validateAll([provider], snapshot.providerIds, snapshot.builtinProviders);
-          changed.add(provider.id);
+        if (!exists) {
+          builtinRequests.push(provider);
           return provider;
         }
-        const overrides = changedBuiltinOverrides(provider, old);
-        if (BUILTIN_OVERRIDE_KEYS.some((key) => overrides[key] !== undefined)) {
-          assertBuiltinKeyWritable(snapshot, provider.id);
-          const apiKey = overrides.apiKey ?? old.apiKey;
-          validateAll([{ ...overrides, apiKey }], snapshot.providerIds, snapshot.builtinProviders, true);
-          changed.add(provider.id);
-        }
-        return overrides;
+        const raw = snapshot.original[provider.id];
+        const patch = builtinPatch(provider, raw);
+        builtinRequests.push(patch);
+        return patch;
       });
-      return saveSnapshot(snapshot, next, sources, removedIds, changed, true);
+      return saveSnapshot(snapshot, next, sources, removedIds, true, builtinRequests);
     });
   }
 
@@ -1055,7 +1098,6 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const snapshot = readManagedSnapshot(revision);
       const index = snapshot.providers.findIndex((existing) => existing.id === id);
       if (index < 0) throw new HttpError(404, "not-found", "供应商不存在");
-      if (snapshot.providers[index]?.kind === "builtin") assertBuiltinWritable(snapshot, id);
       const next = snapshot.providers.filter((_, current) => current !== index).map(keepBuiltinOverrides);
       // 该供应商已删除，来源徽章也必须从 state 里剔除；其余 provider 保留。
       return saveSnapshot(snapshot, next, undefined, [id]);
@@ -1112,22 +1154,17 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const state = readStateFile(statePath);
       const previousRecord = getFileRecord(state, file);
       const previousKinds = getProviderKinds(state);
-      let written: WrittenProvider[] = [];
-      const kinds = Object.assign(Object.create(null) as Record<string, ProviderKind>, previousKinds);
-      try {
-        const parsed: unknown = JSON.parse(restoredText);
-        if (isRecord(parsed) && isRecord(parsed.providers)) {
-          const builtinProviders = loadBuiltinProviders();
-          for (const id of Object.keys(parsed.providers)) {
-            kinds[id] = resolveProviderKind(id, previousKinds, builtinProviders);
-          }
-        }
-        written = collectWrittenProviders(parsed, kinds);
-      } catch (error) {
-        if (!(error instanceof SyntaxError)) throw error;
-        // 非法备份仍按原文还原，getOverview 会报告 invalid。
-      }
       const previousText = readModelsText();
+      const original = providerEntries(parseBackupText(previousText));
+      const parsed = parseBackupText(restoredText);
+      const next = providerEntries(parsed);
+      const builtinProviders = loadBuiltinProviders();
+      const changed = gateBuiltinChanges(original, next, previousKinds, builtinProviders, { restoring: true });
+      const kinds: Record<string, ProviderKind> = Object.assign(Object.create(null), previousKinds);
+      for (const id of Object.keys(next)) {
+        kinds[id] = resolveProviderKind(id, previousKinds, builtinProviders);
+      }
+      const written = collectWrittenProviders(parsed, kinds, changed);
       // 备份原文不能重新序列化；有当前文件则先备份，以便回读失败时回滚。
       const beforeRestore = previousText === null
         ? null : backupModelsFile(file, backupDir, "before-restore", now());
@@ -1150,12 +1187,13 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         throw new HttpError(
           422,
           "readback-failed",
-          `回读失败：还原后的供应商 ${ids} 不可见（apiKey 为字面量）${detail}，已回滚到还原前的配置`,
+          `回读失败：还原后的供应商 ${ids} 不可见${detail}，已回滚到还原前的配置`,
           { providers: outcome.failures, missing: outcome.missing },
         );
       }
 
       const overview = await getOverview();
+      assertWrittenHash(hashText(restoredText));
       const warnings = unresolvedWarnings("已还原", outcome.unresolved, outcome.missing);
       if (warnings.length > 0) overview.warnings = [...(overview.warnings ?? []), ...warnings];
       return overview;

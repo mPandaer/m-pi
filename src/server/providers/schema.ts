@@ -443,6 +443,12 @@ export interface ValidateProviderOptions {
   updatingBuiltin?: boolean;
 }
 
+export function validateBuiltinApiKey(value: unknown): ValidationIssue[] {
+  return typeof value === "string" && value.trim() !== "" ? [] : [{
+    level: "error", path: "apiKey", message: "内置供应商的 API Key 不能为空；如需清除，请用「移除配置」",
+  }];
+}
+
 /** 保存前的本地校验；返回空数组表示可以写入。 */
 export function validateProviderConfig(
   provider: ProviderWrite,
@@ -463,9 +469,7 @@ export function validateProviderConfig(
   if (provider.kind === "builtin") {
     if (options.builtinProviders === undefined) error("id", "pi 内置目录不可用");
     else if (!options.builtinProviders.has(provider.id)) error("id", "pi 内置目录中没有该供应商");
-    if (typeof provider.apiKey !== "string" || provider.apiKey.trim() === "") {
-      error("apiKey", "内置供应商的 API Key 不能为空");
-    }
+    issues.push(...validateBuiltinApiKey(provider.apiKey));
     if (provider.name !== "" || !options.updatingBuiltin) validateProviderName(provider, error);
     if (provider.baseUrl !== undefined && (provider.baseUrl !== "" || !options.updatingBuiltin)) {
       validateBaseUrl(provider.baseUrl, error);
