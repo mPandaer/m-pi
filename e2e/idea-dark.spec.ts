@@ -416,10 +416,13 @@ for (const viewport of [{ width: 1280, height: 820 }, { width: 390, height: 780 
     const tooltip = page.getByRole("tooltip");
     await expect(tooltip).toBeVisible();
     const box = (await tooltip.boundingBox())!;
-    const composer = (await page.getByTestId("composer").boundingBox())!;
+    const ringBox = (await ring.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
     expect(box.y).toBeGreaterThanOrEqual(0);
-    expect(box.y + box.height).toBeLessThanOrEqual(composer.y + composer.height);
+    // 2px 容差只吸收亚像素舍入：tooltip 整体落在环形按钮所在行之上。
+    expect(box.y + box.height).toBeLessThanOrEqual(ringBox.y + 2);
+    // 零容差：tooltip 不得压住含环形按钮的输入行。
+    expect(box.y + box.height).toBeLessThanOrEqual(ringBox.y);
   });
 }
