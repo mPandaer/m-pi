@@ -218,8 +218,8 @@ v1 的「字段冲突就留空」在真实中转站上等于不填。改为：
 - 读 `<pi-ai>/dist/providers/data/.manifest.json` 校验 `schemaVersion`（当前 6，支持 6–7，其余报不支持），再读同目录 `*.json`。
 - 每个 provider 文件形状：`{ [api]: { "chat:<id>": Model, ... } }`。只取 `type === "chat"`（或 `type` 缺省）的条目。
 - **再叠一层 `models-store.json`**：pi 会把 pi.dev 下发的较新目录持久化到 `<agent-dir>/models-store.json`（如 `opencode-go` 带 `checkedAt`/`etag`）。先按供应商和原始模型 id 整条替换 bundled 条目，再按归一化 id 跨供应商计票；store 独有的供应商也算内置（标「来自更新目录」）。只读该文件，不写。
-- 内存缓存：按 `(install 目录, manifest mtime, models-store mtime)` 键控，进程重启即失效。
-- 失败（目录不存在、版本不支持、解析失败）：`ProvidersResponse.builtinCatalog` 返回 `{ available: false, reason }`，前端只隐藏内置分组并显示一行说明，不影响自定义供应商；此时**内置条目一律只读**（§9.3）。
+- 内存缓存：复用成功解析的结果前，核对解析后的安装目录、更新目录文件的路径与 mtime、manifest mtime，以及内置供应商文件名集合与各文件的 mtime。失败结果不缓存，下次读取重试。
+- 失败（目录不存在、版本不支持、解析失败或应载入的聊天条目结构损坏）：`ProvidersResponse.builtinCatalog` 返回 `{ available: false, reason }`，损坏的条目在原因中标明文件名。前端只隐藏内置分组并显示一行说明，不影响自定义供应商；此时**内置条目一律只读**（§9.3）。
 
 ### 9.2 供应商名与认证方式
 

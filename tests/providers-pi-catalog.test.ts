@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -173,7 +173,6 @@ describe("pi 内置目录", () => {
     expect(catalog.lookup("not-chat")).toEqual({ values: {}, ambiguous: false, ambiguousFields: [] });
 
     writeJson(join(data, "third.json"), { [openAi.api]: { [`chat:${model.id}`]: openAi } });
-    utimesSync(join(data, ".manifest.json"), 1000, 1000);
     expect(available(options).lookup(model.id)).toMatchObject({
       values: { contextWindow: 500_000 }, ambiguous: false, ambiguousFields: [],
     });
@@ -192,6 +191,59 @@ describe("pi 内置目录", () => {
     writeJson(manifest, { schemaVersion: 99 });
     utimesSync(manifest, 2000, 2000);
     expect(loadPiCatalog(options)).toMatchObject({ available: false });
+  });
+
+  it("不同代理共用发行目录时不会串用 mtime 相同的更新目录", () => {
+    const { options, root, release, store } = fixture();
+    const otherAgentDir = join(root, "other-agent");
+    mkdirSync(otherAgentDir);
+    const otherStore = join(otherAgentDir, "models-store.json");
+    writeJson(store, { zai: { models: [{ ...model, contextWindow: 200_000 }] } });
+    writeJson(otherStore, { zai: { models: [{ ...model, contextWindow: 300_000 }] } });
+    utimesSync(store, 1000, 1000);
+    utimesSync(otherStore, 1000, 1000);
+    const otherOptions = { piAgentDir: otherAgentDir, piInstallDir: release };
+    expect(available(options).lookup(model.id).values.contextWindow).toBe(200_000);
+    expect(available(otherOptions).lookup(model.id).values.contextWindow).toBe(300_000);
+    expect(available(options).lookup(model.id).values.contextWindow).toBe(200_000);
+  });
+
+  it("清单未变时也能发现内置文件被删除及恢复", () => {
+    const { options, data, manifest } = fixture();
+    const manifestMtimeMs = statSync(manifest).mtimeMs;
+    const providerPath = join(data, "zai.json");
+    expect(available(options).lookup(model.id).values.contextWindow).toBe(1_000_000);
+    rmSync(providerPath);
+    expect(loadPiCatalog(options)).toEqual({ available: false, reason: expect.stringContaining("zai.json") });
+    writeJson(providerPath, { [model.api]: { [`chat:${model.id}`]: { ...model, contextWindow: 300_000 } } });
+    expect(statSync(manifest).mtimeMs).toBe(manifestMtimeMs);
+    expect(available(options).lookup(model.id).values.contextWindow).toBe(300_000);
+  });
+
+  it("修复更新文件后即使 mtime 不变也会重试", () => {
+    const { options, store } = fixture();
+    writeFileSync(store, "[");
+    utimesSync(store, 1000, 1000);
+    expect(loadPiCatalog(options)).toEqual({ available: false, reason: expect.stringContaining("models-store.json") });
+    writeJson(store, { zai: { models: [{ ...model, contextWindow: 200_000 }] } });
+    utimesSync(store, 1000, 1000);
+    expect(available(options).lookup(model.id).values.contextWindow).toBe(200_000);
+  });
+
+  it.each([null, { id: 42 }, { id: model.id, type: 42 }])("内置 chat 条目格式错误（%j）时指出文件", (row) => {
+    const { options, data } = fixture();
+    writeJson(join(data, "zai.json"), { [model.api]: { [`chat:${model.id}`]: row } });
+    expect(loadPiCatalog(options)).toEqual({ available: false, reason: expect.stringMatching(/zai\.json.*格式无效/) });
+  });
+
+  it("更新目录损坏的聊天条目不会静默回退，非聊天条目仍被跳过", () => {
+    const { options, store } = fixture();
+    const embeddingModel = { id: model.id, type: "embedding" };
+    writeJson(store, { zai: { models: [embeddingModel] } });
+    expect(available(options).lookup(model.id).values.contextWindow).toBe(1_000_000);
+    writeJson(store, { zai: { models: [embeddingModel, { id: model.id }] } });
+    utimesSync(store, 1000, 1000);
+    expect(loadPiCatalog(options)).toEqual({ available: false, reason: expect.stringMatching(/models-store\.json.*格式无效/) });
   });
 
   it("已列出的文件缺失或更新文件解析失败时降级", () => {

@@ -28,9 +28,12 @@ const MANIFEST = ".manifest.json";
 const STORE = "models-store.json";
 
 const cache = new Map<string, {
+  manifestPath: string;
   manifestMtimeMs: number;
+  bundledMtimes: Map<string, number>;
+  storePath: string;
   storeMtimeMs: number | undefined;
-  load: PiCatalogLoad;
+  load: Extract<PiCatalogLoad, { available: true }>;
 }>();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -162,10 +165,17 @@ function readCost(raw: unknown): ModelCost | undefined {
   return { input, output, cacheRead, cacheWrite };
 }
 
-function readModel(raw: unknown, api?: string): PiCatalogModel | undefined {
-  if (!isRecord(raw) || (raw.type !== undefined && raw.type !== "chat")) return undefined;
+function readModel(raw: unknown, filename: string, api?: string): PiCatalogModel | undefined {
+  // 非聊天类型与损坏的模型行分别处理，不能把后者当作正常过滤。
+  const invalidRow = () => new Error(`pi 目录文件 ${filename} 的模型条目格式无效`);
+  if (!isRecord(raw)) throw invalidRow();
+  if (raw.type !== undefined) {
+    if (typeof raw.type !== "string" || raw.type.trim() === "") throw invalidRow();
+    if (raw.type !== "chat") return undefined;
+  }
   const modelApi = api ?? raw.api;
-  if (typeof raw.id !== "string" || raw.id === "" || typeof modelApi !== "string" || modelApi === "") return undefined;
+  if (typeof raw.id !== "string" || raw.id.trim() === "" || typeof modelApi !== "string" || modelApi.trim() === ""
+    || (raw.api !== undefined && (typeof raw.api !== "string" || raw.api.trim() === ""))) throw invalidRow();
   const model: PiCatalogModel = { id: raw.id, api: modelApi };
   if (typeof raw.name === "string") model.name = raw.name;
   if (typeof raw.baseUrl === "string") model.baseUrl = raw.baseUrl;
@@ -191,8 +201,12 @@ function readModel(raw: unknown, api?: string): PiCatalogModel | undefined {
   return model;
 }
 
-function readBundledProviders(dataDir: string, manifest: Record<string, unknown>): Map<string, PiCatalogProvider> {
-  const filenames = new Set(readdirSync(dataDir).filter(isProviderFile));
+function readBundledProviders(
+  dataDir: string,
+  manifest: Record<string, unknown>,
+  bundledFiles: Iterable<string>,
+): Map<string, PiCatalogProvider> {
+  const filenames = new Set(bundledFiles);
   // 清单列出的文件丢失时不能悄悄展示不完整的目录。
   if (isRecord(manifest.files)) {
     for (const filename of Object.keys(manifest.files).filter(isProviderFile)) filenames.add(filename);
@@ -205,7 +219,7 @@ function readBundledProviders(dataDir: string, manifest: Record<string, unknown>
       if (!isRecord(rows)) throw new Error(`pi 目录文件 ${filename} 的模型列表格式无效`);
       for (const [key, raw] of Object.entries(rows)) {
         if (!key.startsWith("chat:")) continue;
-        const model = readModel(raw, api);
+        const model = readModel(raw, filename, api);
         if (model !== undefined) models.push(model);
       }
     }
@@ -218,13 +232,23 @@ function isProviderFile(filename: string): boolean {
   return filename !== MANIFEST && basename(filename) === filename && filename.endsWith(".json");
 }
 
+function bundledFileMtimes(dataDir: string): Map<string, number> {
+  const files = new Map<string, number>();
+  for (const filename of readdirSync(dataDir).filter(isProviderFile)) {
+    const stat = statSync(join(dataDir, filename), { throwIfNoEntry: false });
+    if (!stat?.isFile()) throw new Error(`无法读取 pi 目录文件 ${filename}`);
+    files.set(filename, stat.mtimeMs);
+  }
+  return files;
+}
+
 function mergeStore(providers: Map<string, PiCatalogProvider>, storePath: string): string | undefined {
   let storeCheckedAt: number | undefined;
   for (const [id, entry] of Object.entries(readObject(storePath))) {
     if (!isRecord(entry) || !Array.isArray(entry.models)) throw new Error(`pi 更新目录 ${STORE} 的模型列表格式无效`);
     const storeModels: PiCatalogModel[] = [];
     for (const raw of entry.models) {
-      const model = readModel(raw);
+      const model = readModel(raw, STORE);
       if (model !== undefined) storeModels.push(model);
     }
     // 同一供应商的同一原始 id 整条替换，避免将旧数据计作冲突票。
@@ -257,47 +281,54 @@ function buildIndex(providers: PiCatalogProvider[]): Map<string, CatalogLookup> 
   return new Map([...votesById].map(([key, votes]) => [key, votes.finish()]));
 }
 
-function readCatalog(manifestPath: string, storePath?: string): PiCatalogLoad {
-  try {
-    const manifest = readObject(manifestPath);
-    if (manifest.schemaVersion !== 6 && manifest.schemaVersion !== 7) {
-      const version = typeof manifest.schemaVersion === "number" ? ` ${manifest.schemaVersion}` : "（缺失或无效）";
-      return { available: false, reason: `不支持的 pi 目录清单版本${version}` };
-    }
-    const providersById = readBundledProviders(dirname(manifestPath), manifest);
-    const storeCheckedAt = storePath === undefined ? undefined : mergeStore(providersById, storePath);
-    const providers = [...providersById.values()];
-    const index = buildIndex(providers);
-    return {
-      available: true,
-      ...(typeof manifest.generatedAt === "string" ? { generatedAt: manifest.generatedAt } : {}),
-      ...(storeCheckedAt === undefined ? {} : { storeCheckedAt }),
-      providers,
-      lookup(modelId) {
-        return index.get(normalizeModelId(modelId).key) ?? { values: {}, ambiguous: false, ambiguousFields: [] };
-      },
-    };
-  } catch (error) {
-    return { available: false, reason: `pi 内置目录不可用：${error instanceof Error ? error.message : "读取失败"}` };
+function readCatalog(manifestPath: string, bundledFiles: Iterable<string>, storePath?: string): PiCatalogLoad {
+  const manifest = readObject(manifestPath);
+  if (manifest.schemaVersion !== 6 && manifest.schemaVersion !== 7) {
+    const version = typeof manifest.schemaVersion === "number" ? ` ${manifest.schemaVersion}` : "（缺失或无效）";
+    return { available: false, reason: `不支持的 pi 目录清单版本${version}` };
   }
+  const providersById = readBundledProviders(dirname(manifestPath), manifest, bundledFiles);
+  const storeCheckedAt = storePath === undefined ? undefined : mergeStore(providersById, storePath);
+  const providers = [...providersById.values()];
+  const index = buildIndex(providers);
+  return {
+    available: true,
+    ...(typeof manifest.generatedAt === "string" ? { generatedAt: manifest.generatedAt } : {}),
+    ...(storeCheckedAt === undefined ? {} : { storeCheckedAt }),
+    providers,
+    lookup(modelId) {
+      return index.get(normalizeModelId(modelId).key) ?? { values: {}, ambiguous: false, ambiguousFields: [] };
+    },
+  };
 }
 
 export function loadPiCatalog(options: PiCatalogOptions): PiCatalogLoad {
-  const installDir = resolvePiInstallDir(options);
-  if (installDir === null) return { available: false, reason: "未找到包含内置目录的 pi 安装目录" };
+  const resolved = resolvePiInstallDir(options);
+  if (resolved === null) return { available: false, reason: "未找到包含内置目录的 pi 安装目录" };
+  let installDir = resolved;
   try {
-    const manifestPath = join(providerDataDir(installDir), MANIFEST);
-    const storePath = join(options.piAgentDir, STORE);
+    installDir = realpathSync(resolved);
+    const dataDir = providerDataDir(installDir);
+    const manifestPath = join(dataDir, MANIFEST);
+    const agentStorePath = resolve(options.piAgentDir, STORE);
     const manifestMtimeMs = statSync(manifestPath).mtimeMs;
-    const storeMtimeMs = statSync(storePath, { throwIfNoEntry: false })?.mtimeMs;
+    const storeMtimeMs = statSync(agentStorePath, { throwIfNoEntry: false })?.mtimeMs;
+    const storePath = storeMtimeMs === undefined ? agentStorePath : realpathSync(agentStorePath);
+    const bundledMtimes = bundledFileMtimes(dataDir);
     const cached = cache.get(installDir);
-    if (cached !== undefined && cached.manifestMtimeMs === manifestMtimeMs && cached.storeMtimeMs === storeMtimeMs) {
+    if (cached !== undefined
+        && cached.manifestPath === manifestPath && cached.manifestMtimeMs === manifestMtimeMs
+        && cached.storePath === storePath && cached.storeMtimeMs === storeMtimeMs
+        && cached.bundledMtimes.size === bundledMtimes.size
+        && [...bundledMtimes].every(([file, mtime]) => cached.bundledMtimes.get(file) === mtime)) {
       return cached.load;
     }
-    const load = readCatalog(manifestPath, storeMtimeMs === undefined ? undefined : storePath);
-    cache.set(installDir, { manifestMtimeMs, storeMtimeMs, load });
+    cache.delete(installDir);
+    const load = readCatalog(manifestPath, bundledMtimes.keys(), storeMtimeMs === undefined ? undefined : agentStorePath);
+    if (load.available) cache.set(installDir, { manifestPath, manifestMtimeMs, bundledMtimes, storePath, storeMtimeMs, load });
     return load;
-  } catch {
-    return { available: false, reason: "无法读取 pi 内置目录清单或更新目录的文件属性" };
+  } catch (error) {
+    cache.delete(installDir);
+    return { available: false, reason: `pi 内置目录不可用：${error instanceof Error ? error.message : "读取失败"}` };
   }
 }
