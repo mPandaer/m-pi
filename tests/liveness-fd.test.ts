@@ -99,6 +99,42 @@ test("helper 在保活状态不变时上报名单变更，并在 session_shutdow
   ]);
 });
 
+test("helper 收到真实的 async-complete 事件时移除工作流子代理，无需 stopped", () => {
+  const result = runPi(["--input-type=module", "-e", helperScript + `
+    await new Promise(setImmediate);
+    const child = { runId: "workflow-1", childId: "review", workflowKey: "review", childRunId: "run-1", agent: "reviewer", status: "started" };
+    emit("subagent:child-status", child);
+    emit("subagent:async-complete", { id: "run-1", runId: "run-1", asyncDir: "/tmp/run-1", agent: "reviewer", mode: "single", state: "complete", parentWorkflowRunId: "workflow-1", awaitedByWorkflow: true });
+    emit("subagent:child-status", child);
+  `], "pipe");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(result.output[3].trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+    idleFrame,
+    { ...idleFrame, agents: [{ id: "workflow-1:review", agent: "reviewer" }] },
+    idleFrame,
+  ]);
+});
+
+test("helper 的工作流公告和前台 lifecycle 不会在 FD 3 重复上报同一子代理", () => {
+  const result = runPi(["--input-type=module", "-e", helperScript + `
+    await new Promise(setImmediate);
+    emit("subagent:child-status", { runId: "workflow-1", childId: "review", workflowKey: "review", childRunId: "run-1", agent: "reviewer", status: "started" });
+    const lifecycle = { id: "run-1", parentWorkflowRunId: "workflow-1", workflowKey: "review", agent: "reviewer", description: "检查" };
+    emit("task:subagent:lifecycle", { ...lifecycle, status: "started" });
+    emit("task:subagent:lifecycle", { ...lifecycle, status: "completed" });
+  `], "pipe");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toBe("");
+  const frames = result.output[3].trim().split("\n").map((line) => JSON.parse(line));
+  expect(frames[0]).toEqual(idleFrame);
+  expect(frames[1]).toEqual({ ...idleFrame, agents: [{ id: "workflow-1:review", agent: "reviewer" }] });
+  expect(frames.every(({ agents }) => agents.length <= 1)).toBe(true);
+  expect(frames.at(-1)).toEqual(idleFrame);
+});
+
 test("helper 的探针回复和异步忙碌提示携带同一份名单", async () => {
   const child = spawn(process.execPath, ["--input-type=module", "-e", helperScript + `
     await new Promise(setImmediate);

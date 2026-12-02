@@ -107,6 +107,7 @@ export default function (pi) {
       });
       const unsubscribeLifecycle = updateRoster("task:subagent:lifecycle", roster.applyLifecycle);
       const unsubscribeChildStatus = updateRoster("subagent:child-status", roster.applyChildStatus);
+      const unsubscribeAsyncComplete = updateRoster("subagent:async-complete", roster.applyAsyncComplete);
       // 捕捉两次定时采样之间启动并完成的异步任务。
       const unsubscribeAsyncStarted = pi.events.on("subagent:async-started", () => {
         if (channel.sample === sample) channel.report("busy");
@@ -114,6 +115,7 @@ export default function (pi) {
       release = () => {
         unsubscribeLifecycle();
         unsubscribeChildStatus();
+        unsubscribeAsyncComplete();
         unsubscribeAsyncStarted();
         roster.clear();
         if (channel.sample !== sample) return;

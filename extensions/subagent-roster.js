@@ -4,47 +4,80 @@ const MAX_NAME_LENGTH = 40;
 const MAX_ID_LENGTH = 200;
 
 const isNonEmptyString = (value) => typeof value === "string" && value.length > 0;
+const isId = (value) => isNonEmptyString(value) && value.length <= MAX_ID_LENGTH;
 const isOptionalString = (value) => value == null || typeof value === "string";
 
 export function createSubagentRoster(options = {}) {
   const now = options.now ?? Date.now;
   const entries = new Map();
+  // null 表示该次运行已结束：pi-subagents 可能随后从 events.jsonl 再转发 started。
+  const workflowKeysByChildRunId = new Map();
 
-  function upsert(id, agent, label) {
+  function upsert(id, agent, label, childRunId) {
+    const previous = entries.get(id);
+    const uncorrelated = childRunId !== undefined && childRunId !== id ? entries.get(childRunId) : undefined;
+    if (uncorrelated) entries.delete(childRunId);
+    const sameRun = previous?.childRunId === undefined || previous.childRunId === childRunId;
     entries.set(id, {
       info: { id, agent: agent.slice(0, MAX_NAME_LENGTH), ...(label == null ? {} : { label }) },
-      startedAt: entries.get(id)?.startedAt ?? now(),
+      startedAt: (sameRun ? previous?.startedAt : undefined) ?? uncorrelated?.startedAt ?? now(),
+      childRunId,
     });
+  }
+
+  function finishWorkflowChild(childRunId, key) {
+    if (childRunId !== undefined) workflowKeysByChildRunId.set(childRunId, null);
+    const entry = entries.get(key);
+    if (key !== undefined && (entry?.childRunId === undefined || entry.childRunId === childRunId)) entries.delete(key);
   }
 
   function applyLifecycle(payload) {
     if (payload === null || typeof payload !== "object") return;
-    const { id, status, agent, description } = payload;
-    if (!isNonEmptyString(id) || id.length > MAX_ID_LENGTH || !isOptionalString(agent) || !isOptionalString(description)) return;
+    const { id, status, agent, description, parentWorkflowRunId, workflowKey } = payload;
+    if (!isId(id) || !isOptionalString(agent) || !isOptionalString(description)) return;
+    const knownKey = workflowKeysByChildRunId.get(id);
+    if (knownKey === null) return;
+    const key = knownKey ?? (isId(parentWorkflowRunId) && isNonEmptyString(workflowKey) ? `${parentWorkflowRunId}:${workflowKey}` : undefined);
+    if (key !== undefined && !isId(key)) return;
     if (status === "started" && isNonEmptyString(agent)) {
-      upsert(id, agent, description);
+      if (key !== undefined) workflowKeysByChildRunId.set(id, key);
+      upsert(key ?? id, agent, description, key === undefined ? undefined : id);
     } else if (status === "completed" || status === "failed" || status === "aborted") {
-      entries.delete(id);
+      if (key === undefined) entries.delete(id);
+      else finishWorkflowChild(id, key);
     }
   }
 
   function applyChildStatus(payload) {
     if (payload === null || typeof payload !== "object") return;
-    const { runId, childId, status, agent, label } = payload;
-    if (!isNonEmptyString(runId) || !isNonEmptyString(childId) || !isOptionalString(agent) || !isOptionalString(label)) return;
-    const id = `${runId}:${childId}`;
-    if (id.length > MAX_ID_LENGTH) return;
+    const { runId, childId, status, agent, label, childRunId, workflowKey } = payload;
+    if (!isId(runId) || !isNonEmptyString(childId) || !isOptionalString(agent) || !isOptionalString(label)) return;
+    const key = `${runId}:${isNonEmptyString(workflowKey) ? workflowKey : childId}`;
+    if (!isId(key)) return;
+    const actualRunId = isId(childRunId) ? childRunId : entries.get(key)?.childRunId;
+    if (workflowKeysByChildRunId.get(actualRunId) === null) return;
     const name = label ?? agent ?? childId;
     if ((status === "started" || status === "stopping") && isNonEmptyString(name)) {
-      upsert(id, name, label);
+      if (actualRunId !== undefined) workflowKeysByChildRunId.set(actualRunId, key);
+      upsert(key, name, label, actualRunId);
     } else if (status === "stopped") {
-      entries.delete(id);
+      finishWorkflowChild(actualRunId, key);
     }
+  }
+
+  function applyAsyncComplete(payload) {
+    if (payload === null || typeof payload !== "object") return;
+    const { id, runId, parentWorkflowRunId } = payload;
+    const childRunId = isId(runId) ? runId : id;
+    if (!isId(childRunId)) return;
+    const key = workflowKeysByChildRunId.get(childRunId);
+    if (key !== null && (key !== undefined || isId(parentWorkflowRunId))) finishWorkflowChild(childRunId, key);
   }
 
   return {
     applyLifecycle,
     applyChildStatus,
+    applyAsyncComplete,
     beginJob() {},
     refreshJob() {},
     endJob() {},
@@ -52,6 +85,9 @@ export function createSubagentRoster(options = {}) {
       .sort((a, b) => a.startedAt - b.startedAt)
       .slice(-MAX_AGENTS)
       .map(({ info }) => ({ ...info })),
-    clear: () => entries.clear(),
+    clear() {
+      entries.clear();
+      workflowKeysByChildRunId.clear();
+    },
   };
 }

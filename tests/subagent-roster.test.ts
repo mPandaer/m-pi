@@ -24,6 +24,44 @@ it("child-status 以 runId:childId 去重且幂等，stopping 仍在名单里", 
   expect(roster.list()).toEqual([]);
 });
 
+it.each([true, false])("工作流的 lifecycle 与 child-status 合并（lifecycle 先到：%s）", (lifecycleFirst) => {
+  const roster = createSubagentRoster();
+  const lifecycle = { id: "run-1", parentWorkflowRunId: "workflow-1", workflowKey: "review", agent: "reviewer" };
+  const child = { runId: "workflow-1", childId: "review", workflowKey: "review", childRunId: "run-1", agent: "reviewer" };
+  const startLifecycle = () => roster.applyLifecycle({ ...lifecycle, status: "started" });
+  const announceChild = () => roster.applyChildStatus({ ...child, status: "started" });
+  const order = lifecycleFirst ? [startLifecycle, announceChild] : [announceChild, startLifecycle];
+  for (const start of order) {
+    start();
+    expect(roster.list()).toEqual([{ id: "workflow-1:review", agent: "reviewer" }]);
+  }
+  roster.applyLifecycle({ ...lifecycle, status: "completed" });
+  announceChild(); // pi-subagents 会从 events.jsonl 再转发一次 started。
+  expect(roster.list()).toEqual([]);
+});
+
+it("async-complete 只结束对应的工作流子代理，不影响其他工作流的同名步骤", () => {
+  const roster = createSubagentRoster();
+  const child = { runId: "workflow-1", childId: "review", workflowKey: "review", childRunId: "run-1", agent: "reviewer", status: "started" };
+  roster.applyChildStatus(child);
+  roster.applyChildStatus({ ...child, runId: "workflow-2", childRunId: "run-2" });
+  roster.applyAsyncComplete({ id: "run-1", runId: "run-1", parentWorkflowRunId: "workflow-1", state: "complete" });
+  roster.applyChildStatus(child);
+  expect(roster.list()).toEqual([{ id: "workflow-2:review", agent: "reviewer" }]);
+});
+
+it("延迟的工作流公告不让已完成的 childRunId 复活，重跑同一步仍可正常上报", () => {
+  const roster = createSubagentRoster();
+  const child = { runId: "workflow-1", childId: "review", workflowKey: "review", childRunId: "run-1", agent: "reviewer", status: "started" };
+  const complete = { runId: "run-1", parentWorkflowRunId: "workflow-1", state: "complete" };
+  roster.applyAsyncComplete(complete);
+  roster.applyChildStatus(child);
+  expect(roster.list()).toEqual([]);
+  roster.applyChildStatus({ ...child, childRunId: "run-2" });
+  roster.applyAsyncComplete(complete);
+  expect(roster.list()).toEqual([{ id: "workflow-1:review", agent: "reviewer" }]);
+});
+
 it("child-status 名字依次取 label、agent、childId，截断到 40 字符", () => {
   const roster = createSubagentRoster();
   const childId = "child".repeat(10);
