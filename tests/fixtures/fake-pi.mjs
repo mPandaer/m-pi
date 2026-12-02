@@ -179,7 +179,22 @@ if (socket) {
       return {};
     }
   };
-  socket.write(JSON.stringify({ version: 1, status: sample().status ?? "idle" }) + "\n");
+  let lastPublished;
+  const publish = ({ status, agents }, id, reply = status ?? "idle") => {
+    if (socket.destroyed) return;
+    const payload = { version: 1, status: reply, agents: Array.isArray(agents) ? agents : [] };
+    const key = JSON.stringify(payload);
+    // 回复必须发出；定时帧按最后一次发布的状态和名单去重，不比较探针 id。
+    if (id === undefined && key === lastPublished) return;
+    lastPublished = key;
+    socket.write((id === undefined ? key : JSON.stringify({ ...payload, id })) + "\n");
+  };
+  publish(sample());
+  if (scenario.livenessIntervalMs > 0) {
+    const timer = setInterval(() => publish(sample()), scenario.livenessIntervalMs);
+    timer.unref();
+    socket.once("close", () => clearInterval(timer));
+  }
   let input = "";
   socket.setEncoding("utf8").on("data", (chunk) => {
     input += chunk;
@@ -187,10 +202,10 @@ if (socket) {
     input = lines.pop();
     for (const line of lines) {
       const { id } = JSON.parse(line);
-      const { status = "idle", reply = status, delay = 0 } = sample();
+      const { reply, delay = 0 } = sample();
       if (scenario.livenessCallsFile) appendFileSync(scenario.livenessCallsFile, "probe\n");
       if (reply === "missing") continue;
-      const respond = () => socket.write(JSON.stringify({ version: 1, id, status: reply }) + "\n");
+      const respond = () => publish(sample(), id, reply);
       if (delay > 0) setTimeout(respond, delay);
       else respond();
     }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ChatEntry, CommandInfo, ContextUsage, SessionStatus } from "@shared/session.js";
+import type { ChatEntry, CommandInfo, ContextUsage, SessionStatus, SubagentInfo } from "@shared/session.js";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import { useScrollActivity } from "../hooks/useScrollActivity.js";
 import { useAutoScroll } from "../hooks/useAutoScroll.js";
@@ -13,6 +13,7 @@ import type { StopStatus } from "../store/session.js";
 import { ChatRowView } from "./ChatEntryView.js";
 import { Composer } from "./Composer.js";
 import { PathFloat } from "./PathFloat.js";
+import { SubagentActivity } from "./SubagentActivity.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 import { VirtualEntries, VIRTUAL_THRESHOLD } from "./VirtualEntries.js";
 import type { VirtualEntriesController } from "./VirtualEntries.js";
@@ -38,6 +39,8 @@ export interface ChatViewProps {
   onOpenModel?: (anchor?: ModelAnchor, section?: "models") => void;
   onOpenThinking?: (anchor?: ModelAnchor) => void;
   contextUsage?: ContextUsage | null;
+  /** 会话内正在运行的子代理；缺省或空名单时输入区上方不占位。 */
+  subagents?: readonly SubagentInfo[];
   /** 当前会话的停止状态；`null` 表示没有待确认的停止请求。 */
   stopStatus?: StopStatus | null;
   /** 连接是否可用；不可用时禁用发送与停止。 */
@@ -60,6 +63,7 @@ export function ChatView({
   onOpenModel,
   onOpenThinking,
   contextUsage,
+  subagents,
   stopStatus = null,
   connected = true,
 }: ChatViewProps) {
@@ -242,6 +246,11 @@ export function ChatView({
       {onSend === undefined ? null : (
         <div className="border-t border-[var(--mpi-border)] bg-[var(--mpi-canvas)] px-[calc(1rem+var(--mpi-chat-gutter,0px))]">
           <div data-testid="composer-column" className="mx-auto w-full max-w-[var(--mpi-content-width)]">
+            {subagents === undefined || subagents.length === 0 ? null : (
+              // 展开态是行的本地状态；换会话必须重挂，不能沿用上一个会话的展开选择。
+              // key 与同级的 Composer 区分，避免同一父级下重复 key。
+              <SubagentActivity key={`subagents:${sessionId}`} subagents={subagents} />
+            )}
             <Composer
               key={sessionId}
               sessionId={sessionId}

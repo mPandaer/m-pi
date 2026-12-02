@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -77,6 +77,7 @@ const scenario = {
   // 让假 pi 像真实 pi 一样把这一轮的会话条目落进会话文件：停止后重开能重建历史。
   persistHistory: true,
   historyDir: fakeSessionDir,
+  livenessFile: join(tempDir, "liveness.json"),
   state: {
     sessionFile: join(tempDir, "m-pi-e2e-session.jsonl"),
     leafId: null,
@@ -456,8 +457,6 @@ const dbPath = join(dbDir, "m-pi.db");
 const scenarioPath = join(tempDir, "scenario.json");
 const agentDir = join(tempDir, "agent");
 mkdirSync(agentDir, { recursive: true });
-writeFileSync(scenarioPath, `${JSON.stringify(scenario, null, 2)}\n`);
-
 const installRoot = join(agentDir, "install");
 const piVersion = "1.7.0";
 const dataDir = join(installRoot, "releases", piVersion, "node_modules/@earendil-works/pi-ai/dist/providers/data");
@@ -477,6 +476,19 @@ writeFileSync(join(agentDir, "models-store.json"), JSON.stringify({
   opencode: { models: [{ ...opencodeModel, name: "E2E OpenCode 更新模型" }] },
 }));
 
+function writeScenario(livenessIntervalMs = 0): void {
+  writeFileSync(scenarioPath, `${JSON.stringify({ ...scenario, livenessIntervalMs }, null, 2)}\n`);
+}
+writeScenario();
+const defaultSubagents = ["explorer", "reviewer"];
+function writeSubagentRoster(agents: string[]): void {
+  const temp = `${scenario.livenessFile}.tmp`;
+  writeFileSync(temp, `${JSON.stringify({
+    [scenario.state.sessionId]: { status: "idle", agents: agents.map((agent, index) => ({ id: `a${index + 1}`, agent })) },
+  })}\n`);
+  renameSync(temp, scenario.livenessFile);
+}
+writeSubagentRoster(defaultSubagents);
 // 预置空的 models.dev 目录缓存，让拉取模型不依赖外网（缺失字段按 pi 默认补齐）。
 mkdirSync(join(dbDir, "cache"), { recursive: true });
 writeFileSync(
@@ -525,8 +537,8 @@ const manager = createSessionManager({
   config,
   db,
   now: () => Date.now(),
-  // 浏览器用例不测保活。即使从 m-pi 的 pi 会话启动，也剔除假 pi 的保活开关。
-  launcher: { path: "/usr/bin/env", args: ["-u", "M_PI_LIVENESS_FD", process.execPath, FAKE_PI, scenarioPath] },
+  // 保留会话进程的保活通道，浏览器用例通过它接收子代理名单。
+  launcher: { path: process.execPath, args: [FAKE_PI, scenarioPath] },
 });
 manager.markInterruptedOnStartup();
 // 探针伪造为「读临时 models.json」：保存回读能看见刚写入的供应商，
@@ -565,6 +577,24 @@ app.post<{ Params: { id: string; gate: string } }>("/api/_e2e/release/:id/:gate"
   if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume", "reconnect", "reconnect-final", "threshold", "threshold-next"].includes(gate)) return reply.code(400).send();
   writeFileSync(join(fakeSessionDir, `${id}.jsonl.${gate}.release`), "");
   return { released: true };
+});
+
+app.post<{ Params: { roster: string } }>("/api/_e2e/subagents/:roster", async (request, reply) => {
+  switch (request.params.roster) {
+    case "start":
+      // 只有子代理用例创建的进程按生产 helper 的节奏重读名单。
+      writeScenario(1000);
+      writeSubagentRoster(defaultSubagents);
+      break;
+    case "reset":
+      writeScenario();
+      writeSubagentRoster(defaultSubagents);
+      break;
+    case "complete": writeSubagentRoster([]); break;
+    case "wide": writeSubagentRoster(["explorer", "reviewer", "implementation-builder", "regression-checker", "documentation-writer"]); break;
+    default: return reply.code(400).send();
+  }
+  return { updated: true };
 });
 
 const upstream = createServer((request, response) => {

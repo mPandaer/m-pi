@@ -630,13 +630,18 @@ it("空闲超时的会话即使未超过上限也会关闭，运行中的不关"
   }
 });
 
-function backgroundContext(managerOptions: Record<string, unknown> = {}) {
+function backgroundContext(
+  managerOptions: Record<string, unknown> = {},
+  livenessIntervalMs = 0,
+  configOptions: Record<string, unknown> = {},
+) {
   const fixtureDir = mkdtempSync(join(tmpdir(), "m-pi-liveness-"));
   const livenessFile = join(fixtureDir, "state.json");
   const livenessCallsFile = join(fixtureDir, "calls.log");
   const ctx = context({
-    scenario: { livenessFile, livenessCallsFile, state: { sessionFile: join(fixtureDir, "s.jsonl") } },
+    scenario: { livenessFile, livenessCallsFile, livenessIntervalMs, state: { sessionFile: join(fixtureDir, "s.jsonl") } },
     managerOptions: { sweepIntervalMs: 0, ...managerOptions },
+    configOptions,
   });
   return {
     ...ctx,
@@ -650,6 +655,79 @@ function backgroundContext(managerOptions: Record<string, unknown> = {}) {
     },
   };
 }
+
+it("名单随 state.patch 推送，进程退出后清空", async () => {
+  const ctx = backgroundContext({}, 50);
+  const patches: Partial<SessionState>[] = [];
+  const unsubscribe = ctx.manager.subscribe((event) => {
+    if (event.type !== "ops") return;
+    for (const op of event.ops) {
+      if (op.op === "state.patch") patches.push(op.state);
+    }
+  });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const agents = [{ id: "a1", agent: "explorer" }, { id: "a2", agent: "reviewer" }];
+    ctx.setWork({ [id]: { status: "idle", agents } });
+    await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual(agents));
+    expect(patches.at(-1)?.subagents).toEqual(agents);
+
+    ctx.setWork({ [id]: { status: "idle", agents: [] } });
+    await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual([]));
+    expect(patches.at(-1)?.subagents).toEqual([]);
+
+    // 持久化会话，并让进程在名单非空时退出，验证关闭本身可以清空名单。
+    await ctx.manager.prompt(id, "保留会话");
+    ctx.setWork({ [id]: { status: "idle", agents } });
+    await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual(agents));
+    await ctx.manager.closeSession(id);
+    expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual([]);
+    expect(patches.at(-1)?.subagents).toEqual([]);
+
+    ctx.setWork({});
+    expect((await ctx.manager.open(id)).state.subagents).toEqual([]);
+  } finally {
+    unsubscribe();
+    await ctx.cleanup();
+  }
+});
+
+it("protectBackgroundWork 开启时仍看到子代理名单", async () => {
+  const ctx = backgroundContext({}, 50, { protectBackgroundWork: true });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    ctx.setWork({ [id]: { status: "idle", agents: [{ id: "a1", agent: "explorer" }] } });
+    await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toHaveLength(1));
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+it("延迟保活探针回复不回退定时帧已更新的子代理名单", async () => {
+  const ctx = backgroundContext({ maxOpenProcesses: 0 }, 50);
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const before = [{ id: "a1", agent: "explorer" }];
+    const after = [{ id: "a2", agent: "reviewer" }];
+    ctx.setWork({ [id]: { status: "busy", agents: before, delay: 350 } });
+    await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual(before));
+
+    let probeFinished = false;
+    const sweep = ctx.manager.sweepIdleSessions().finally(() => { probeFinished = true; });
+    try {
+      await vi.waitFor(() => expect(ctx.probed()).toBe("probe\n"), { interval: 10 });
+      ctx.setWork({ [id]: { status: "busy", agents: after } });
+      await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual(after), { interval: 10 });
+      // 名单必须先由定时帧更新，而不是由延迟回复更新。
+      expect(probeFinished).toBe(false);
+    } finally {
+      await sweep;
+    }
+    expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual(after);
+  } finally {
+    await ctx.cleanup();
+  }
+});
 
 it("后台工作结束后重新累计空闲时间", async () => {
   let now = NOW;

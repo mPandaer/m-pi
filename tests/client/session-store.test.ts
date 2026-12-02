@@ -229,6 +229,31 @@ it("session.invalidate 标记 stale，可见会话立即 resync", () => {
   expect(sent).toContainEqual({ type: "resync", sessionId: "s1", knownRevision: 1 });
 });
 
+it.each(["process-closed", "view-rebuilt"] as const)("%s 失效只清掉名单，完整快照恢复名单", (reason) => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  store.setState({ connection: "open" });
+  const snapshot = makeSnapshotWithTurn("completed");
+  const agents = [{ id: "a1", agent: "explorer" }];
+  snapshot.state.subagents = agents;
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...snapshot });
+
+  const token = reason === "view-rebuilt" ? { token: 2 } : {};
+  store.getState().handleMessage({ type: "session.invalidate", sessionId: "s1", reason, ...token });
+
+  expect(store.getState().views.get("s1")).toMatchObject({
+    status: "stale",
+    entries: snapshot.entries,
+    state: { subagents: [] },
+  });
+  expect(sent).toContainEqual({ type: "resync", sessionId: "s1", ...token });
+
+  store.getState().handleMessage({
+    type: "snapshot", protocolVersion: 2, ...snapshot, revision: 2,
+  });
+  expect(store.getState().views.get("s1")).toMatchObject({ status: "synced", state: { subagents: agents } });
+});
+
 it("热会话最多 5 个，优先淘汰非 running 的最久未用", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);

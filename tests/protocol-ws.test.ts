@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { insertProject } from "../src/server/repositories/projects.js";
@@ -251,6 +252,48 @@ it("高水位暂停后，链路恢复时定时器补发排队补丁", async () =
   expect(patch.sessionId).toBe(session.id);
   await server.close();
   await ctx.close();
+});
+
+it("关闭会话时即使出站队列拥塞也通知客户端清除名单，重同步不重启进程", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-close-roster-"));
+  const livenessFile = join(dir, "liveness.json");
+  const agents = [{ id: "a1", agent: "explorer" }];
+  writeFileSync(livenessFile, JSON.stringify({ "close-roster": { status: "idle", agents } }));
+  let buffered = 0;
+  const callsFile = join(dir, "calls.log");
+  const base = recordedScenario(dir, callsFile);
+  const { ctx, server, socket, session } = await setup({
+    scenario: { ...base, livenessFile, state: { ...base.state, sessionId: "close-roster" } },
+    outboundOptions: { bufferedAmount: () => buffered },
+  });
+  try {
+    socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+    const before = await nextOfType(socket, "snapshot");
+    expect(before.state.subagents).toEqual(agents);
+
+    buffered = 2 * 1024 * 1024;
+    socket.send(JSON.stringify({ type: "closeSession", sessionId: session.id }));
+    const received = [];
+    for (;;) {
+      const frame = await nextMessageWithin(socket, 1_000);
+      if (frame === null || frame.type === "sessionsChanged") break;
+      received.push(frame);
+    }
+    expect(received).toContainEqual({ type: "session.invalidate", sessionId: session.id, reason: "process-closed" });
+    expect(received.some((frame) => frame.type === "patch")).toBe(false);
+
+    const callsAfterClose = readFileSync(callsFile, "utf8");
+    socket.send(JSON.stringify({ type: "resync", sessionId: session.id, knownRevision: before.revision }));
+    buffered = 0;
+    const after = await nextOfType(socket, "snapshot");
+    expect(after.state.subagents).toEqual([]);
+    expect(after.entries).toEqual(before.entries);
+    expect(readFileSync(callsFile, "utf8")).toBe(callsAfterClose);
+  } finally {
+    await server.close();
+    await ctx.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it("队列溢出时发 invalidate，resync 后重新拿到 snapshot", async () => {

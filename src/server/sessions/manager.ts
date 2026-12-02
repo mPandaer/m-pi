@@ -15,6 +15,7 @@ import {
   type PatchOp,
   type SessionSnapshot,
   type SessionState,
+  type SubagentInfo,
 } from "../../shared/session.js";
 import { DEFAULT_SESSION_TITLE, isUnread, type SessionSummary } from "../../shared/types.js";
 import type { Config, NewSessionDefaults } from "../config.js";
@@ -155,6 +156,7 @@ interface RpcSession {
   hasReloadHelper: boolean;
   /** 最近一次成功解析的上下文占用；从未取到时不设置。 */
   contextUsage?: ContextUsage | null;
+  subagents?: SubagentInfo[];
   statsRequest?: { proc: PiProcess; promise: Promise<UnknownRecord> };
   statsInFlight?: boolean;
   statsDirty?: boolean;
@@ -371,6 +373,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       error: view.error,
       needsAction: view.pendingExtensions.length > 0,
       contextUsage: session.contextUsage ?? null,
+      subagents: session.subagents ?? [],
     };
     return session.state;
   };
@@ -633,6 +636,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     // 进程已退出：停止请求不可能再收到 pi 的确认。
     session.stopWait?.();
     session.stopWait = undefined;
+    session.subagents = [];
     // 进程退出时保留正在生成的半截正文。
     session.pendingOps.push(...finalizePending(session.view, true));
     stopFlusher(session);
@@ -698,7 +702,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       sessionArgs,
       logPath: join(config.logDir, `${session.id}.log`),
       agentDir: config.piAgentDir,
-      livenessClock: titleOnly || config.protectBackgroundWork ? undefined : now,
+      livenessClock: titleOnly ? undefined : now,
       onLine: (line) => {
         if (titleOnly || session.proc !== proc) return;
         const decoded = decodeLine(line);
@@ -732,6 +736,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           reason: closeReasons.get(proc) ?? null, code, signal,
         }));
       });
+    }
+    if (proc.liveness !== undefined) {
+      proc.liveness.onAgents = (agents) => {
+        if (session.proc !== proc) return;
+        if (JSON.stringify(session.subagents ?? []) === JSON.stringify(agents)) return;
+        session.subagents = agents;
+        emitOps(session, true);
+      };
     }
     session.proc = proc;
     return proc;
@@ -1027,6 +1039,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     session.proc = undefined;
     session.closing = false;
     session.closeAbandoned = false;
+    session.subagents = [];
     stopFlusher(session);
     if (proc !== undefined && closeReasons.get(proc) === "rename_finished") return;
     // 关闭窗口里扩展仍可能启动一轮运行。只有实际退出后才发布轮次终态。

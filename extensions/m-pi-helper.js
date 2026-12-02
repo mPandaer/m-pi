@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
 import { Socket } from "node:net";
+import { join } from "node:path";
+import { createSubagentRoster } from "./subagent-roster.js";
 
+const JOB_REFRESH_MS = 1000;
+const JOBS_CHANGED_COALESCE_MS = 250;
 const registryKey = Symbol.for("@agegr/pi-web/session-liveness/v1");
 const channelKey = Symbol.for("m-pi/session-liveness-channel/v1");
 
@@ -15,21 +20,22 @@ function livenessChannel() {
     globalThis[channelKey] = null;
     return null;
   }
-  const channel = { sample: undefined, publish: undefined, report: undefined };
-  const send = (message) => {
-    if (socket.writable) socket.write(JSON.stringify({ version: 1, ...message }) + "\n");
+  const channel = { sample: undefined, roster: undefined, publish: undefined, report: undefined };
+  const send = (frame) => {
+    if (socket.writable) socket.write(JSON.stringify(frame) + "\n");
   };
-  let lastStatus;
+  let lastKey;
   channel.report = (status) => {
-    if (status === lastStatus) return;
-    lastStatus = status;
-    send({ status });
+    const agents = channel.roster?.list() ?? [];
+    const frame = { version: 1, status, agents };
+    const key = status + JSON.stringify(agents);
+    if (key !== lastKey) {
+      lastKey = key;
+      send(frame);
+    }
+    return frame;
   };
-  channel.publish = () => {
-    const status = channel.sample?.() ?? "unknown";
-    channel.report(status);
-    return status;
-  };
+  channel.publish = () => channel.report(channel.sample?.() ?? "unknown");
   let pending = "";
   socket.setEncoding("utf8").on("data", (chunk) => {
     pending += chunk;
@@ -38,7 +44,7 @@ function livenessChannel() {
     for (const line of lines) {
       try {
         const { version, id } = JSON.parse(line);
-        if (version === 1 && Number.isSafeInteger(id)) send({ id, status: channel.publish() });
+        if (version === 1 && Number.isSafeInteger(id)) send({ ...channel.publish(), id });
       } catch {
         // 私有通道的非法请求不参与回收。
       }
@@ -90,16 +96,96 @@ export default function (pi) {
           return "unknown";
         }
       };
+      const roster = createSubagentRoster();
+      // 启动后的立即读取和后续刷新共用每个作业的 1 秒间隔。
+      const nextJobReads = new Map();
+      let jobRefreshTimer;
+      let jobsChangedTimer;
+      const readJob = (id, asyncDir) => {
+        nextJobReads.set(id, performance.now() + JOB_REFRESH_MS);
+        try {
+          const payload = JSON.parse(readFileSync(join(asyncDir, "status.json"), "utf8"));
+          if (roster.refreshJob(id, payload) === false) process.stderr.write(`[m-pi] 无效的后台作业 status.json（${id}）\n`);
+        } catch {
+          roster.refreshJob(id, null);
+          process.stderr.write(`[m-pi] 无法读取后台作业 status.json（${id}）\n`);
+        }
+      };
+      const refreshJobs = () => {
+        clearTimeout(jobRefreshTimer);
+        if (channel.sample !== sample) return;
+        let nextRead = Infinity;
+        for (const [id, asyncDir] of roster.jobDirectories()) {
+          if (performance.now() >= nextJobReads.get(id)) readJob(id, asyncDir);
+        }
+        const activeIds = new Set();
+        for (const [id] of roster.jobDirectories()) {
+          activeIds.add(id);
+          nextRead = Math.min(nextRead, nextJobReads.get(id));
+        }
+        for (const id of nextJobReads.keys()) if (!activeIds.has(id)) nextJobReads.delete(id);
+        if (nextRead < Infinity) {
+          jobRefreshTimer = setTimeout(() => {
+            refreshJobs();
+            channel.publish();
+          }, Math.max(1, Math.ceil(nextRead - performance.now())));
+          jobRefreshTimer.unref();
+        }
+      };
       channel.sample = sample;
+      channel.roster = roster;
       setImmediate(channel.publish);
-      // 捕捉两次定时采样之间启动并完成的异步任务。
-      const unsubscribe = pi.events.on("subagent:async-started", () => {
-        if (channel.sample === sample) channel.report("busy");
+      const updateRoster = (event, apply) => pi.events.on(event, (payload) => {
+        if (channel.sample !== sample) return;
+        try {
+          apply(payload);
+        } catch {
+          process.stderr.write(`[m-pi] 无法处理 ${event}\n`);
+        }
+        channel.publish();
+      });
+      const unsubscribeLifecycle = updateRoster("task:subagent:lifecycle", roster.applyLifecycle);
+      const unsubscribeChildStatus = updateRoster("subagent:child-status", roster.applyChildStatus);
+      const unsubscribeAsyncComplete = updateRoster("subagent:async-complete", (payload) => {
+        roster.applyAsyncComplete(payload);
+        refreshJobs();
+      });
+      const unsubscribeAsyncStarted = pi.events.on("subagent:async-started", (payload) => {
+        if (channel.sample !== sample) return;
+        try {
+          if (roster.beginJob(payload)) {
+            readJob(payload.id, payload.asyncDir);
+            refreshJobs();
+          }
+        } catch {
+          process.stderr.write("[m-pi] 无法处理 subagent:async-started\n");
+        }
+        // 捕捉两次定时采样之间启动并完成的异步任务。
+        channel.report("busy");
+      });
+      const unsubscribeJobsChanged = pi.events.on("subagent:jobs-changed", () => {
+        if (channel.sample !== sample || nextJobReads.size === 0 || jobsChangedTimer !== undefined) return;
+        jobsChangedTimer = setTimeout(() => {
+          jobsChangedTimer = undefined;
+          if (channel.sample !== sample) return;
+          refreshJobs();
+          channel.publish();
+        }, JOBS_CHANGED_COALESCE_MS);
+        jobsChangedTimer.unref();
       });
       release = () => {
-        unsubscribe();
+        unsubscribeLifecycle();
+        unsubscribeChildStatus();
+        unsubscribeAsyncComplete();
+        unsubscribeAsyncStarted();
+        unsubscribeJobsChanged();
+        clearTimeout(jobRefreshTimer);
+        clearTimeout(jobsChangedTimer);
+        nextJobReads.clear();
+        roster.clear();
         if (channel.sample !== sample) return;
         channel.sample = undefined;
+        channel.roster = undefined;
         channel.publish();
       };
     });

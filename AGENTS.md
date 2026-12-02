@@ -14,6 +14,8 @@ m-pi 是一个跑在 Linux 服务器上的**单用户 Web 控制台**：以本�
 
 **V2 会话协议已实现（2026-11-29）。** WebSocket 改为 Snapshot + Patch 流：订阅时发一次完整快照，之后只发带 revision 的增量 op（entry.begin/append/finalize/upsert、state.patch、commands.replace、extensions.replace）；出站队列有高低水位与合并，客户端保留最多 5 个热会话的缓存视图，空闲 pi 进程按 LRU 回收。设计与实测见 [docs/superpowers/specs/2026-11-29-m-pi-session-protocol-design.md](docs/superpowers/specs/2026-11-29-m-pi-session-protocol-design.md)。V1 验收结论不变。输入区显示上下文占用环，数据由服务端缓存并随 V2 补丁推送。
 
+输入区上方显示本会话运行中的子代理数量与名字。普通异步作业也会发 `subagent:child-status`，helper 只接受带工作流身份 `workflowKey` 的帧；普通步骤从作业的 `status.json` 只读投影，`status.json` 里若带 `nestedChildren` 会递归展平，但 pi-subagents 0.90.0 不写这个字段，所以后台子代理内部的嵌套委托暂不显示（已知限制）。名单按单调到达序号排序和取最新 20 条，不用时钟。详见[子代理运行提示设计](docs/superpowers/specs/2026-12-02-m-pi-subagent-activity-design.md)。
+
 验收结论（详见 [docs/acceptance.md](docs/acceptance.md)）：14 条 V1 验收中 13 条通过；条目 12 的“运行中在浏览器观察 `/reload` 置灰”子项为 PARTIAL——运行态输入框只读、无法在浏览器打开面板，同一禁用条件已在 WS 协议层验证。真实 pi 1.7 的契约探测、隔离冒烟与模型冒烟均通过。验收服务器当前绑定 `0.0.0.0:8787`（口令是唯一防线，未启用 TLS）；验收残留项目、临时会话与探针会话已清理，验收口令按部署者决定保留。
 
 先读这两份，它们是最新且权威的：

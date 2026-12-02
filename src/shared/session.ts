@@ -109,6 +109,13 @@ export interface ContextUsage {
   percent: number | null;
 }
 
+/** 会话内正在运行的子代理；由 helper 扩展沿 FD 3 名单帧上报。 */
+export interface SubagentInfo {
+  id: string;
+  agent: string;
+  label?: string;
+}
+
 export interface SessionState {
   status: SessionStatus;
   title: string;
@@ -119,6 +126,8 @@ export interface SessionState {
   needsAction: boolean;
   /** 可选：旧服务端不返回时不渲染上下文环。 */
   contextUsage?: ContextUsage | null;
+  /** 可选：旧服务端不返回时不渲染子代理提示；空数组表示没有子代理。 */
+  subagents?: SubagentInfo[];
 }
 
 export interface SessionSnapshot {
