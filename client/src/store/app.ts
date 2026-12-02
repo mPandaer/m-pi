@@ -5,14 +5,22 @@ import type { Project, SessionSummary } from "@shared/types.js";
 const SELECTED_SESSION_KEY = "m-pi.selectedSessionId";
 
 function readStoredSelection(): string | null {
-  if (typeof localStorage === "undefined") return null;
-  return localStorage.getItem(SELECTED_SESSION_KEY);
+  try {
+    if (typeof localStorage === "undefined") return null;
+    return localStorage.getItem(SELECTED_SESSION_KEY);
+  } catch {
+    return null;
+  }
 }
 
 function writeStoredSelection(id: string | null): void {
-  if (typeof localStorage === "undefined") return;
-  if (id === null) localStorage.removeItem(SELECTED_SESSION_KEY);
-  else localStorage.setItem(SELECTED_SESSION_KEY, id);
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (id === null) localStorage.removeItem(SELECTED_SESSION_KEY);
+    else localStorage.setItem(SELECTED_SESSION_KEY, id);
+  } catch {
+    // 存储不可用时仍保留内存中的选择。
+  }
 }
 
 export interface AppStore {
@@ -21,6 +29,7 @@ export interface AppStore {
   optimisticIds: string[];
   selectedSessionId: string | null;
   selectedProjectPath: string | null;
+  initialSelectionResolved: boolean;
   /** 会话是否有待回答的扩展弹窗；来自 WebSocket，仅存在内存里，不新增会话状态。 */
   needsAction: Record<string, boolean>;
   loadLists(): Promise<void>;
@@ -63,6 +72,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   optimisticIds: [],
   selectedSessionId: readStoredSelection(),
   selectedProjectPath: null,
+  initialSelectionResolved: false,
   needsAction: {},
 
   async loadLists() {
@@ -82,23 +92,25 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       ? undefined
       : sessions.find((session) => session.id === selectedSessionId);
 
-    if (selectedSessionId !== null && selected === undefined) {
-      writeStoredSelection(null);
-      set({
-        projects: projectsResponse.projects,
-        sessions,
-        optimisticIds,
-        selectedSessionId: null,
-        selectedProjectPath: null,
-      });
-      return;
+    let nextSelectedId = selectedSessionId;
+    let nextProjectPath = selected?.projectPath ?? get().selectedProjectPath;
+    if (selected === undefined) {
+      const fallback = !get().initialSelectionResolved
+        ? sessions.find((session) => known.has(session.id))
+        : undefined;
+      nextSelectedId = fallback?.id ?? null;
+      nextProjectPath = fallback?.projectPath ?? (selectedSessionId === null ? nextProjectPath : null);
+      if (nextSelectedId === null && selectedSessionId !== null) writeStoredSelection(null);
+      if (nextSelectedId !== null) writeStoredSelection(nextSelectedId);
     }
 
     set({
       projects: projectsResponse.projects,
       sessions,
       optimisticIds,
-      selectedProjectPath: selected?.projectPath ?? get().selectedProjectPath,
+      selectedSessionId: nextSelectedId,
+      selectedProjectPath: nextProjectPath,
+      initialSelectionResolved: true,
     });
   },
 

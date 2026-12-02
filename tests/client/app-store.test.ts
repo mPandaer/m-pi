@@ -27,9 +27,11 @@ function stubLists(serverSessions: SessionSummary[], deleteResponse?: Response) 
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   localStorage.clear();
   useAppStore.setState({
     projects: [], sessions: [], selectedSessionId: null, selectedProjectPath: null, optimisticIds: [],
+    initialSelectionResolved: false,
   });
 });
 
@@ -144,6 +146,7 @@ it("WebSocket 报告乐观会话不存在时刷新并移除该行，保留未被
   await vi.waitFor(() => expect(useAppStore.getState().sessions).toEqual([draft]));
   expect(useAppStore.getState().optimisticIds).toEqual([draft.id]);
   expect(useAppStore.getState().selectedSessionId).toBeNull();
+  expect(useAppStore.getState().selectedProjectPath).toBeNull();
   expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBeNull();
 });
 
@@ -158,6 +161,63 @@ it("WebSocket 报告非乐观会话不存在时不修改列表或选择", () => 
   });
   expect(fetch).not.toHaveBeenCalled();
   expect(useAppStore.getState().sessions).toEqual([saved]);
+  expect(useAppStore.getState().selectedSessionId).toBe(saved.id);
+  expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(saved.id);
+});
+
+it("首次加载没有已存选择时选中最近活动的会话并写入 localStorage", async () => {
+  stubLists([summary("s-old", "2026-12-01T00:00:00.000Z"), summary("s-new", "2026-12-02T00:00:00.000Z")]);
+  await useAppStore.getState().loadLists();
+  expect(useAppStore.getState().selectedSessionId).toBe("s-new");
+  expect(localStorage.getItem("m-pi.selectedSessionId")).toBe("s-new");
+});
+
+it("首次加载已存选择有效时保持不动", async () => {
+  localStorage.setItem("m-pi.selectedSessionId", "s-old");
+  useAppStore.setState({ selectedSessionId: "s-old" });
+  stubLists([summary("s-old", "2026-12-01T00:00:00.000Z"), summary("s-new", "2026-12-02T00:00:00.000Z")]);
+  await useAppStore.getState().loadLists();
+  expect(useAppStore.getState().selectedSessionId).toBe("s-old");
+});
+
+it("首次加载已存选择已失效时回落到最近会话", async () => {
+  localStorage.setItem("m-pi.selectedSessionId", "s-gone");
+  useAppStore.setState({ selectedSessionId: "s-gone" });
+  stubLists([summary("s-new", "2026-12-02T00:00:00.000Z")]);
+  await useAppStore.getState().loadLists();
+  expect(useAppStore.getState().selectedSessionId).toBe("s-new");
+});
+
+it("列表为空时保持空选择，仍显示兜底页", async () => {
+  stubLists([]);
+  await useAppStore.getState().loadLists();
+  expect(useAppStore.getState().selectedSessionId).toBeNull();
+});
+
+it("非首次刷新不会把选择换成最新会话", async () => {
+  useAppStore.setState({ selectedSessionId: "s-old", initialSelectionResolved: true });
+  stubLists([summary("s-new", "2026-12-02T00:00:00.000Z"), summary("s-old", "2026-12-01T00:00:00.000Z")]);
+  await useAppStore.getState().loadLists();
+  expect(useAppStore.getState().selectedSessionId).toBe("s-old");
+});
+
+it("localStorage 写入抛错时不阻塞加载", async () => {
+  const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("denied"); });
+  stubLists([summary("s-new", "2026-12-02T00:00:00.000Z")]);
+  await expect(useAppStore.getState().loadLists()).resolves.toBeUndefined();
+  expect(useAppStore.getState().selectedSessionId).toBe("s-new");
+  setItem.mockRestore();
+});
+
+it("首次加载的兜底选择跳过未落库的乐观会话", async () => {
+  const saved = summary("s-saved", "2026-12-01T00:00:00.000Z");
+  const draft = summary("s-draft", "2026-12-02T00:00:00.000Z");
+  useAppStore.getState().addSession(draft);
+  stubLists([saved]);
+
+  await useAppStore.getState().loadLists();
+
+  expect(useAppStore.getState().sessions).toEqual([draft, saved]);
   expect(useAppStore.getState().selectedSessionId).toBe(saved.id);
   expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(saved.id);
 });
