@@ -29,6 +29,8 @@ export interface SessionView {
   commands: CommandInfo[];
   pendingExtensions: ExtensionRequest[];
   status: "synced" | "stale" | "loading";
+  /** 清掉失效名单后，即使 revision 相同也需要权威快照。 */
+  needsRosterSnapshot?: true;
   lastUsedAt: number;
 }
 
@@ -425,10 +427,14 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       startTransition(() => set({ views }));
     }
 
-    function markStale(sessionId: string): SessionView | null {
+    function markStale(sessionId: string, clearSubagents = false): SessionView | null {
       const view = get().views.get(sessionId);
       if (view === undefined) return null;
       const stale: SessionView = { ...view, status: "stale" };
+      if (clearSubagents && (view.state.subagents?.length ?? 0) > 0) {
+        stale.state = { ...view.state, subagents: [] };
+        stale.needsRosterSnapshot = true;
+      }
       updateViews(stale);
       return stale;
     }
@@ -442,7 +448,8 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       options: { recovery?: boolean; token?: number } = {},
     ): void {
       if (get().connection !== "open") return;
-      const revision = options.recovery === true ? get().views.get(sessionId)?.revision : undefined;
+      const view = get().views.get(sessionId);
+      const revision = options.recovery === true && !view?.needsRosterSnapshot ? view?.revision : undefined;
       getSocket().send({
         type: "resync",
         sessionId,
@@ -457,8 +464,9 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       const sessions = hot
         .filter((id) => id !== visibleId)
         .map((id) => {
-          const revision = views.get(id)?.revision;
-          return revision === undefined ? { sessionId: id } : { sessionId: id, revision };
+          const view = views.get(id);
+          return view === undefined || view.needsRosterSnapshot
+            ? { sessionId: id } : { sessionId: id, revision: view.revision };
         });
       getSocket().send({ type: "watch", sessions });
     }
@@ -534,6 +542,10 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           case "subscribed": {
             const view = get().views.get(message.sessionId);
             if (view !== undefined && view.revision === message.revision) {
+              if (view.needsRosterSnapshot) {
+                if (message.sessionId === get().visibleId) sendResync(message.sessionId);
+                return;
+              }
               const synced: SessionView = { ...view, status: "synced" };
               updateViews(synced);
               reconcileStop(synced, true);
@@ -542,7 +554,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           }
 
           case "session.invalidate": {
-            const stale = markStale(message.sessionId);
+            const stale = markStale(message.sessionId, true);
             if (stale !== null) reconcileStop(stale);
             if (message.sessionId === get().visibleId) {
               sendResync(message.sessionId, {
@@ -638,7 +650,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         if (stale !== null) reconcileStop(stale);
         // 可见会话换了：stopRequest 跟着换成该会话自己的请求。
         publishStopRequest();
-        getSocket().subscribe(sessionId, view?.revision);
+        getSocket().subscribe(sessionId, view?.needsRosterSnapshot ? undefined : view?.revision);
       },
 
       touchHot(sessionId) {

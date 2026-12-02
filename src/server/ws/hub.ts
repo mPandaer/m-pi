@@ -219,6 +219,19 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     }
   }
 
+  function invalidateClosedProcess(state: ConnectionState, sessionId: string): void {
+    state.hot.delete(sessionId);
+    state.needsSnapshot.delete(sessionId);
+    state.pendingSnapshots.delete(sessionId);
+    state.outbound.drop(sessionId);
+    if (state.subscribedId === sessionId) {
+      state.subscribedId = null;
+      state.outbound.setVisible(null);
+    }
+    // 关闭时会丢弃排队补丁；失效帧绕过补丁队列，客户端才能清掉旧名单。
+    sendInvalidate(state, sessionId, "process-closed");
+  }
+
   function handleManagerEvent(state: ConnectionState, event: ManagerEvent): void {
     if (active !== state) return;
     if (event.type === "sessions-changed") {
@@ -230,15 +243,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       return;
     }
     if (event.type === "process-closed") {
-      state.hot.delete(event.sessionId);
-      state.needsSnapshot.delete(event.sessionId);
-      state.pendingSnapshots.delete(event.sessionId);
-      state.outbound.drop(event.sessionId);
-      if (state.subscribedId === event.sessionId) {
-        state.subscribedId = null;
-        state.outbound.setVisible(null);
-      }
-      sendInvalidate(state, event.sessionId, "process-closed");
+      invalidateClosedProcess(state, event.sessionId);
       return;
     }
 
@@ -479,14 +484,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       return;
     }
     if (active !== state) return;
-    if (state.subscribedId === sessionId) {
-      state.subscribedId = null;
-      state.outbound.setVisible(null);
-    }
-    state.hot.delete(sessionId);
-    state.needsSnapshot.delete(sessionId);
-    state.pendingSnapshots.delete(sessionId);
-    state.outbound.drop(sessionId);
+    invalidateClosedProcess(state, sessionId);
     send(state, { type: "sessionsChanged" });
   }
 
