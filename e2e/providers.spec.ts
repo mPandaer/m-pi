@@ -259,8 +259,14 @@ test("从内置供应商分组搜索并添加 opencode，只写入 apiKey", asyn
   await openFreshManagedSettings(page);
   const builtin = page.getByRole("region", { name: "内置供应商", exact: true });
   await builtin.getByRole("button", { name: /^内置供应商/ }).click();
-  await builtin.getByRole("searchbox", { name: "搜索内置供应商" }).fill("opencode");
-  await builtin.getByRole("button", { name: /OpenCode Zen.*未配置/ }).click();
+  const search = builtin.getByRole("searchbox", { name: "搜索内置供应商" });
+  const opencode = builtin.getByTitle("OpenCode Zen", { exact: true });
+  await expect(opencode).toBeVisible();
+  await search.fill("zzz");
+  await expect(opencode).toHaveCount(0);
+  await search.fill("code");
+  await expect(opencode).toBeVisible();
+  await opencode.click();
 
   const detail = page.getByTestId("provider-detail");
   await expect(detail.getByRole("heading", { name: "OpenCode Zen" })).toBeVisible();
