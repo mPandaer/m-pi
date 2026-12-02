@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { HttpError } from "../src/server/http-errors.js";
 import { backupsDir, modelsJsonPath, providersStatePath } from "../src/server/providers/paths.js";
 import { backupModelsFile, hashText } from "../src/server/providers/models-file.js";
@@ -11,6 +11,7 @@ import {
   type ProviderProbe,
   type ProviderSessionManager,
 } from "../src/server/providers/service.js";
+import * as providerState from "../src/server/providers/state.js";
 import {
   getFileRecord,
   setFileRecord,
@@ -1129,6 +1130,86 @@ it("目录不可用时，drift 覆盖只改自定义字段不拦截也不回读�
   expect(JSON.parse(readFileSync(file, "utf8")).providers).toMatchObject({
     opencode: { apiKey: "$K", compat: { retained: true } }, relay: { name: "更新" },
   });
+});
+
+it.each(["保存", "初始接管", "还原"])("%s写入状态失败时回滚配置且保留备份", async (operation) => {
+  const original = '{ "providers": {} }\r\n';
+  const probe = { probeAvailableModels: vi.fn(async () => new Set(["opencode/m1"])) };
+  const service = makeService({ builtinCatalog: () => opencodeCatalog(), probe });
+  const { file: { revision } } = await service.takeover();
+  let backup: string | undefined;
+  if (operation === "还原") {
+    writeFileSync(file, JSON.stringify({ providers: { opencode: { apiKey: "$K" } } }));
+    backup = backupCurrentFile();
+    writeFileSync(file, original);
+  } else if (operation === "初始接管") {
+    rmSync(file);
+  }
+  const before = existsSync(file) ? readFileSync(file) : null;
+  const statePath = providersStatePath(config);
+  const stateBefore = readFileSync(statePath);
+  const writer = vi.spyOn(providerState, "writeStateFileAtomic").mockImplementationOnce(() => {
+    expect(readFileSync(file)).not.toEqual(before);
+    throw new Error("状态文件 rename 失败");
+  });
+  probe.probeAvailableModels.mockClear();
+  try {
+    const write = operation === "初始接管" ? service.takeover()
+      : backup !== undefined ? service.restore(backup)
+      : service.create({ id: "opencode", kind: "builtin", apiKey: "$K" }, revision!);
+    await expect(write).rejects.toThrow("状态文件 rename 失败");
+    expect(existsSync(file) ? readFileSync(file) : null).toEqual(before);
+    expect(readFileSync(statePath)).toEqual(stateBefore);
+    expect(probe.probeAvailableModels).not.toHaveBeenCalled();
+    if (before !== null) {
+      const saved = (await service.listBackups()).find(({ reason }) => reason === (backup ? "before-restore" : "save"));
+      expect(saved).toBeDefined();
+      expect(readFileSync(join(backupsDir(config), saved!.name))).toEqual(before);
+    }
+  } finally {
+    writer.mockRestore();
+  }
+});
+
+it("状态文件写入失败时不覆盖已改变的配置，并报告冲突", async () => {
+  const service = makeService({ builtinCatalog: () => opencodeCatalog() });
+  const { file: { revision } } = await service.takeover();
+  const original = readFileSync(file);
+  const external = '{ "providers": {}, "external": true }';
+  const writer = vi.spyOn(providerState, "writeStateFileAtomic").mockImplementationOnce(() => {
+    writeFileSync(file, external);
+    throw new Error("状态文件 rename 失败");
+  });
+  try {
+    await expect(service.create({ id: "opencode", kind: "builtin", apiKey: "$K" }, revision!))
+      .rejects.toMatchObject({ statusCode: 409, code: "conflict" });
+    expect(readFileSync(file, "utf8")).toBe(external);
+    const [backup] = await service.listBackups();
+    expect(readFileSync(join(backupsDir(config), backup!.name))).toEqual(original);
+  } finally {
+    writer.mockRestore();
+  }
+});
+
+it("还原回读失败后保留原 drift 指纹、身份和来源，不采纳外部改动", async () => {
+  const service = makeService({ builtinCatalog: () => opencodeCatalog() });
+  const managed = JSON.stringify({ "$m-pi": { managed: true }, providers: { relay: relayProvider } });
+  const drift = managed.replace('"m1"', '"m2"');
+  const restore = JSON.stringify({ providers: { opencode: { apiKey: "$K" } } });
+  writeFileSync(file, restore);
+  const backup = backupCurrentFile();
+  writeFileSync(file, drift);
+  const statePath = providersStatePath(config);
+  writeStateFileAtomic(statePath, {
+    version: 1,
+    kinds: { relay: "custom" },
+    files: { [file]: { lastWrittenHash: hashText(managed), lastWrittenAt: "2026-12-01T00:00:00Z", sources: { relay: { m2: { input: "provider" } } } } },
+  });
+  const stateBefore = readStateFile(statePath);
+  await expect(service.restore(backup)).rejects.toMatchObject({ code: "readback-failed" });
+  expect(readFileSync(file, "utf8")).toBe(drift);
+  expect(readStateFile(statePath)).toEqual(stateBefore);
+  expect(await service.getOverview()).toMatchObject({ file: { state: "drift" }, sources: {} });
 });
 
 it("内置回读失败逐字节恢复已有空文件及其自定义 schema", async () => {
