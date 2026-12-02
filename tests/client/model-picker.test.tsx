@@ -262,6 +262,24 @@ it("搜索匹配供应商显示名、id 与模型显示名", async () => {
   expect(modelsList().queryByRole("option", { name: /other\/m2/ })).toBeNull();
 });
 
+it("搜索可只命中供应商 ID，并返回该供应商的所有模型", async () => {
+  installMocks();
+  const provider = { id: "zephyr-id", name: "Zephyr Relay Lab", managed: false };
+  seed({
+    providers: [...PROVIDERS, provider],
+    models: [M0, M1, M2,
+      { provider: provider.id, modelId: "m3", label: "North" },
+      { provider: provider.id, modelId: "m4", label: "South" },
+    ],
+  });
+  const user = userEvent.setup();
+  renderPicker();
+
+  await user.type(screen.getByLabelText("搜索模型"), "-id");
+  expect(modelsList().queryAllByRole("option").map((option) => option.getAttribute("data-model-key")))
+    .toEqual(["zephyr-id/m3", "zephyr-id/m4"]);
+});
+
 it("搜索可只命中供应商显示名", async () => {
   installMocks();
   seed({ providers: [{ id: "other", name: "Other Lab", managed: false }, ...PROVIDERS] });
