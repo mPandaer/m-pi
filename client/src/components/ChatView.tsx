@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ChatEntry, CommandInfo, SessionStatus } from "@shared/session.js";
+import type { ChatEntry, CommandInfo, ContextUsage, SessionStatus } from "@shared/session.js";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import { useScrollActivity } from "../hooks/useScrollActivity.js";
 import { useAutoScroll } from "../hooks/useAutoScroll.js";
@@ -37,6 +37,7 @@ export interface ChatViewProps {
   onRunCommand?: (name: string, args: string) => void;
   onOpenModel?: (anchor?: ModelAnchor) => void;
   onOpenThinking?: (anchor?: ModelAnchor) => void;
+  contextUsage?: ContextUsage | null;
   /** 当前会话的停止状态；`null` 表示没有待确认的停止请求。 */
   stopStatus?: StopStatus | null;
   /** 连接是否可用；不可用时禁用发送与停止。 */
@@ -58,6 +59,7 @@ export function ChatView({
   onRunCommand,
   onOpenModel,
   onOpenThinking,
+  contextUsage,
   stopStatus = null,
   connected = true,
 }: ChatViewProps) {
@@ -244,6 +246,7 @@ export function ChatView({
               key={sessionId}
               sessionId={sessionId}
               status={status}
+              {...(contextUsage === undefined ? {} : { contextUsage })}
               {...(commands === undefined ? {} : { commands })}
               onSend={handleSend}
               onStop={onStop ?? (() => undefined)}

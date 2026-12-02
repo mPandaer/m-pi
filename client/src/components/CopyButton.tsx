@@ -53,6 +53,16 @@ function CheckIcon(): JSX.Element {
   );
 }
 
+function FailureIcon(): JSX.Element {
+  return (
+    <svg data-icon="x" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4 text-red-300" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+      <path d="m4 4 8 8m0-8-8 8" />
+    </svg>
+  );
+}
+
+type CopyState = "idle" | "copied" | "failed";
+
 export interface CopyButtonProps {
   text: string;
   label?: string;
@@ -64,7 +74,8 @@ export interface CopyButtonProps {
  * 图标按钮保留可访问名称与悬停提示。
  */
 export function CopyButton({ text, label = "复制", className }: CopyButtonProps) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const [state, setState] = useState<CopyState>("idle");
+  const status = state === "copied" ? "已复制" : state === "failed" ? "复制失败" : "";
 
   useEffect(() => {
     if (state === "idle") return;
@@ -82,22 +93,14 @@ export function CopyButton({ text, label = "复制", className }: CopyButtonProp
       <button
         type="button"
         onClick={() => void handleClick()}
-        title={label}
+        title={state === "failed" ? status : label}
         aria-label={label}
         data-state={state}
-        className={
-          className
-          ?? `inline-flex h-7 items-center justify-center rounded text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] hover:text-[var(--mpi-strong)] ${
-            state === "failed" ? "gap-1 px-2" : "w-7"
-          }`
-        }
+        className={className ?? "inline-flex h-7 w-7 items-center justify-center rounded text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] hover:text-[var(--mpi-strong)]"}
       >
-        {state === "copied" ? <CheckIcon /> : <CopyIcon />}
-        {state === "failed" ? <span className="text-xs text-red-300">复制失败</span> : null}
+        {state === "copied" ? <CheckIcon /> : state === "failed" ? <FailureIcon /> : <CopyIcon />}
       </button>
-      <span role="status" className="sr-only">
-        {state === "copied" ? "已复制" : ""}
-      </span>
+      <span role="status" className="sr-only">{status}</span>
     </span>
   );
 }

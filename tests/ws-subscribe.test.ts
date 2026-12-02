@@ -1,11 +1,11 @@
 import { mkdirSync } from "node:fs";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { login, makeTestContext } from "./helpers/app.js";
 import { listenForWs, nextMessage, nextOfType, openWs } from "./helpers/ws.js";
 
-async function setup() {
-  const ctx = makeTestContext();
+async function setup(options?: Parameters<typeof makeTestContext>[0]) {
+  const ctx = makeTestContext(options);
   const project = `${ctx.dir}/project`;
   mkdirSync(project);
   insertProject(ctx.db, { path: project, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" });
@@ -324,3 +324,28 @@ function waitForMessage(
     socket.on("message", onMessage);
   });
 }
+
+it("有效 contextUsage 随补丁推送但不进入 sessionUpdate 摘要", async () => {
+  const usage = { tokens: 4200, contextWindow: 200000, percent: 2.1 };
+  const { ctx, socket, session } = await setup({ scenario: {
+    version: "1.6.0",
+    state: { sessionFile: "/tmp/m-pi-fake.jsonl", leafId: null },
+    steps: [{ match: "get_session_stats", response: { contextUsage: usage } }],
+  } });
+  try {
+    const received: any[] = [];
+    socket.on("message", (data) => received.push(JSON.parse(String(data))));
+    socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+    await nextOfType(socket, "snapshot");
+    await vi.waitFor(() => {
+      const ops = received.filter((message) => message.type === "patch" && message.sessionId === session.id)
+        .flatMap((message) => message.ops);
+      expect(ops).toContainEqual({ op: "state.patch", state: expect.objectContaining({ contextUsage: usage }) });
+      const updates = received.filter((message) => message.type === "sessionUpdate" && message.sessionId === session.id);
+      expect(updates.length).toBeGreaterThan(0);
+      for (const update of updates) expect(update).not.toHaveProperty("contextUsage");
+    });
+  } finally {
+    await ctx.close();
+  }
+});

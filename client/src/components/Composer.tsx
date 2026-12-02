@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { JSX, KeyboardEvent } from "react";
-import type { CommandInfo, ModelState, SessionStatus } from "@shared/session.js";
+import type { CommandInfo, ContextUsage, ModelState, SessionStatus } from "@shared/session.js";
 import { APP_COMMANDS } from "@shared/commands.js";
 import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
 import { useSessionStore, type StopStatus } from "../store/session.js";
 import { CommandPalette } from "./CommandPalette.js";
+import { ContextRing } from "./composer/ContextRing.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 
 const DRAFT_PREFIX = "m-pi:draft:";
@@ -56,6 +57,8 @@ export interface ComposerProps {
   onOpenModel?(anchor?: ModelAnchor): void;
   /** 打开思考级别选择器；参数为触发按钮的视口位置。 */
   onOpenThinking?(anchor?: ModelAnchor): void;
+  /** 当前上下文占用；缺省时不渲染上下文环。 */
+  contextUsage?: ContextUsage | null;
   /** 当前会话的停止状态；`null` 表示没有待确认的停止请求。 */
   stopStatus?: StopStatus | null;
   /** 连接是否可用；不可用时禁用发送与停止。 */
@@ -80,6 +83,7 @@ export function Composer({
   onRunCommand,
   onOpenModel,
   onOpenThinking,
+  contextUsage,
   stopStatus = null,
   connected = true,
   loadModelState,
@@ -383,9 +387,11 @@ export function Composer({
             {notice}
           </div>
         )}
-        <div className="flex items-center justify-between gap-2 px-2 pb-2">
+        {/* 上下文提示以整行定位，模型 chip 再宽也不会把提示推到屏幕左侧之外。 */}
+        <div className="relative flex items-center justify-between gap-2 px-2 pb-2">
           <span className="truncate text-xs text-[var(--mpi-muted)]">Enter 发送 · Shift+Enter 换行</span>
           <div className="flex shrink-0 items-center gap-2">
+            <ContextRing {...(contextUsage === undefined ? {} : { usage: contextUsage })} />
             {modelText === "" ? null : (
               <button
                 ref={chipRef}

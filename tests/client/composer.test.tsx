@@ -286,3 +286,12 @@ it("连接未打开时禁用发送入口", () => {
   fireEvent.change(screen.getByPlaceholderText(/输入消息/), { target: { value: "离线" } });
   expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
 });
+
+it("传入 contextUsage 时在发送键左侧渲染上下文环", () => {
+  setup({ contextUsage: { tokens: 50000, contextWindow: 200000, percent: 25 } });
+  const ring = screen.getByRole("button", { name: /上下文/ });
+  expect(ring).toBeInTheDocument();
+  // 环在发送键之前（DOM 顺序即视觉顺序）。
+  const send = screen.getByRole("button", { name: "发送" });
+  expect(ring.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});

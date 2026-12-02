@@ -100,6 +100,15 @@ export interface ModelState {
   providers?: ModelProviderInfo[];
 }
 
+/** 当前上下文占用；由 pi 的 `get_session_stats` 提供，服务端按会话缓存。 */
+export interface ContextUsage {
+  /** 已用 token；`null` 表示刚压缩完、下一轮才有新值。 */
+  tokens: number | null;
+  contextWindow: number;
+  /** 百分比；缺失时服务端按 tokens/contextWindow 补齐。可能超过 100。 */
+  percent: number | null;
+}
+
 export interface SessionState {
   status: SessionStatus;
   title: string;
@@ -108,6 +117,8 @@ export interface SessionState {
   lastReadAt: string | null;
   error: string | null;
   needsAction: boolean;
+  /** 可选：旧服务端不返回时不渲染上下文环。 */
+  contextUsage?: ContextUsage | null;
 }
 
 export interface SessionSnapshot {

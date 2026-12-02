@@ -17,6 +17,21 @@ export interface ChatEntryViewProps {
   onToolToggle?: (open: boolean) => void;
 }
 
+function UserBubble({ entry }: { entry: ChatEntry }) {
+  return (
+    <article className="group relative ml-auto w-fit max-w-[90%] rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2">
+      <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--mpi-strong)]">{entry.text}</div>
+      <div
+        data-testid="user-copy"
+        className="absolute top-1/2 -translate-y-1/2 whitespace-nowrap opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+        style={{ right: "calc(100% + 6px)" }}
+      >
+        <CopyButton text={entry.text} label="复制消息" />
+      </div>
+    </article>
+  );
+}
+
 export const ChatEntryView = memo(function ChatEntryView({
   entry,
   onOpenPath,
@@ -26,14 +41,7 @@ export const ChatEntryView = memo(function ChatEntryView({
 }: ChatEntryViewProps) {
   switch (entry.type) {
     case "user":
-      return (
-        <article className="group ml-auto flex w-fit max-w-[90%] items-start gap-2 rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2">
-          <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--mpi-strong)]">{entry.text}</div>
-          <div className="shrink-0 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-            <CopyButton text={entry.text} label="复制消息" />
-          </div>
-        </article>
-      );
+      return <UserBubble entry={entry} />;
 
     case "assistant":
       return (

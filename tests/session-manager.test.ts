@@ -3,10 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
+import type { PatchOp, SessionState } from "../src/shared/session.js";
 import { openDatabase } from "../src/server/db.js";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { getSession, insertSession, updateSession } from "../src/server/repositories/sessions.js";
-import { createSessionManager } from "../src/server/sessions/manager.js";
+import { createSessionManager, type SessionManager } from "../src/server/sessions/manager.js";
 import { helperExtensionPath } from "../src/server/rpc/process.js";
 import { RpcClient } from "../src/server/rpc/client.js";
 
@@ -2722,6 +2723,350 @@ it("没有消息证据的启动工具不能凭同 ID 认领已结束的历史轮
       expect.objectContaining({ id: active!.id, turnId: turn!.id, toolPhase: "finished", details: { output: "本轮" } }),
     ]);
   } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("打开会话后缓存 contextUsage，并随 state.patch 推送", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [{
+      match: "get_session_stats", repeat: true,
+      response: { contextUsage: { tokens: 1000, contextWindow: 8000, percent: 12.5 } },
+    }],
+  } });
+  const ops: PatchOp[] = [];
+  const unsubscribe = ctx.manager.subscribe((event) => {
+    if (event.type === "ops") ops.push(...event.ops);
+  });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.open(session.id);
+    await vi.waitFor(() => {
+      expect(ctx.manager.getSnapshot(session.id)!.state.contextUsage)
+        .toEqual({ tokens: 1000, contextWindow: 8000, percent: 12.5 });
+      expect(ops).toContainEqual({
+        op: "state.patch",
+        state: expect.objectContaining({
+          contextUsage: { tokens: 1000, contextWindow: 8000, percent: 12.5 },
+        }),
+      });
+    });
+  } finally {
+    unsubscribe();
+    await ctx.manager.shutdown();
+  }
+});
+
+it("agent_settled 后刷新 contextUsage，回包缺失时保留旧值", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", response: { contextUsage: { tokens: 100, contextWindow: 1000, percent: 10 } } },
+      { match: "get_session_stats", repeat: true, response: {} },
+      { match: "prompt", response: { disposition: "started" }, events: [
+        { type: "agent_start" }, { type: "agent_settled" },
+      ] },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+    ],
+  } });
+  const patches: Partial<SessionState>[] = [];
+  const unsubscribe = ctx.manager.subscribe((event) => {
+    if (event.type !== "ops") return;
+    for (const op of event.ops) {
+      if (op.op === "state.patch") patches.push(op.state);
+    }
+  });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.open(session.id);
+    await expect.poll(() => patches.at(-1)?.contextUsage?.contextWindow).toBe(1000);
+    await ctx.manager.prompt(session.id, "hi");
+    await expect.poll(() => readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
+      .trim().split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line) as { method: string })
+      .filter((call) => call.method === "get_session_stats").length).toBeGreaterThanOrEqual(2);
+    // 若刷新仍在飞，共享它的回包；若已结束，额外读取的空回包不会更新缓存。
+    expect(await ctx.manager.getSessionStats(session.id)).toEqual({});
+    const patchCount = patches.length;
+    await ctx.manager.setThinkingLevel(session.id, "low");
+    expect(patches[patchCount]).toMatchObject({ contextUsage: { contextWindow: 1000 }, error: null });
+  } finally {
+    unsubscribe();
+    await ctx.manager.shutdown();
+  }
+});
+
+it("compaction_end 进入上下文等待态，下一轮结束后恢复数值", async () => {
+  const initialUsage = { tokens: 300, contextWindow: 1000, percent: 30 };
+  const waitingUsage = { tokens: null, contextWindow: 1000, percent: null };
+  const refreshedUsage = { tokens: 200, contextWindow: 1000, percent: 20 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    steps: [
+      { match: "get_session_stats", response: { contextUsage: initialUsage } },
+      { match: "get_session_stats", response: { contextUsage: waitingUsage } },
+      { match: "get_session_stats", response: { contextUsage: refreshedUsage } },
+      { match: "compact", events: [{ type: "compaction_end" }] },
+      { match: "prompt", response: { disposition: "started" }, events: [
+        { type: "agent_start" }, { type: "agent_settled" },
+      ] },
+    ],
+  } });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const usage = () => ctx.manager.getSnapshot(id)!.state.contextUsage;
+    await ctx.manager.open(id);
+    await vi.waitFor(() => expect(usage()).toEqual(initialUsage));
+
+    await ctx.manager.compact(id);
+    await vi.waitFor(() => expect(usage()).toEqual(waitingUsage));
+
+    await ctx.manager.prompt(id, "hi");
+    await vi.waitFor(() => expect(usage()).toEqual(refreshedUsage));
+  } finally {
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  {
+    trigger: "set_model",
+    steps: [{ match: "set_model", response: { model: { provider: "openai", id: "gpt-5" } } }],
+    run: (manager: SessionManager, id: string) => manager.setModel(id, "openai", "gpt-5"),
+  },
+  {
+    trigger: "reload",
+    steps: [
+      { match: "get_commands", repeat: true, response: { commands: [{ name: "m-pi:reload", source: "extension" }] } },
+      { match: "prompt", matchMessage: "/m-pi:reload", response: { disposition: "handled" } },
+    ],
+    run: (manager: SessionManager, id: string) => manager.reload(id),
+  },
+])("$trigger 后重新请求统计并更新 contextUsage", async ({ steps, run }) => {
+  const initialUsage = { tokens: 300, contextWindow: 1000, percent: 30 };
+  const refreshedUsage = { tokens: 200, contextWindow: 1000, percent: 20 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", response: { contextUsage: initialUsage } },
+      { match: "get_session_stats", response: { contextUsage: refreshedUsage } },
+      ...steps,
+    ],
+  } });
+  const statsCalls = () => readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
+    .trim().split("\n")
+    .map((line) => JSON.parse(line) as { method: string })
+    .filter((call) => call.method === "get_session_stats");
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.open(id);
+    await vi.waitFor(() => {
+      expect(ctx.manager.getSnapshot(id)!.state.contextUsage).toEqual(initialUsage);
+    });
+    expect(statsCalls()).toHaveLength(1);
+
+    // 不再 open 或主动拉取统计，第二次调用必须由本用例的触发点发起。
+    await run(ctx.manager, id);
+    await vi.waitFor(() => {
+      expect(statsCalls()).toHaveLength(2);
+      expect(ctx.manager.getSnapshot(id)!.state.contextUsage).toEqual(refreshedUsage);
+    });
+  } finally {
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
+it("open 与 getSessionStats 共享在飞请求，保留原始回包和后台补发", async () => {
+  const stats = { contextUsage: { tokens: 100, contextWindow: 1000 }, totalTokens: 250 };
+  const refreshedUsage = { tokens: 200, contextWindow: 1000, percent: 20 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", responseDelayMs: 80, response: stats },
+      { match: "get_session_stats", repeat: true, responseDelayMs: 80,
+        response: { contextUsage: refreshedUsage } },
+    ],
+  } });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const [, rawStats] = await Promise.all([
+      ctx.manager.open(session.id),
+      ctx.manager.getSessionStats(session.id),
+      // 首次统计在飞时再次打开，触发一次后台补发。
+      ctx.manager.open(session.id),
+    ]);
+    await vi.waitFor(() => {
+      expect(ctx.manager.getSnapshot(session.id)!.state.contextUsage).toEqual(refreshedUsage);
+    });
+    const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
+      .trim().split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line) as { method: string });
+    expect(calls.filter((call) => call.method === "get_session_stats").length).toBeLessThanOrEqual(2);
+    expect(rawStats).toEqual(stats);
+  } finally {
+    await ctx.manager.shutdown();
+  }
+});
+
+it("切换模型时补发早于切换的 /session 统计请求", async () => {
+  const before = { tokens: 100, contextWindow: 1000, percent: 10 };
+  const after = { tokens: 100, contextWindow: 2000, percent: 5 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", response: { contextUsage: before } },
+      { match: "get_session_stats", responseDelayMs: 200, response: { contextUsage: before } },
+      { match: "get_session_stats", response: { contextUsage: after } },
+      { match: "set_model", response: { model: { provider: "openai", id: "gpt-5" } } },
+    ],
+  } });
+  const pushed: NonNullable<SessionState["contextUsage"]>[] = [];
+  const unsubscribe = ctx.manager.subscribe((event) => {
+    if (event.type !== "ops") return;
+    for (const op of event.ops) {
+      if (op.op === "state.patch" && op.state.contextUsage != null) pushed.push(op.state.contextUsage);
+    }
+  });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.open(id);
+    await vi.waitFor(() => expect(pushed.at(-1)).toEqual(before));
+
+    // /session 先发出独立请求，set_model 的后台刷新随后加入。
+    const rawStats = ctx.manager.getSessionStats(id);
+    await ctx.manager.setModel(id, "openai", "gpt-5");
+    expect(await rawStats).toEqual({ contextUsage: before });
+    await vi.waitFor(() => expect(pushed.at(-1)).toEqual(after));
+    expect(ctx.manager.getSnapshot(id)!.state.contextUsage).toEqual(after);
+    const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line) as { method: string });
+    expect(calls.filter(({ method }) => method === "get_session_stats")).toHaveLength(3);
+    expect(calls.findLastIndex(({ method }) => method === "get_session_stats"))
+      .toBeGreaterThan(calls.findIndex(({ method }) => method === "set_model"));
+  } finally {
+    unsubscribe();
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
+it.each([false, true])("共享统计请求失败时 /session 自己重试一次（重试失败：%s）", async (retryFails) => {
+  const initialUsage = { tokens: 100, contextWindow: 1000, percent: 10 };
+  const retryUsage = { tokens: 10, contextWindow: 100, percent: 10 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", response: { contextUsage: initialUsage } },
+      { match: "get_session_stats", error: "统计暂不可用", responseDelayMs: 200 },
+      { match: "set_model", response: {} },
+      retryFails
+        ? { match: "get_session_stats", error: "重试统计仍不可用" }
+        : { match: "get_session_stats", response: { contextUsage: retryUsage } },
+    ],
+  } });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const usage = () => ctx.manager.getSnapshot(id)!.state.contextUsage;
+    await ctx.manager.open(id);
+    await vi.waitFor(() => expect(usage()).toEqual(initialUsage));
+
+    // setModel 返回前已发起后台刷新；延迟错误回包让 /session 加入同一请求。
+    await ctx.manager.setModel(id, "relay", "m1");
+    const stats = ctx.manager.getSessionStats(id);
+    if (retryFails) {
+      await expect(stats).rejects.toThrow("重试统计仍不可用");
+    } else {
+      await expect(stats).resolves.toEqual({ contextUsage: retryUsage });
+    }
+    expect(usage()).toEqual(initialUsage);
+    const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line) as { method: string });
+    expect(calls.filter(({ method }) => ["get_session_stats", "set_model"].includes(method))
+      .map(({ method }) => method)).toEqual([
+      "get_session_stats", "set_model", "get_session_stats", "get_session_stats",
+    ]);
+  } finally {
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
+it("共享统计失败时多个 /session 与后台补发只发一次重试", async () => {
+  const retryStats = { contextUsage: { tokens: 10, contextWindow: 100, percent: 10 }, totalTokens: 25 };
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", error: "统计暂不可用", responseDelayMs: 200 },
+      { match: "get_session_stats", repeat: true, response: retryStats },
+    ],
+  } });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    await ctx.manager.open(id);
+    const first = ctx.manager.getSessionStats(id);
+    const second = ctx.manager.getSessionStats(id);
+    // 再次打开会话，在首个后台请求完成前置脏。
+    const [, firstStats, secondStats] = await Promise.all([ctx.manager.open(id), first, second]);
+
+    const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line) as { method: string });
+    const statsCalls = calls.filter(({ method }) => method === "get_session_stats");
+    expect(statsCalls.length).toBeLessThanOrEqual(2);
+    expect(statsCalls).toHaveLength(2);
+    expect([firstStats, secondStats]).toEqual([retryStats, retryStats]);
+    expect(ctx.manager.getSnapshot(id)!.state.contextUsage).toEqual(retryStats.contextUsage);
+  } finally {
+    await ctx.manager.shutdown();
+    ctx.db.close();
+    rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
+it("同一会话同时只允许一个统计请求在飞，重复触发只补一次", async () => {
+  const ctx = context({ scenario: {
+    version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
+    steps: [
+      { match: "get_session_stats", responseDelayMs: 60,
+        response: { contextUsage: { tokens: 10, contextWindow: 1000, percent: 1 } } },
+      { match: "get_session_stats", repeat: true, responseDelayMs: 60,
+        response: { contextUsage: { tokens: 20, contextWindow: 2000, percent: 1 } } },
+    ],
+  } });
+  const patches: Partial<SessionState>[] = [];
+  const unsubscribe = ctx.manager.subscribe((event) => {
+    if (event.type !== "ops") return;
+    for (const op of event.ops) {
+      if (op.op === "state.patch") patches.push(op.state);
+    }
+  });
+  try {
+    const session = await ctx.manager.create({ projectPath: ctx.projectPath });
+    // 创建完成后，并发打开同一会话三次。
+    await Promise.all([ctx.manager.open(session.id), ctx.manager.open(session.id), ctx.manager.open(session.id)]);
+    await expect.poll(() => patches.at(-1)?.contextUsage?.contextWindow).toBe(2000);
+    const calls = readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
+      .trim().split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line) as { method: string });
+    // 只验证请求数上界，避免依赖回包与补发的精确时序。
+    expect(calls.filter((call) => call.method === "get_session_stats").length).toBeLessThanOrEqual(2);
+    expect(ctx.manager.getSnapshot(session.id)!.state.error).toBeNull();
+  } finally {
+    unsubscribe();
     await ctx.manager.shutdown();
   }
 });

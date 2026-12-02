@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import type { SessionSummary } from "../src/shared/types.js";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { ensureProject, login, newSession, PROJECT_NAME, PROJECT_PATH } from "./helpers/workspace.js";
 
 test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
@@ -158,12 +158,82 @@ test("短消息正文不被复制按钮覆盖，键盘聚焦可见", async ({ pa
   const message = page.getByTestId("chat-scroll").getByText("你好", { exact: true });
   await expect(message).toBeVisible();
   const copy = page.getByRole("button", { name: "复制消息" }).first();
-  const [textBox, copyBox] = await Promise.all([message.boundingBox(), copy.boundingBox()]);
-  expect(copyBox!.x).toBeGreaterThanOrEqual(textBox!.x + textBox!.width);
+  const copySlot = page.getByTestId("user-copy").first();
+  // 以气泡本体（article）为基准：按钮整体在气泡左侧，不侵入气泡内边距，也不覆盖正文。
+  const bubble = message.locator("xpath=ancestor::article");
+  const [bubbleBox, copyBox] = await Promise.all([bubble.boundingBox(), copySlot.boundingBox()]);
+  expect(copyBox!.x + copyBox!.width).toBeLessThanOrEqual(bubbleBox!.x);
   await copy.press("Tab");
   await page.keyboard.press("Shift+Tab");
   await expect(copy).toBeFocused();
-  await expect(copy.locator("..")).toHaveCSS("opacity", "1");
+  await expect(copySlot).toHaveCSS("opacity", "1");
+});
+
+async function expectCopyFailureWithoutResizing(article: Locator): Promise<void> {
+  await expect(article).toBeVisible();
+  const bubbleBefore = (await article.boundingBox())!;
+  const copy = article.getByRole("button", { name: "复制消息" });
+  await copy.click();
+  await expect(copy).toHaveAttribute("data-state", "failed");
+  await expect(article.getByRole("status")).toHaveText("复制失败");
+  const icon = copy.locator('svg[data-icon="x"]');
+  await expect(icon).toBeVisible();
+  await expect(icon).toHaveClass(/\btext-red-300\b/);
+  await expect(icon).toBeInViewport({ ratio: 1 });
+  const bubbleAfter = (await article.boundingBox())!;
+  expect(bubbleAfter.width).toBe(bubbleBefore.width);
+  expect(bubbleAfter.height).toBe(bubbleBefore.height);
+}
+
+test("窄屏长消息的复制失败图标完整落在视口内且不改变气泡尺寸", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error("denied")) },
+    });
+    Document.prototype.execCommand = () => false;
+  });
+  await login(page);
+  await page.getByRole("button", { name: "打开项目列表" }).click();
+  await ensureProject(page);
+  await newSession(page);
+  const text = "这是一条会占满气泡宽度的用户消息".repeat(4);
+  const secondText = "第二条用户消息";
+  const input = page.getByLabel("输入消息");
+  const feed = page.getByTestId("chat-scroll");
+  await input.fill(text);
+  await input.press("Enter");
+  await expect(feed.getByText("流式回复", { exact: true })).toBeVisible();
+  await expect(input).toBeEditable();
+  await input.fill(secondText);
+  await input.press("Enter");
+  const article = feed.locator("article").filter({ hasText: text });
+  const secondArticle = feed.locator("article").filter({ hasText: secondText });
+  await expect(secondArticle).toBeVisible();
+  await expectCopyFailureWithoutResizing(article);
+});
+
+test("窄屏单字消息的复制失败图标完整落在视口内且不改变气泡尺寸", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error("denied")) },
+    });
+    Document.prototype.execCommand = () => false;
+  });
+  await login(page);
+  await page.getByRole("button", { name: "打开项目列表" }).click();
+  await ensureProject(page);
+  await newSession(page);
+  const input = page.getByLabel("输入消息");
+  await input.fill("好");
+  await input.press("Enter");
+  const article = page.getByTestId("chat-scroll").locator("article").filter({
+    has: page.getByText("好", { exact: true }),
+  });
+  await expectCopyFailureWithoutResizing(article);
 });
 
 test("强制色模式下输入框可见键盘焦点", async ({ page, browserName }) => {
@@ -320,3 +390,32 @@ test("中等桌面：拖动侧栏后普通与虚拟聊天列的左右边缘对�
   await drag(-55);
   await checkEdges();
 });
+
+for (const viewport of [{ width: 1280, height: 820 }, { width: 390, height: 780 }]) {
+  test(`上下文环 tooltip 在 ${viewport.width}px 下落在输入区上方且在视口内`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await login(page);
+    // 窄屏的项目与会话在抽屉里，先打开才能添加项目、新建会话。
+    const drawerOpener = page.getByRole("button", { name: "打开项目列表" });
+    if (await drawerOpener.count() > 0) await drawerOpener.click();
+    await ensureProject(page);
+    await newSession(page);
+    const ring = page.getByTestId("context-ring");
+    await expect(ring).toBeVisible({ timeout: 10_000 });
+    await ring.click();
+    const tooltip = page.getByRole("tooltip");
+    await expect(tooltip).toBeVisible();
+    const box = (await tooltip.boundingBox())!;
+    // 该行用 items-center 对齐，行内容顶部取行内控件 y 的最小值（发送按钮 32px 最高）。
+    const rowControls = await Promise.all([
+      page.getByRole("button", { name: "发送" }).boundingBox(),
+      page.getByTestId("composer-model").boundingBox(),
+      ring.boundingBox(),
+    ]);
+    const rowTop = Math.min(...rowControls.map((control) => control!.y));
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(rowTop);
+  });
+}

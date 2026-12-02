@@ -47,19 +47,26 @@ test("命令面板、模型选择器、终端命令提示与扩展确认", async
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
 
-  // `/model` 打开模型与思考级别选择器（锚定两栏浮层）。
+  // `/model` 打开模型与思考级别选择器：模型列表在上，思考滑杆在下。
   await composer.fill("/model");
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
   await page.keyboard.press("Enter");
   const modelDialog = page.getByRole("dialog", { name: "模型与思考级别" });
   await expect(modelDialog).toBeVisible();
-  await expect(modelDialog.getByRole("listbox", { name: "模型" })).toBeVisible();
+  const modelList = modelDialog.getByRole("listbox", { name: "模型" });
+  await expect(modelList).toBeVisible();
   await expect(
-    modelDialog.getByRole("option", { name: /anthropic\/claude-sonnet-4/ }),
+    modelList.getByRole("option", { name: /anthropic\/claude-sonnet-4/ }),
   ).toBeVisible();
+  await expect(modelDialog.getByRole("slider", { name: "思考强度" })).toBeVisible();
+  // 平铺列表应恰好包含三个模型选项，不出现独立的供应商标题行。
+  await expect(modelList.locator(':scope > [role="option"]')).toHaveCount(3);
+  await expect(modelList.locator(':scope > :not([role="option"])')).toHaveCount(0);
   await modelDialog.getByRole("button", { name: "关闭模型选择器" }).click();
   await expect(modelDialog).toBeHidden();
+
+  await expect(page.getByRole("button", { name: /上下文/ })).toBeVisible();
 
   // 扩展命令从面板选中后插入 /deploy，Enter 作为 prompt 交给 pi 执行。
   await composer.fill("/dep");
@@ -83,4 +90,56 @@ test("命令面板、模型选择器、终端命令提示与扩展确认", async
   await expect(extensionDialog.getByText("请确认扩展操作")).toBeVisible();
   await extensionDialog.getByRole("button", { name: "确认" }).click();
   await expect(page.getByText("扩展已确认")).toBeVisible({ timeout: 10_000 });
+});
+
+test("150px 高的模型面板可滚动切换模型和思考强度", async ({ page }) => {
+  await login(page);
+  await ensureProject(page);
+  await newSession(page);
+  await page.setViewportSize({ width: 390, height: 150 });
+
+  const trigger = page.getByTestId("composer-model");
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "模型与思考级别" });
+  const current = dialog.getByRole("option", { name: /anthropic\/claude-sonnet-4/ });
+  await current.scrollIntoViewIfNeeded();
+  await expect(current).toBeInViewport({ ratio: 0.5 });
+  const next = dialog.getByRole("option", { name: /openai\/gpt-5/ });
+  await next.click();
+  await expect(next).toHaveAttribute("data-current", "true");
+  await expect(trigger).toContainText("openai/gpt-5");
+
+  await dialog.getByRole("slider", { name: "思考强度" }).scrollIntoViewIfNeeded();
+  await dialog.getByRole("button", { name: "high" }).click();
+  await expect(trigger).toContainText("high");
+});
+
+test("思考强度提交期间保留滑杆和档位按钮的键盘焦点", async ({ page }) => {
+  await login(page);
+  await ensureProject(page);
+  await newSession(page);
+
+  const trigger = page.getByTestId("composer-model");
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "模型与思考级别" });
+  const slider = dialog.getByRole("slider", { name: "思考强度" });
+  await slider.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(dialog).toHaveAttribute("aria-busy", "true");
+  await expect(slider).toBeFocused();
+  // 在回包等待中按键不会覆盖正在提交的档位或另发请求。
+  await page.keyboard.press("End");
+  await expect(trigger).toContainText("medium");
+  await expect(dialog).not.toHaveAttribute("aria-busy", "true");
+  await expect(slider).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(trigger).toContainText("low");
+
+  const high = dialog.getByRole("button", { name: "high" });
+  await high.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveAttribute("aria-busy", "true");
+  await expect(high).toBeFocused();
+  await expect(trigger).toContainText("high");
+  await expect(high).toBeFocused();
 });

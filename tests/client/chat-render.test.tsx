@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry } from "../../src/shared/session.js";
 import { ChatEntryView } from "../../client/src/components/ChatEntryView.js";
@@ -54,6 +54,60 @@ it("快照会话与期望会话不一致时不渲染旧条目", () => {
     />,
   );
   expect(screen.queryByText("旧会话消息")).not.toBeInTheDocument();
+});
+
+it("用户气泡的复制按钮绝对定位在气泡外，不再参与宽度", () => {
+  renderChat([{ id: "u", type: "user", text: "你好" }]);
+  const article = screen.getByText("你好").closest("article")!;
+  expect(article.className).not.toMatch(/\bgap-2\b/);
+  // 复制按钮的定位容器：绝对定位到气泡左侧，不再占据气泡内部宽度。
+  const copySlot = screen.getByTestId("user-copy");
+  expect(copySlot.className).toMatch(/\babsolute\b/);
+  expect(copySlot).toHaveStyle({ right: "calc(100% + 6px)" });
+  expect(within(copySlot).getByRole("button", { name: "复制消息" })).toBeInTheDocument();
+});
+
+it("用户气泡复制失败时复制槽不折行，按钮可访问名不变", async () => {
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error("拒绝")) } });
+  Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
+  renderChat([{ id: "u", type: "user", text: "你好" }]);
+
+  const copy = screen.getByRole("button", { name: "复制消息" });
+  fireEvent.click(copy);
+  const slot = screen.getByTestId("user-copy");
+  await waitFor(() => expect(within(slot).getByRole("status")).toHaveTextContent("复制失败"));
+  expect(slot).toHaveClass("whitespace-nowrap");
+  expect(copy).toHaveAccessibleName("复制消息");
+});
+
+it("单字用户气泡复制失败时原位显示红叉，不遮挡正文或改变布局", async () => {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: vi.fn().mockRejectedValue(new Error("拒绝")) },
+  });
+  Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
+  renderChat([{ id: "u", type: "user", text: "好" }]);
+
+  const message = screen.getByText("好");
+  const article = message.closest("article")!;
+  const slot = within(article).getByTestId("user-copy");
+  const copy = within(slot).getByRole("button", { name: "复制消息" });
+  const bubbleClass = article.className;
+  const buttonClass = copy.className;
+
+  fireEvent.click(copy);
+  await waitFor(() => expect(copy).toHaveAttribute("data-state", "failed"));
+  expect(copy.querySelector('[data-icon="x"]')).toHaveClass("text-red-300");
+  expect(within(slot).getByRole("status")).toHaveTextContent("复制失败");
+  expect(copy).toHaveAttribute("title", "复制失败");
+  expect(copy).toHaveAccessibleName("复制消息");
+  expect(copy).toHaveClass("w-7", "h-7");
+  expect(copy.className).toBe(buttonClass);
+  expect(article).toHaveClass("relative", "ml-auto", "w-fit", "max-w-[90%]", "px-3", "py-2");
+  expect(article.className).toBe(bubbleClass);
+  expect(article).not.toHaveClass("min-w-[5rem]");
+  expect([...article.children]).toEqual([message, slot]);
+  expect(slot).toHaveStyle({ right: "calc(100% + 6px)" });
 });
 
 it("助手正文中的绝对路径可点击，代码片段中的路径不转换", () => {
@@ -445,7 +499,10 @@ it("复制回复显示对勾与读屏提示，失败时给出可见反馈", asyn
   writeText.mockRejectedValueOnce(new Error("拒绝"));
   Object.defineProperty(document, "execCommand", { configurable: true, value: undefined });
   fireEvent.click(copy);
-  expect(await screen.findByText("复制失败")).toBeVisible();
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("复制失败"));
+  expect(copy.querySelector('[data-icon="x"]')).toHaveClass("text-red-300");
+  expect(copy).toHaveClass("w-7", "h-7");
+  expect(copy).toHaveAttribute("title", "复制失败");
   expect(copy).toHaveAccessibleName("复制回复");
 });
 

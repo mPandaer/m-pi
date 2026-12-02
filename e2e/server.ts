@@ -69,6 +69,7 @@ const LONG_HISTORY = Array.from({ length: 205 }, (_, i) => ({
  */
 const scenario = {
   version: "1.6.0",
+  mutableModelState: true,
   // 让假 pi 像真实 pi 一样把这一轮的会话条目落进会话文件：停止后重开能重建历史。
   persistHistory: true,
   historyDir: fakeSessionDir,
@@ -109,6 +110,12 @@ const scenario = {
       match: "get_available_thinking_levels",
       repeat: true,
       response: { levels: ["low", "medium", "high"] },
+    },
+    { match: "set_thinking_level", repeat: true, responseDelayMs: 450 },
+    {
+      match: "get_session_stats",
+      repeat: true,
+      response: { contextUsage: { tokens: 4200, contextWindow: 200000, percent: 2.1 } },
     },
     {
       match: "prompt",
