@@ -1,10 +1,13 @@
 import type {
   BackupInfo,
+  BuiltinCatalogDetail,
+  BuiltinCatalogState,
   FetchedModel,
   FetchModelsRequest,
   ProviderConfig,
   ProviderSources,
   ProvidersResponse,
+  ProviderWrite,
   SaveResult,
   TakeoverPreview,
   TestModelResponse,
@@ -91,6 +94,14 @@ export function fetchProviders(): Promise<ProvidersResponse> {
   return api<ProvidersResponse>("GET", "/api/providers");
 }
 
+export function fetchBuiltinCatalog(): Promise<BuiltinCatalogState> {
+  return api<BuiltinCatalogState>("GET", "/api/providers/builtin");
+}
+
+export function fetchBuiltinDetail(id: string): Promise<BuiltinCatalogDetail> {
+  return api<BuiltinCatalogDetail>("GET", `/api/providers/builtin/${encodeURIComponent(id)}`);
+}
+
 export function fetchProvider(id: string): Promise<ProviderConfig> {
   return api<ProviderConfig>("GET", `/api/providers/${encodeURIComponent(id)}`);
 }
@@ -108,7 +119,7 @@ export function takeoverProviders(
 }
 
 export function createProvider(
-  provider: ProviderConfig,
+  provider: ProviderWrite,
   revision: string,
   sources?: ProviderSources,
 ): Promise<SaveResult> {
@@ -121,7 +132,7 @@ export function createProvider(
 
 export function updateProvider(
   id: string,
-  provider: ProviderConfig,
+  provider: ProviderWrite,
   revision: string,
   sources?: ProviderSources,
 ): Promise<SaveResult> {

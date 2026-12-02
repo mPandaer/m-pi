@@ -15,7 +15,6 @@ export type ProviderDetailSubject =
 export interface ProviderDetailProps {
   subject: ProviderDetailSubject;
   narrow?: boolean;
-  builtinModelCount?: number;
   /** 逐字段来源，用于编辑模式的来源徽章。 */
   sources?: ProviderSources;
   /** 传入时才允许编辑；只读状态（unmanaged/invalid/absent）不要传。 */
@@ -71,7 +70,6 @@ function ExternalDetail({ external }: { external: ExternalProvider }) {
 export function ProviderDetail({
   subject,
   narrow = false,
-  builtinModelCount,
   sources,
   onSave,
   onDelete,
@@ -90,21 +88,6 @@ export function ProviderDetail({
   if (subject.kind === "external") return <ExternalDetail external={subject.external} />;
 
   const provider = subject.provider;
-  if (provider.kind === "builtin") {
-    return (
-      <div className="p-4">
-        <h2 className="break-words text-base font-semibold text-neutral-100">
-          {provider.name ?? provider.id}
-        </h2>
-        <dl className="mt-3 divide-y divide-neutral-800">
-          <Field label="ID">{provider.id}</Field>
-          <Field label="API Key">{provider.apiKey ? "已配置" : "未配置"}</Field>
-          <Field label="模型数量">{builtinModelCount ?? provider.models.length}</Field>
-        </dl>
-        <p className="mt-3 text-sm text-neutral-400">内置供应商的 Key 管理将随内置供应商分组提供。</p>
-      </div>
-    );
-  }
 
   async function runTest(modelId: string): Promise<void> {
     if (onTestModel === undefined) return;

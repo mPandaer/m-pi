@@ -219,7 +219,7 @@ v1 的「字段冲突就留空」在真实中转站上等于不填。改为：
 - 每个 provider 文件形状：`{ [api]: { "chat:<id>": Model, ... } }`。只取 `type === "chat"`（或 `type` 缺省）的条目。
 - **再叠一层 `models-store.json`**：pi 会把 pi.dev 下发的较新目录持久化到 `<agent-dir>/models-store.json`（如 `opencode-go` 带 `checkedAt`/`etag`）。先按供应商和原始模型 id 整条替换 bundled 条目，再按归一化 id 跨供应商计票；store 独有的供应商也算内置（标「来自更新目录」）。只读该文件，不写。
 - 内存缓存：复用成功解析的结果前，核对解析后的安装目录、更新目录文件的路径与 mtime、manifest mtime，以及内置供应商文件名集合与各文件的 mtime。失败结果不缓存，下次读取重试。
-- 失败（目录不存在、版本不支持、解析失败或应载入的聊天条目结构损坏）：`ProvidersResponse.builtinCatalog` 返回 `{ available: false, reason }`，损坏的条目在原因中标明文件名。前端只隐藏内置分组并显示一行说明，不影响自定义供应商；此时**内置条目一律只读**（§9.3）。
+- 失败（目录不存在、版本不支持、解析失败或应载入的聊天条目结构损坏）：`ProvidersResponse.builtinCatalog` 返回 `{ available: false, reason }`，损坏的条目在原因中标明文件名。前端显示内置目录不可用的原因，隐藏目录搜索及添加入口，仍列出已有内置覆盖但禁用行按钮，不影响自定义供应商；此时**内置条目一律只读**（§9.3）。
 
 ### 9.2 供应商名与认证方式
 
@@ -263,11 +263,11 @@ export const BUILTIN_META: Record<string, BuiltinMeta> = {
 
 | | 自定义 | 内置 |
 |---|---|---|
-| 列表分组 | 「自定义供应商」 | 「内置供应商（{n} 已配置 / {m}）」，默认折叠 |
+| 列表分组 | 「由 m-pi 管理」 | 「内置供应商（{n}/{m}）」，默认折叠；按显示名或 ID 搜索 |
 | 行徽章 | 无 | `内置` |
-| 标识/协议/Base URL | 可编辑 | 只读（Base URL 可作为覆盖项单独编辑） |
+| 标识/协议/Base URL | 可编辑 | 内置详情只编辑 Key；接口另支持 Base URL 和名称覆盖 |
 | 模型 | 可增删改 | 只读，来自 pi 目录 |
-| 高级 JSON | 有 | 无 |
+| 高级 JSON | 可编辑 | 仅显示已有的未建模字段，只读 |
 | 删除 | 删除整条供应商 | 删除 m-pi 写的覆盖条目（退回 pi 默认/未配置） |
 | 写盘 | 完整条目（含 `models`） | 只写 `apiKey`/`baseUrl`/`name` |
 
@@ -462,12 +462,12 @@ export interface ProvidersResponse {
 | GET | `/api/providers` | 响应加 `builtinCatalog`（**只含摘要**：id/名字/认证/已配置/可用/模型数） |
 | POST | `/api/providers` | body 支持 `kind: "builtin"`（校验：id 必须在目录里、体只允许 `apiKey`/`baseUrl`/`name`） |
 | PUT | `/api/providers/:id` | 内置条目只提交 `id`/`kind` 和要改的 `apiKey`/`baseUrl`/`name`，拒绝含 `models` 的完整配置；省略 `baseUrl`/`name` 保留原覆盖，传空字符串清除；已有其他字段原样保留（§9.4）；可省略已有 Key，清除 Key 请用「移除配置」 |
-| DELETE | `/api/providers/:id` | 内置条目删除即移除覆盖条目，语义同自定义删除（备份 + 回读） |
+| DELETE | `/api/providers/:id` | 内置条目删除即移除覆盖条目，语义同自定义删除（备份 + 回读）；请求只带 `revision`，由服务端判定类型 |
 | POST | `/api/providers/fetch-models` | 请求体加可选 `probeProtocols?: boolean`（§10.3 重试） |
 | GET | `/api/providers/builtin` | 同 `ProvidersResponse.builtinCatalog` 的目录摘要，供单独刷新 |
 | GET | `/api/providers/builtin/:id` | 单个内置供应商的模型清单（详情页用）；目录不可用或未找到 id 时返回 `404 builtin-unknown-provider` |
 
-`GET /api/providers` 每次保存/覆盖后都会重拉（`ProviderSettings.tsx` 现有行为），所以它只附带内置目录摘要（一个 provider 数据文件几十 KB，约 44 个）；客户端打开内置供应商详情时按 id 拉取并缓存模型清单。
+内置详情新增覆盖用 POST，已有覆盖用 PUT；两者提交 Key 时都只带 `id`／`kind`／`apiKey` 和 `revision`。保存、移除或覆盖后重读 `GET /api/providers` 更新配置状态；该接口只附带内置目录摘要（一个 provider 数据文件几十 KB，约 44 个），客户端打开内置供应商详情时才按 id 拉取并缓存模型清单。
 
 错误码新增：`builtin-catalog-unavailable`、`builtin-unsupported-auth`、`builtin-unknown-provider`。
 

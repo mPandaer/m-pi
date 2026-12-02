@@ -5,6 +5,7 @@ import type {
   ProviderFileState,
   ProviderSources,
 } from "@shared/providers.js";
+import { BuiltinProviders, type BuiltinProvidersProps } from "./BuiltinProviders.js";
 
 export interface ProviderListProps {
   narrow?: boolean;
@@ -15,6 +16,7 @@ export interface ProviderListProps {
   sources: ProviderSources;
   /** 文件状态决定管理供应商行的状态点。 */
   fileState: ProviderFileState;
+  builtin?: BuiltinProvidersProps;
   onSelect(key: string): void;
 }
 
@@ -81,9 +83,10 @@ export function ProviderList({
   selectedKey,
   sources: _sources,
   fileState,
+  builtin,
   onSelect,
 }: ProviderListProps) {
-  const empty = providers.length === 0 && external.length === 0;
+  const empty = providers.length === 0 && external.length === 0 && !builtin?.catalog.available && !builtin?.configuredIds.size;
   const [externalOpen, setExternalOpen] = useState(false);
   const status = FILE_STATUS[fileState];
 
@@ -130,6 +133,8 @@ export function ProviderList({
           </div>
         </section>
       )}
+
+      {builtin === undefined ? null : <BuiltinProviders {...builtin} />}
 
       {external.length === 0 ? null : (
         <section aria-label="由扩展/内置提供">

@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  BuiltinCatalogDetail,
+  BuiltinProviderWrite,
   ProviderConfig,
   ProviderSources,
   ProvidersResponse,
@@ -10,6 +12,7 @@ import {
   ApiError,
   createProvider,
   deleteProvider,
+  fetchBuiltinDetail,
   fetchProviders,
   overwriteProviders,
   restoreProviderBackup,
@@ -19,6 +22,7 @@ import {
 } from "../../lib/api.js";
 import { EmptyState } from "../EmptyState.js";
 import { BackupList } from "./BackupList.js";
+import { BuiltinProviderDetail } from "./BuiltinProviderDetail.js";
 import {
   ProviderList,
   externalKey,
@@ -47,7 +51,11 @@ const CORE_PROVIDER_IDS: readonly string[] = [
   "cerebras",
 ];
 
-type ProviderView = { kind: "list" } | { kind: "provider"; key: string } | { kind: "create" };
+type ProviderView =
+  | { kind: "list" }
+  | { kind: "provider"; key: string }
+  | { kind: "builtin"; id: string }
+  | { kind: "create" };
 type ProviderBrowseView = Exclude<ProviderView, { kind: "create" }>;
 
 interface ProviderNavigation {
@@ -171,7 +179,7 @@ function resolveSubject(
   selectedKey: string | null,
 ): ProviderDetailSubject | null {
   if (selectedKey === null) return null;
-  const provider = data.providers.find((item) => selectedKey === providerKey(item.id));
+  const provider = data.providers.find((item) => item.kind !== "builtin" && selectedKey === providerKey(item.id));
   if (provider !== undefined) return { kind: "provider", provider };
   const external = data.external.find((item) => selectedKey === externalKey(item.id));
   if (external !== undefined) return { kind: "external", external };
@@ -202,7 +210,8 @@ export function ProviderSettings({
     viewBeforeCreate: { kind: "list" },
   });
   const [pendingWrites, setPendingWrites] = useState(0);
-  const [reloadToken, setReloadToken] = useState(0);
+  const [overviewRequest, setOverviewRequest] = useState<{ mode: "replace" | "refresh" }>({ mode: "replace" });
+  const builtinDetails = useRef(new Map<string, Promise<BuiltinCatalogDetail>>());
   const [takeover, setTakeover] = useState<TakeoverPreview | null>(null);
   const [showBackups, setShowBackups] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -243,13 +252,30 @@ export function ProviderSettings({
     return () => {
       cancelled = true;
     };
-  }, [loadOverview, reloadToken]);
+  }, [loadOverview, overviewRequest]);
 
   const reload = useCallback((): void => {
-    setReloadToken((token) => token + 1);
+    setOverviewRequest({ mode: "replace" });
   }, []);
 
-  if (loading) {
+  function refreshOverview(): void {
+    // 内置详情写入后刷新徽章，不卸载当前页面或重置列表的展开及搜索状态。
+    setLoading(true);
+    setOverviewRequest({ mode: "refresh" });
+  }
+
+  const loadBuiltinDetail = useCallback((id: string): Promise<BuiltinCatalogDetail> => {
+    const cached = builtinDetails.current.get(id);
+    if (cached !== undefined) return cached;
+    const request = fetchBuiltinDetail(id).catch((error: unknown) => {
+      builtinDetails.current.delete(id);
+      throw error;
+    });
+    builtinDetails.current.set(id, request);
+    return request;
+  }, []);
+
+  if (loading && (data === null || overviewRequest.mode === "replace")) {
     return <EmptyState className="flex-1" title="正在加载供应商配置…" />;
   }
 
@@ -276,20 +302,27 @@ export function ProviderSettings({
   const browseView = view.kind === "create" ? viewBeforeCreate : view;
   const selectedKey = browseView.kind === "provider" ? browseView.key : null;
   const subject = resolveSubject(data, selectedKey);
-  const builtinModelCount = data.builtinCatalog?.available && subject?.kind === "provider"
-    ? data.builtinCatalog.providers.find(({ id }) => id === subject.provider.id)?.modelCount
-    : undefined;
+  const catalog = data.builtinCatalog;
+  const builtinSummaries = catalog?.available ? catalog.providers : [];
+  const builtinOverrides = data.providers.filter(({ kind }) => kind === "builtin");
+  const configuredIds = new Set(builtinOverrides.map(({ id }) => id));
+  const catalogIds = new Set(builtinSummaries.map(({ id }) => id));
+  const builtinId = browseView.kind === "builtin" ? browseView.id : undefined;
+  const builtinSummary = builtinSummaries.find(({ id }) => id === builtinId);
+  const builtinOverride = builtinOverrides.find(({ id }) => id === builtinId);
   const showList = !narrow || view.kind === "list";
   const showDetail = !narrow || view.kind !== "list";
   const revision = data.file.revision;
-  const canEdit = data.file.state === "managed" && revision !== null;
+  const canEdit = !loading && data.file.state === "managed" && revision !== null;
   const reservedIds = reservedProviderIds(data);
-  const createReservedIds = new Set([
-    ...reservedIds,
-    "builtin",
-    ...(data.builtinCatalog?.available ? data.builtinCatalog.providers.map(({ id }) => id) : []),
-  ]);
+  const createReservedIds = new Set([...reservedIds, "builtin", ...catalogIds]);
   const existingIds = new Set(data.providers.map((provider) => provider.id));
+  const builtinReadOnlyReason = !catalog?.available ? "内置目录不可用，暂时只读"
+    : builtinSummary === undefined ? "pi 已不再内置该供应商，可从备份恢复。"
+    : builtinOverride === undefined && (builtinSummary.configured || existingIds.has(builtinSummary.id))
+      ? "已有同名配置，无法在内置目录中编辑。"
+      : undefined;
+  const canEditBuiltin = canEdit && builtinReadOnlyReason === undefined && builtinSummary?.auth.includes("apiKey") === true;
 
   async function beginTakeover(): Promise<void> {
     setActionError(null);
@@ -407,8 +440,46 @@ export function ProviderSettings({
     }
   }
 
+  async function saveBuiltin(apiKey: string): Promise<void> {
+    if (!canEditBuiltin || revision === null || builtinId === undefined) {
+      throw new Error("当前内置配置不可写");
+    }
+    const provider: BuiltinProviderWrite = { id: builtinId, kind: "builtin", apiKey };
+    await writeBuiltin("已保存", () => builtinOverride === undefined
+      ? createProvider(provider, revision)
+      : updateProvider(builtinId, provider, revision));
+  }
+
+  async function removeBuiltin(): Promise<void> {
+    if (!canEditBuiltin || revision === null || builtinOverride === undefined) {
+      throw new Error("当前内置配置不可移除");
+    }
+    await writeBuiltin("已移除配置", () => deleteProvider(builtinOverride.id, revision));
+  }
+
+  async function writeBuiltin(verb: string, write: () => Promise<SaveResult>): Promise<void> {
+    setNotice(null);
+    try {
+      const result = await withPendingWrite(write);
+      noticeFrom(verb, result);
+      refreshOverview();
+    } catch (error) {
+      if (error instanceof ApiError && ["drift", "builtin-catalog-unavailable", "builtin-unsupported-auth", "builtin-unknown-provider"].includes(error.code)) {
+        refreshOverview();
+      }
+      throw error;
+    }
+  }
+
   function selectProvider(key: string): void {
-    const next: ProviderBrowseView = { kind: "provider", key };
+    selectBrowseView({ kind: "provider", key });
+  }
+
+  function selectBuiltin(id: string): void {
+    selectBrowseView({ kind: "builtin", id });
+  }
+
+  function selectBrowseView(next: ProviderBrowseView): void {
     setNavigation((current) => current.view.kind === "create"
       ? { ...current, viewBeforeCreate: next }
       : { ...current, view: next });
@@ -584,11 +655,14 @@ export function ProviderSettings({
           <div className={narrow ? "min-w-0 flex-1" : "w-64 shrink-0"}>
             <ProviderList
               narrow={narrow}
-              providers={data.providers}
-              external={data.external}
+              providers={data.providers.filter(({ kind }) => kind !== "builtin")}
+              external={data.external.filter(({ id }) => !catalogIds.has(id) && !configuredIds.has(id))}
               selectedKey={selectedKey}
               sources={sources}
               fileState={data.file.state}
+              builtin={catalog === undefined ? undefined : {
+                catalog, configuredIds, onAdd: selectBuiltin, onOpen: selectBuiltin,
+              }}
               onSelect={selectProvider}
             />
           </div>
@@ -617,6 +691,19 @@ export function ProviderSettings({
                 onCancel={cancelCreate}
                 onDraftChange={(draft) => setNewDraft({ view, draft })}
               />
+            ) : view.kind === "builtin" ? (
+              <BuiltinProviderDetail
+                key={view.id}
+                id={view.id}
+                summary={builtinSummary}
+                override={builtinOverride}
+                readOnlyReason={builtinReadOnlyReason}
+                narrow={narrow}
+                busy={loading || pendingWrites > 0}
+                loadDetail={loadBuiltinDetail}
+                onSave={canEditBuiltin ? saveBuiltin : undefined}
+                onRemove={canEditBuiltin && builtinOverride !== undefined ? removeBuiltin : undefined}
+              />
             ) : subject === null ? (
               <EmptyState title="选择一个供应商查看详情" />
             ) : (
@@ -624,7 +711,6 @@ export function ProviderSettings({
                 key={selectedKey ?? "none"}
                 subject={subject}
                 narrow={narrow}
-                builtinModelCount={builtinModelCount}
                 sources={sources}
                 reservedIds={reservedIds}
                 existingIds={existingIds}

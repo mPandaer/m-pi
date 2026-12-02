@@ -114,28 +114,34 @@ it("窄屏详情点击编辑后才显示含保存和取消的固定底部操作�
   expect(screen.queryByTestId("provider-actions")).not.toBeInTheDocument();
 });
 
-it("已配置的内置供应商仅显示 Key 状态和模型数量，不进入通用编辑器", async () => {
+it("窄屏内置供应商整页显示专用详情，不进入通用编辑器", async () => {
   vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json({
     ...OVERVIEW,
     providers: [{
       ...OVERVIEW.providers[0], id: "openai", name: "OpenAI", kind: "builtin", apiKey: "test-key", models: [],
     }],
     builtinCatalog: { available: true, providers: [{
-      id: "openai", name: "OpenAI", auth: ["apiKey"], configured: true, available: true, modelCount: 3,
+      id: "openai", name: "OpenAI", auth: ["apiKey"], configured: true, available: true, modelCount: 1,
     }] },
-  } satisfies ProvidersResponse));
+  } satisfies ProvidersResponse)).mockResolvedValueOnce(Response.json({
+    id: "openai", models: [{ id: "example-model", api: "openai-completions", contextWindow: 123456 }],
+  }));
   resize(390);
   render(<SettingsShell onBack={vi.fn()} />);
-  fireEvent.click(await screen.findByRole("button", { name: /OpenAI/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "内置供应商（1/1）" }));
+  fireEvent.click(screen.getByRole("button", { name: /OpenAI/ }));
 
+  expect(screen.queryByTestId("provider-list")).not.toBeInTheDocument();
   const detail = within(screen.getByTestId("provider-detail"));
-  expect(detail.getByText("API Key")).toBeInTheDocument();
-  expect(detail.getByText("已配置")).toBeInTheDocument();
-  expect(detail.queryByText("test-key")).not.toBeInTheDocument();
-  expect(detail.getByText("模型数量").nextElementSibling).toHaveTextContent("3");
-  expect(detail.getByText(/内置供应商分组/)).toBeInTheDocument();
-  expect(detail.getAllByRole("button")).toEqual([detail.getByRole("button", { name: "← 返回" })]);
-  expect(detail.queryByTestId("provider-actions")).not.toBeInTheDocument();
+  expect(detail.getByLabelText("API Key")).toHaveValue("");
+  expect(detail.getByRole("button", { name: "保存" })).toBeDisabled();
+  expect(detail.getByRole("button", { name: "移除配置" })).toBeEnabled();
+  expect(detail.getByTestId("provider-actions")).toHaveClass("sticky");
+  expect(detail.queryByRole("button", { name: "添加模型" })).not.toBeInTheDocument();
+  expect(await detail.findByText("123456")).toBeInTheDocument();
+  fireEvent.click(detail.getByRole("button", { name: "← 返回" }));
+  expect(screen.getByTestId("provider-list")).toBeInTheDocument();
+  expect(screen.queryByTestId("provider-detail")).not.toBeInTheDocument();
 });
 
 it("窄屏删除确认限制宽度并允许长供应商 ID 折行", async () => {
