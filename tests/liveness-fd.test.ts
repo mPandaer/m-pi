@@ -36,7 +36,7 @@ const helperScript = `
 
 type Fd3 = "missing" | "file" | "pipe";
 
-function runPi(args: string[], fd3: Fd3, input = "") {
+function runPi(args: string[], fd3: Fd3, input = "", timeout = 3000) {
   const file = fd3 === "file" ? openSync(helper, "r") : undefined;
   try {
     return spawnSync(process.execPath, args, {
@@ -45,7 +45,7 @@ function runPi(args: string[], fd3: Fd3, input = "") {
       stdio: fd3 === "missing" ? "pipe" : ["pipe", "pipe", "pipe", file ?? "pipe"],
       input,
       encoding: "utf8",
-      timeout: 3000,
+      timeout,
     });
   } finally {
     if (file !== undefined) closeSync(file);
@@ -133,6 +133,54 @@ test("helper 的工作流公告和前台 lifecycle 不会在 FD 3 重复上报�
   expect(frames[1]).toEqual({ ...idleFrame, agents: [{ id: "workflow-1:review", agent: "reviewer" }] });
   expect(frames.every(({ agents }) => agents.length <= 1)).toBe(true);
   expect(frames.at(-1)).toEqual(idleFrame);
+});
+
+test("helper 从 status.json 上报后台作业，损坏时清空，async-complete 后不再读", () => {
+  const result = runPi(["--input-type=module", "-e", helperScript + `
+    import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+    import { tmpdir } from "node:os";
+    import { join } from "node:path";
+    import { setTimeout as delay } from "node:timers/promises";
+    await new Promise(setImmediate);
+    const asyncDir = mkdtempSync(join(tmpdir(), "m-pi-job-"));
+    const statusFile = join(asyncDir, "status.json");
+    const job = { id: "job", asyncDir, mode: "chain", agent: "explorer" };
+    const status = (steps) => JSON.stringify({ mode: "chain", state: "running", steps });
+    const explorer = { agent: "explorer", status: "running" };
+    const reviewer = { agent: "reviewer", status: "running", label: "复查" };
+    try {
+      writeFileSync(statusFile, status([explorer]));
+      // 状态文件即使暂未标记工作流，启动事件也能阻止重复计数。
+      emit("subagent:async-started", { ...job, id: "workflow-1", mode: "workflow" });
+      emit("subagent:async-started", { ...job, id: "child", parentWorkflowRunId: "workflow-1" });
+      // 同一轮即覆盖文件；只有启动事件同步读取才能发出 explorer。
+      emit("subagent:async-started", job);
+      writeFileSync(statusFile, "invalid JSON");
+      for (let i = 0; i < 3; i++) emit("subagent:jobs-changed", { version: 1 });
+      await delay(1150);
+      writeFileSync(statusFile, status([{ ...explorer, status: "completed" }, reviewer]));
+      // 不发 jobs-changed，验证定时采样兜底。
+      await delay(1100);
+      emit("subagent:async-complete", { runId: job.id, state: "complete" });
+      rmSync(statusFile);
+      emit("subagent:jobs-changed", { version: 1 });
+      await delay(1100);
+      handlers.get("session_shutdown")();
+    } finally {
+      rmSync(asyncDir, { recursive: true, force: true });
+    }
+  `], "pipe", "", 4500);
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr.trim()).toBe("[m-pi] 无法读取后台作业 status.json（job）");
+  const frames = result.output[3].trim().split("\n").map((line) => JSON.parse(line));
+  const explorer = [{ id: "job:0", agent: "explorer" }];
+  expect(frames.slice(0, 3)).toEqual([idleFrame, { ...idleFrame, status: "busy" }, { ...idleFrame, status: "busy", agents: explorer }]);
+  expect(frames.at(-1)).toEqual({ version: 1, status: "unknown", agents: [] });
+  const rosters = frames.map(({ agents }) => JSON.stringify(agents));
+  expect(rosters.filter((roster, index) => roster !== rosters[index - 1]).map((roster) => JSON.parse(roster))).toEqual([
+    [], explorer, [], [{ id: "job:1", agent: "reviewer", label: "复查" }], [],
+  ]);
 });
 
 test("helper 的探针回复和异步忙碌提示携带同一份名单", async () => {

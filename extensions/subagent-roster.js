@@ -6,10 +6,14 @@ const MAX_ID_LENGTH = 200;
 const isNonEmptyString = (value) => typeof value === "string" && value.length > 0;
 const isId = (value) => isNonEmptyString(value) && value.length <= MAX_ID_LENGTH;
 const isOptionalString = (value) => value == null || typeof value === "string";
+const isWorkflowJob = ({ mode, parentWorkflowRunId }) => mode === "workflow" || isNonEmptyString(parentWorkflowRunId);
+const backgroundJobModes = new Set(["single", "chain", "parallel"]);
+const terminalJobStates = new Set(["complete", "completed", "failed", "partial", "paused", "stopped", "rejected"]);
 
 export function createSubagentRoster(options = {}) {
   const now = options.now ?? Date.now;
   const entries = new Map();
+  const jobs = new Map();
   // null 表示该次运行已结束：pi-subagents 可能随后从 events.jsonl 再转发 started。
   const workflowKeysByChildRunId = new Map();
 
@@ -70,24 +74,67 @@ export function createSubagentRoster(options = {}) {
     const { id, runId, parentWorkflowRunId } = payload;
     const childRunId = isId(runId) ? runId : id;
     if (!isId(childRunId)) return;
+    endJob(childRunId);
     const key = workflowKeysByChildRunId.get(childRunId);
     if (key !== null && (key !== undefined || isId(parentWorkflowRunId))) finishWorkflowChild(childRunId, key);
+  }
+
+  function beginJob(payload) {
+    if (payload === null || typeof payload !== "object") return false;
+    const { id, asyncDir } = payload;
+    if (!isId(id) || !isNonEmptyString(asyncDir) || isWorkflowJob(payload) || jobs.has(id)) return false;
+    jobs.set(id, { asyncDir, entries: [] });
+    return true;
+  }
+
+  function refreshJob(id, payload) {
+    const job = jobs.get(id);
+    if (!job) return;
+    const previous = job.entries;
+    job.entries = [];
+    if (payload === null || typeof payload !== "object") return false;
+    const { mode, state, steps, parentWorkflowRunId } = payload;
+    if (isWorkflowJob(payload) || terminalJobStates.has(state)) {
+      endJob(id);
+      return;
+    }
+    if ((mode !== undefined && !backgroundJobModes.has(mode)) || !isOptionalString(parentWorkflowRunId) ||
+      (state !== undefined && state !== "running" && state !== "queued") || !Array.isArray(steps) ||
+      !steps.every((step) => isNonEmptyString(step?.agent) && typeof step.status === "string" && isOptionalString(step.label))) return false;
+
+    const startedAtById = new Map(previous.map(({ info, startedAt }) => [info.id, startedAt]));
+    steps.forEach(({ agent, status, label }, index) => {
+      const stepId = `${id}:${index}`;
+      if (status !== "running" || !isId(stepId)) return;
+      job.entries.push({
+        info: { id: stepId, agent: agent.slice(0, MAX_NAME_LENGTH), ...(label == null ? {} : { label }) },
+        startedAt: startedAtById.get(stepId) ?? now(),
+      });
+    });
+  }
+
+  function endJob(id) {
+    jobs.delete(id);
   }
 
   return {
     applyLifecycle,
     applyChildStatus,
     applyAsyncComplete,
-    beginJob() {},
-    refreshJob() {},
-    endJob() {},
-    list: () => [...entries.values()]
+    beginJob,
+    refreshJob,
+    endJob,
+    *jobDirectories() {
+      for (const [id, job] of jobs) yield [id, job.asyncDir];
+    },
+    list: () => [...entries.values(), ...[...jobs.values()].flatMap((job) => job.entries)]
       .sort((a, b) => a.startedAt - b.startedAt)
       .slice(-MAX_AGENTS)
       .map(({ info }) => ({ ...info })),
     clear() {
       entries.clear();
       workflowKeysByChildRunId.clear();
+      jobs.clear();
     },
   };
 }

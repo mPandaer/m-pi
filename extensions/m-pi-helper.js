@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
 import { Socket } from "node:net";
+import { join } from "node:path";
 import { createSubagentRoster } from "./subagent-roster.js";
 
+const JOB_REFRESH_MS = 1000;
+const JOBS_CHANGED_COALESCE_MS = 250;
 const registryKey = Symbol.for("@agegr/pi-web/session-liveness/v1");
 const channelKey = Symbol.for("m-pi/session-liveness-channel/v1");
 
@@ -93,6 +97,41 @@ export default function (pi) {
         }
       };
       const roster = createSubagentRoster();
+      // 启动后的立即读取和后续刷新共用每个作业的 1 秒间隔。
+      const nextJobReads = new Map();
+      let jobRefreshTimer;
+      let jobsChangedTimer;
+      const readJob = (id, asyncDir) => {
+        nextJobReads.set(id, performance.now() + JOB_REFRESH_MS);
+        try {
+          const payload = JSON.parse(readFileSync(join(asyncDir, "status.json"), "utf8"));
+          if (roster.refreshJob(id, payload) === false) process.stderr.write(`[m-pi] 无效的后台作业 status.json（${id}）\n`);
+        } catch {
+          roster.refreshJob(id, null);
+          process.stderr.write(`[m-pi] 无法读取后台作业 status.json（${id}）\n`);
+        }
+      };
+      const refreshJobs = () => {
+        clearTimeout(jobRefreshTimer);
+        if (channel.sample !== sample) return;
+        let nextRead = Infinity;
+        for (const [id, asyncDir] of roster.jobDirectories()) {
+          if (performance.now() >= nextJobReads.get(id)) readJob(id, asyncDir);
+        }
+        const activeIds = new Set();
+        for (const [id] of roster.jobDirectories()) {
+          activeIds.add(id);
+          nextRead = Math.min(nextRead, nextJobReads.get(id));
+        }
+        for (const id of nextJobReads.keys()) if (!activeIds.has(id)) nextJobReads.delete(id);
+        if (nextRead < Infinity) {
+          jobRefreshTimer = setTimeout(() => {
+            refreshJobs();
+            channel.publish();
+          }, Math.max(1, Math.ceil(nextRead - performance.now())));
+          jobRefreshTimer.unref();
+        }
+      };
       channel.sample = sample;
       channel.roster = roster;
       setImmediate(channel.publish);
@@ -107,16 +146,42 @@ export default function (pi) {
       });
       const unsubscribeLifecycle = updateRoster("task:subagent:lifecycle", roster.applyLifecycle);
       const unsubscribeChildStatus = updateRoster("subagent:child-status", roster.applyChildStatus);
-      const unsubscribeAsyncComplete = updateRoster("subagent:async-complete", roster.applyAsyncComplete);
-      // 捕捉两次定时采样之间启动并完成的异步任务。
-      const unsubscribeAsyncStarted = pi.events.on("subagent:async-started", () => {
-        if (channel.sample === sample) channel.report("busy");
+      const unsubscribeAsyncComplete = updateRoster("subagent:async-complete", (payload) => {
+        roster.applyAsyncComplete(payload);
+        refreshJobs();
+      });
+      const unsubscribeAsyncStarted = pi.events.on("subagent:async-started", (payload) => {
+        if (channel.sample !== sample) return;
+        try {
+          if (roster.beginJob(payload)) {
+            readJob(payload.id, payload.asyncDir);
+            refreshJobs();
+          }
+        } catch {
+          process.stderr.write("[m-pi] 无法处理 subagent:async-started\n");
+        }
+        // 捕捉两次定时采样之间启动并完成的异步任务。
+        channel.report("busy");
+      });
+      const unsubscribeJobsChanged = pi.events.on("subagent:jobs-changed", () => {
+        if (channel.sample !== sample || nextJobReads.size === 0 || jobsChangedTimer !== undefined) return;
+        jobsChangedTimer = setTimeout(() => {
+          jobsChangedTimer = undefined;
+          if (channel.sample !== sample) return;
+          refreshJobs();
+          channel.publish();
+        }, JOBS_CHANGED_COALESCE_MS);
+        jobsChangedTimer.unref();
       });
       release = () => {
         unsubscribeLifecycle();
         unsubscribeChildStatus();
         unsubscribeAsyncComplete();
         unsubscribeAsyncStarted();
+        unsubscribeJobsChanged();
+        clearTimeout(jobRefreshTimer);
+        clearTimeout(jobsChangedTimer);
+        nextJobReads.clear();
         roster.clear();
         if (channel.sample !== sample) return;
         channel.sample = undefined;
