@@ -143,7 +143,7 @@ export function ModelRow({
           type="button"
           onClick={onToggle}
           aria-expanded={expanded}
-          className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
+          className="max-md:max-w-[45%] max-md:truncate rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
         >
           {expanded ? `收起模型 ${title}` : `展开模型 ${title}`}
         </button>
@@ -156,7 +156,7 @@ export function ModelRow({
         <button
           type="button"
           onClick={onRemove}
-          className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950"
+          className="max-md:max-w-[45%] max-md:truncate rounded border border-neutral-700 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950"
         >
           删除模型 {title}
         </button>
@@ -289,7 +289,7 @@ export function ModelRow({
             </label>
           </div>
 
-          <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-start gap-2">
+          <div className="grid grid-cols-1 items-start gap-2 md:grid-cols-[8rem_minmax(0,1fr)]">
             <span className="pt-1 text-xs text-neutral-400">
               价格
               <SourceBadge kind={effective("cost")} />
@@ -310,7 +310,7 @@ export function ModelRow({
                     inputMode="decimal"
                     value={draft.cost[field]}
                     onChange={(event) => patchCost(field, event.target.value)}
-                    className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 outline-none focus:border-neutral-500"
+                    className="min-w-0 w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 outline-none focus:border-neutral-500"
                   />
                 </label>
               ))}

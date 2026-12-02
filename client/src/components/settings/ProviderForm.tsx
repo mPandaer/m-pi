@@ -48,6 +48,7 @@ const SOURCE_FIELDS: readonly SourceField[] = [
 
 export interface ProviderFormProps {
   initial: ProviderConfig | null;
+  narrow?: boolean;
   /**
    * 新建表单在 drift 重载后用来恢复表单初值；只在 `initial === null` 时生效，
    * 不改变「新建」的解锁/删除语义。
@@ -149,6 +150,7 @@ function buildSources(
 
 export function ProviderForm({
   initial,
+  narrow = false,
   draftSeed,
   sources,
   reservedIds,
@@ -485,7 +487,7 @@ export function ProviderForm({
 
   return (
     <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4 p-4">
-      <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
+      <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
         <label htmlFor="provider-name" className="text-xs text-neutral-400">
           名称
         </label>
@@ -497,7 +499,7 @@ export function ProviderForm({
         />
       </div>
 
-      <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-start gap-2">
+      <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
         <label htmlFor="provider-id" className="pt-1 text-xs text-neutral-400">
           标识
         </label>
@@ -556,7 +558,7 @@ export function ProviderForm({
         </div>
       </div>
 
-      <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
+      <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
         <label htmlFor="provider-api" className="text-xs text-neutral-400">
           协议
         </label>
@@ -565,7 +567,7 @@ export function ProviderForm({
             id="provider-api"
             value={api}
             onChange={(event) => setApi(event.target.value as ProviderApi)}
-            className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-200 outline-none focus:border-neutral-500"
+            className="max-w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-sm text-neutral-200 outline-none focus:border-neutral-500"
           >
             {PROVIDER_APIS.map((value) => (
               <option key={value} value={value}>
@@ -579,7 +581,7 @@ export function ProviderForm({
         </div>
       </div>
 
-      <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
+      <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
         <label htmlFor="provider-base-url" className="text-xs text-neutral-400">
           Base URL
         </label>
@@ -592,7 +594,7 @@ export function ProviderForm({
         />
       </div>
 
-      <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-center gap-2">
+      <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[8rem_minmax(0,1fr)]">
         <label htmlFor="provider-api-key" className="text-xs text-neutral-400">
           API Key
         </label>
@@ -614,7 +616,7 @@ export function ProviderForm({
         </div>
       </div>
 
-      <fieldset>
+      <fieldset className="min-w-0">
         <legend className="text-xs font-medium text-neutral-400">模型</legend>
 
         <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -664,9 +666,9 @@ export function ProviderForm({
                         onChange={(event) =>
                           handleCandidateToggle(candidate, event.target.checked)}
                       />
-                      <span className="font-mono">{candidate.id}</span>
+                      <span className="min-w-0 break-words font-mono">{candidate.id}</span>
                       {candidate.name === undefined || candidate.name === candidate.id ? null : (
-                        <span className="text-neutral-500">{candidate.name}</span>
+                        <span className="min-w-0 break-words text-neutral-500">{candidate.name}</span>
                       )}
                     </label>
                   </li>
@@ -704,7 +706,7 @@ export function ProviderForm({
             id="provider-new-model"
             value={newModelId}
             onChange={(event) => setNewModelId(event.target.value)}
-            className="rounded border border-neutral-700 bg-neutral-950 px-2 py-1 font-mono text-xs text-neutral-200 outline-none focus:border-neutral-500"
+            className="min-w-0 rounded border border-neutral-700 bg-neutral-950 px-2 py-1 font-mono text-xs text-neutral-200 outline-none focus:border-neutral-500"
           />
           <button
             type="button"
@@ -736,7 +738,12 @@ export function ProviderForm({
         </p>
       )}
 
-      <div className="flex items-center justify-between gap-2 border-t border-neutral-800 pt-3">
+      <div
+        data-testid="provider-actions"
+        className={`flex flex-wrap items-center justify-between gap-2 border-t ${narrow
+          ? "sticky bottom-0 z-10 -mx-4 -mb-4 border-[var(--mpi-border)] bg-[var(--mpi-surface)] px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] [&_button]:min-h-11"
+          : "border-neutral-800 pt-3"}`}
+      >
         <div className="flex gap-2">
           <button
             type="submit"
@@ -756,8 +763,8 @@ export function ProviderForm({
         </div>
 
         {onDelete === undefined || initial === null ? null : confirmDelete ? (
-          <div role="alertdialog" className="flex items-center gap-2 text-xs text-red-200">
-            <span>确认删除供应商「{initial.id}」？删除前会先备份。</span>
+          <div role="alertdialog" className="flex flex-wrap items-center gap-2 text-xs text-red-200">
+            <span className="min-w-0 break-words">确认删除供应商「{initial.id}」？删除前会先备份。</span>
             <button
               type="button"
               onClick={() => void handleDelete()}

@@ -14,6 +14,7 @@ export type ProviderDetailSubject =
 
 export interface ProviderDetailProps {
   subject: ProviderDetailSubject;
+  narrow?: boolean;
   /** 逐字段来源，用于编辑模式的来源徽章。 */
   sources?: ProviderSources;
   /** 传入时才允许编辑；只读状态（unmanaged/invalid/absent）不要传。 */
@@ -53,7 +54,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 function ExternalDetail({ external }: { external: ExternalProvider }) {
   return (
     <div className="p-4">
-      <h2 className="text-base font-semibold text-neutral-100">
+      <h2 className="break-words text-base font-semibold text-neutral-100">
         {external.name ?? external.id}
       </h2>
       <dl className="mt-3 divide-y divide-neutral-800">
@@ -67,6 +68,7 @@ function ExternalDetail({ external }: { external: ExternalProvider }) {
 
 export function ProviderDetail({
   subject,
+  narrow = false,
   sources,
   onSave,
   onDelete,
@@ -107,6 +109,7 @@ export function ProviderDetail({
     return (
       <ProviderForm
         initial={provider}
+        narrow={narrow}
         sources={sources}
         reservedIds={reservedIds ?? new Set()}
         existingIds={existingIds ?? new Set()}
@@ -141,8 +144,8 @@ export function ProviderDetail({
 
   return (
     <div className="p-4">
-      <div className="flex items-start justify-between gap-2">
-        <h2 className="text-base font-semibold text-neutral-100">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h2 className="min-w-0 break-words text-base font-semibold text-neutral-100">
           {provider.name ?? provider.id}
         </h2>
         <div className="flex shrink-0 gap-2">

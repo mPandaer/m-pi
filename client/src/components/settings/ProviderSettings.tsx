@@ -47,7 +47,11 @@ const CORE_PROVIDER_IDS: readonly string[] = [
   "cerebras",
 ];
 
+type ProviderView = { kind: "list" } | { kind: "provider"; key: string } | { kind: "create" };
+type ProviderBrowseView = Exclude<ProviderView, { kind: "create" }>;
+
 export interface ProviderSettingsProps {
+  narrow?: boolean;
   /** 测试注入：读取 `GET /api/providers`。 */
   loadOverview?(): Promise<ProvidersResponse>;
   /** 以下动作可由测试注入；缺省时调用真实 HTTP API。 */
@@ -131,7 +135,7 @@ function StateBanner({
         <div role="status" className="border-b border-amber-900 bg-amber-950/60 px-4 py-2 text-sm text-amber-200">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>models.json 已在 m-pi 之外被修改，请选择如何处理。</span>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <ActionButton label="重新加载" onClick={onReload} />
               <ActionButton label="覆盖" title="覆盖（先备份）" onClick={onOverwrite} />
               <ActionButton label="还原" title="还原备份" onClick={onRestore} />
@@ -177,6 +181,7 @@ function reservedProviderIds(data: ProvidersResponse): Set<string> {
 }
 
 export function ProviderSettings({
+  narrow = false,
   loadOverview,
   onCreate,
   onTakeover,
@@ -187,9 +192,9 @@ export function ProviderSettings({
   const [data, setData] = useState<ProvidersResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [view, setView] = useState<ProviderView>({ kind: "list" });
+  const [viewBeforeCreate, setViewBeforeCreate] = useState<ProviderBrowseView>({ kind: "list" });
   const [reloadToken, setReloadToken] = useState(0);
-  const [creating, setCreating] = useState(false);
   const [takeover, setTakeover] = useState<TakeoverPreview | null>(null);
   const [showBackups, setShowBackups] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -259,7 +264,11 @@ export function ProviderSettings({
 
   const sources: ProviderSources = data.sources ?? {};
   const overview = data;
+  const browseView = view.kind === "create" ? viewBeforeCreate : view;
+  const selectedKey = browseView.kind === "provider" ? browseView.key : null;
   const subject = resolveSubject(data, selectedKey);
+  const showList = !narrow || view.kind === "list";
+  const showDetail = !narrow || view.kind !== "list";
   const revision = data.file.revision;
   const canEdit = data.file.state === "managed" && revision !== null;
   const reservedIds = reservedProviderIds(data);
@@ -314,9 +323,8 @@ export function ProviderSettings({
     setNotice(null);
     try {
       const result = await createProvider(provider, revision, nextSources);
-      setCreating(false);
       setNewDraft(null);
-      setSelectedKey(providerKey(provider.id));
+      setView({ kind: "provider", key: providerKey(provider.id) });
       noticeFrom("已保存", result);
       reload();
       return result;
@@ -339,7 +347,7 @@ export function ProviderSettings({
     try {
       const result = await updateProvider(originalId, provider, revision, nextSources);
       setPendingEdit(null);
-      setSelectedKey(providerKey(provider.id));
+      setView({ kind: "provider", key: providerKey(provider.id) });
       noticeFrom("已保存", result);
       reload();
       return result;
@@ -358,7 +366,7 @@ export function ProviderSettings({
     try {
       const result = await deleteProvider(subject.provider.id, revision);
       setPendingEdit(null);
-      setSelectedKey(null);
+      setView({ kind: "list" });
       noticeFrom("已删除", result);
       reload();
     } catch (deleteError) {
@@ -367,10 +375,23 @@ export function ProviderSettings({
     }
   }
 
-  function selectProvider(key: string | null): void {
-    setSelectedKey(key);
+  function selectProvider(key: string): void {
+    const next: ProviderBrowseView = { kind: "provider", key };
+    if (view.kind === "create") setViewBeforeCreate(next);
+    else setView(next);
     setPendingEdit(null);
     setNotice(null);
+  }
+
+  function cancelCreate(): void {
+    setView(viewBeforeCreate);
+    setNewDraft(null);
+  }
+
+  function returnToList(): void {
+    setView({ kind: "list" });
+    setPendingEdit(null);
+    setNewDraft(null);
   }
 
   function handleDraftChange(
@@ -394,7 +415,7 @@ export function ProviderSettings({
         : existing));
     let draftProviderId: string | null = null;
     let draftSources: ProviderSources[string] | undefined;
-    if (creating && newDraft !== null) {
+    if (view.kind === "create" && newDraft !== null) {
       // 新建供应商不在 overview 里：drift 重载后按草稿追加。
       if (!nextProviders.some((provider) => provider.id === newDraft.provider.id)) {
         nextProviders.push(newDraft.provider);
@@ -413,8 +434,7 @@ export function ProviderSettings({
     try {
       const result = await overwriteProviders(nextProviders, revision, nextSources);
       setPendingEdit(null);
-      setNewDraft(null);
-      setCreating(false);
+      if (view.kind === "create") cancelCreate();
       noticeFrom("已覆盖", result);
       reload();
     } catch (overwriteError) {
@@ -435,18 +455,19 @@ export function ProviderSettings({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-start justify-between gap-3 border-b border-neutral-800 px-4 py-3">
-        <div className="min-w-0">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-neutral-800 px-4 py-3">
+        <div className="min-w-0 flex-1">
           <h1 className="text-sm font-semibold text-neutral-100">供应商</h1>
           <p className="mt-0.5 break-all font-mono text-xs text-neutral-500">{data.file.path}</p>
         </div>
-        <div className="flex shrink-0 gap-2">
-          {canEdit ? (
+        <div className="flex flex-wrap gap-2">
+          {canEdit && (!narrow || view.kind === "list") ? (
             <button
               type="button"
               onClick={() => {
-                setCreating(true);
+                if (view.kind !== "create") setViewBeforeCreate(view);
+                setView({ kind: "create" });
                 setNewDraft(null);
                 setActionError(null);
               }}
@@ -504,7 +525,7 @@ export function ProviderSettings({
             </ul>
           )}
           {notice.affectedSessions.length === 0 ? null : (
-            <p className="mt-1 text-xs text-amber-200">
+            <p className="mt-1 break-words text-xs text-amber-200">
               受影响的运行中会话：{notice.affectedSessions.join("、")}。请重开这些会话（不会自动中断）。
             </p>
           )}
@@ -520,54 +541,70 @@ export function ProviderSettings({
       )}
 
       <div className="flex min-h-0 flex-1">
-        <div className="w-64 shrink-0">
-          <ProviderList
-            providers={data.providers}
-            external={data.external}
-            selectedKey={selectedKey}
-            sources={sources}
-            fileState={data.file.state}
-            onSelect={selectProvider}
-          />
-        </div>
-        <div className="min-w-0 flex-1 overflow-y-auto">
-          {creating ? (
-            <ProviderForm
-              initial={null}
-              draftSeed={newDraft?.provider}
-              sources={newDraft === null ? sources : { ...sources, ...newDraft.sources }}
-              reservedIds={reservedIds}
-              existingIds={existingIds}
-              onSave={saveNewProvider}
-              onCancel={() => {
-                setCreating(false);
-                setNewDraft(null);
-              }}
-              onDraftChange={(provider, draftSources) =>
-                setNewDraft({ provider, sources: draftSources })}
-            />
-          ) : subject === null ? (
-            <EmptyState title="选择一个供应商查看详情" />
-          ) : (
-            <ProviderDetail
-              key={selectedKey ?? "none"}
-              subject={subject}
+        {showList ? (
+          <div className={narrow ? "min-w-0 flex-1" : "w-64 shrink-0"}>
+            <ProviderList
+              narrow={narrow}
+              providers={data.providers}
+              external={data.external}
+              selectedKey={selectedKey}
               sources={sources}
-              reservedIds={reservedIds}
-              existingIds={existingIds}
-              onSave={canEdit ? saveExistingProvider : undefined}
-              onDelete={canEdit ? deleteSelectedProvider : undefined}
-              onDraftChange={canEdit ? handleDraftChange : undefined}
-              onDraftDiscard={canEdit ? () => setPendingEdit(null) : undefined}
-              onTestModel={
-                subject.kind === "provider"
-                  ? (modelId) => testProviderModel(subject.provider.id, modelId)
-                  : undefined
-              }
-              hasUnsavedChanges={pendingEdit !== null}
+              fileState={data.file.state}
+              onSelect={selectProvider}
             />
-          )}
-        </div>
+          </div>
+        ) : null}
+        {showDetail ? (
+          <section
+            data-testid="provider-detail"
+            className="min-w-0 flex-1 overflow-y-auto"
+          >
+            {narrow ? (
+              <button
+                type="button"
+                onClick={returnToList}
+                className="mx-4 mt-2 min-h-11 rounded-md px-2 text-sm text-[var(--mpi-text)] transition hover:bg-[var(--mpi-hover)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)]"
+              >
+                ← 返回
+              </button>
+            ) : null}
+            {view.kind === "create" ? (
+              <ProviderForm
+                initial={null}
+                narrow={narrow}
+                draftSeed={newDraft?.provider}
+                sources={newDraft === null ? sources : { ...sources, ...newDraft.sources }}
+                reservedIds={reservedIds}
+                existingIds={existingIds}
+                onSave={saveNewProvider}
+                onCancel={cancelCreate}
+                onDraftChange={(provider, draftSources) =>
+                  setNewDraft({ provider, sources: draftSources })}
+              />
+            ) : subject === null ? (
+              <EmptyState title="选择一个供应商查看详情" />
+            ) : (
+              <ProviderDetail
+                key={selectedKey ?? "none"}
+                subject={subject}
+                narrow={narrow}
+                sources={sources}
+                reservedIds={reservedIds}
+                existingIds={existingIds}
+                onSave={canEdit ? saveExistingProvider : undefined}
+                onDelete={canEdit ? deleteSelectedProvider : undefined}
+                onDraftChange={canEdit ? handleDraftChange : undefined}
+                onDraftDiscard={canEdit ? () => setPendingEdit(null) : undefined}
+                onTestModel={
+                  subject.kind === "provider"
+                    ? (modelId) => testProviderModel(subject.provider.id, modelId)
+                    : undefined
+                }
+                hasUnsavedChanges={pendingEdit !== null}
+              />
+            )}
+          </section>
+        ) : null}
       </div>
 
       {takeover === null ? null : (

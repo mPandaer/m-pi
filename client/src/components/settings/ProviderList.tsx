@@ -7,6 +7,7 @@ import type {
 } from "@shared/providers.js";
 
 export interface ProviderListProps {
+  narrow?: boolean;
   providers: ProviderConfig[];
   external: ExternalProvider[];
   selectedKey: string | null;
@@ -74,6 +75,7 @@ function ListButton(props: {
 }
 
 export function ProviderList({
+  narrow = false,
   providers,
   external,
   selectedKey,
@@ -86,7 +88,10 @@ export function ProviderList({
   const status = FILE_STATUS[fileState];
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto border-r border-neutral-800 bg-neutral-900/40 p-2">
+    <div
+      data-testid="provider-list"
+      className={`flex h-full flex-col overflow-y-auto bg-neutral-900/40 p-2 ${narrow ? "" : "border-r border-neutral-800"}`}
+    >
       {empty ? (
         <p className="px-2 py-4 text-sm text-neutral-500">还没有供应商配置。</p>
       ) : null}
