@@ -2762,6 +2762,7 @@ it("打开会话后缓存 contextUsage，并随 state.patch 推送", async () =>
 it("agent_settled 后刷新 contextUsage，回包缺失时保留旧值", async () => {
   const ctx = context({ scenario: {
     version: "1.6.0", state: { sessionFile: "/tmp/fake.jsonl", leafId: null }, entries: [],
+    callsFile: "calls.jsonl",
     steps: [
       { match: "get_session_stats", response: { contextUsage: { tokens: 100, contextWindow: 1000, percent: 10 } } },
       { match: "get_session_stats", repeat: true, response: {} },
@@ -2783,11 +2784,15 @@ it("agent_settled 后刷新 contextUsage，回包缺失时保留旧值", async (
     await ctx.manager.open(session.id);
     await expect.poll(() => patches.at(-1)?.contextUsage?.contextWindow).toBe(1000);
     await ctx.manager.prompt(session.id, "hi");
+    await expect.poll(() => readFileSync(join(ctx.dir, "calls.jsonl"), "utf8")
+      .trim().split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line) as { method: string })
+      .filter((call) => call.method === "get_session_stats").length).toBeGreaterThanOrEqual(2);
+    // 若刷新仍在飞，共享它的回包；若已结束，额外读取的空回包不会更新缓存。
+    expect(await ctx.manager.getSessionStats(session.id)).toEqual({});
     const patchCount = patches.length;
-    // 空统计回包本身不广播；等待排在统计请求之后的 RPC 回执来生成新补丁。
     await ctx.manager.setThinkingLevel(session.id, "low");
-    await expect.poll(() => patches.slice(patchCount).at(-1)?.contextUsage?.contextWindow).toBe(1000);
-    expect(patches.at(-1)?.error).toBeNull();
+    expect(patches[patchCount]).toMatchObject({ contextUsage: { contextWindow: 1000 }, error: null });
   } finally {
     unsubscribe();
     await ctx.manager.shutdown();
