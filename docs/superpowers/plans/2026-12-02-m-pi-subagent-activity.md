@@ -117,7 +117,7 @@ it("名单随 state.patch 推送，进程退出后清空", async () => {
   // await vi.waitFor(() => expect(manager.getSnapshot(id)!.state.subagents).toHaveLength(2))
   // 订阅到的 patch 中至少一条 state.subagents 长度为 2
   // setWork({ [id]: { status: "idle", agents: [] } }) → waitFor 长度为 0
-  // await manager.close(id) → getSnapshot(id) 为 null（或重开后 subagents 为 []）
+  // await manager.closeSession(id) → getSnapshot(id) 为 null（或重新 open 后 subagents 为 []）
 });
 ```
 
@@ -169,10 +169,12 @@ git commit -m "feat: 会话状态携带子代理名单"
 
 - [ ] **Step 1: 写失败测试**
 
+现有 `backgroundContext()` 只透传 `managerOptions`；先给它加一个 `configOptions` 参数（合并进 `context({ configOptions })`），本用例用 `{ protectBackgroundWork: true }`。
+
 ```ts
 // tests/session-manager.test.ts 追加
 it("protectBackgroundWork 开启时仍看到子代理名单", async () => {
-  // configOptions: { protectBackgroundWork: true }，场景 livenessIntervalMs: 50
+  // backgroundContext({}, { protectBackgroundWork: true })，场景 livenessIntervalMs: 50
   // setWork({ [id]: { status: "idle", agents: [{id:"a1",agent:"explorer"}] } })
   // await vi.waitFor(() => expect(manager.getSnapshot(id)!.state.subagents).toHaveLength(1))
 });
@@ -325,6 +327,7 @@ git commit -m "feat: helper 上报后台作业的子代理"
   - `export function chipTexts(subagents: readonly SubagentInfo[]): string[]` —— 同名 agent 出现多次时用 `agent · label`（无 label 用 `agent 2`），否则只用 `agent`。
   - `export function visibleChipCount(widths: readonly number[], available: number): number` —— 从左侧贪心放入，返回放得下的个数；`available <= 0` 或 `widths.every(w => w === 0)` 时返回 `widths.length`（jsdom 无布局时的兜底）。
   - `export function SubagentActivity({ subagents }: { subagents: readonly SubagentInfo[] }): JSX.Element | null`
+  —— 根元素带 `data-testid="subagent-activity"`（Task 8 的 e2e 依赖）。
 
 - [ ] **Step 1: 写失败测试**
 
