@@ -243,6 +243,16 @@ it("选中会话时接入会话头、聊天、命令与模型选择器", async (
   expect(sent.some((frame) => frame.type === "prompt" && frame.text === "你好")).toBe(true);
 });
 
+it("设置入口使用内联 SVG 齿轮而不是 emoji", async () => {
+  render(<AppShell />);
+
+  const button = await screen.findByRole("button", { name: "设置" });
+  const icon = button.querySelector("svg");
+  expect(icon).not.toBeNull();
+  expect(icon).toHaveAttribute("data-icon", "settings");
+  expect(button.textContent).not.toContain("⚙");
+});
+
 it("选中会话与已同步视图不是同一个时，会话头的停止按钮不可用", () => {
   const subscribe = useSessionStore.getState().subscribe;
   useAppStore.setState({

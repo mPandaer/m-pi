@@ -14,13 +14,15 @@ export type ProviderDetailSubject =
 
 export interface ProviderDetailProps {
   subject: ProviderDetailSubject;
+  narrow?: boolean;
   /** 逐字段来源，用于编辑模式的来源徽章。 */
   sources?: ProviderSources;
   /** 传入时才允许编辑；只读状态（unmanaged/invalid/absent）不要传。 */
   onSave?(provider: ProviderConfig, sources: ProviderSources): Promise<SaveResult | void>;
   onDelete?(id: string): Promise<void>;
   /** 编辑中的草稿，供 drift 覆盖时带上未保存修改。 */
-  onDraftChange?(provider: ProviderConfig, sources: ProviderSources): void;
+  onDraftChange?(provider: ProviderConfig, sources: ProviderSources, jsonValid: boolean): void;
+  /** 取消编辑时丢弃草稿；写入成功由调用方清理。 */
   onDraftDiscard?(): void;
   reservedIds?: ReadonlySet<string>;
   existingIds?: ReadonlySet<string>;
@@ -53,7 +55,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 function ExternalDetail({ external }: { external: ExternalProvider }) {
   return (
     <div className="p-4">
-      <h2 className="text-base font-semibold text-neutral-100">
+      <h2 className="break-words text-base font-semibold text-neutral-100">
         {external.name ?? external.id}
       </h2>
       <dl className="mt-3 divide-y divide-neutral-800">
@@ -67,6 +69,7 @@ function ExternalDetail({ external }: { external: ExternalProvider }) {
 
 export function ProviderDetail({
   subject,
+  narrow = false,
   sources,
   onSave,
   onDelete,
@@ -107,13 +110,13 @@ export function ProviderDetail({
     return (
       <ProviderForm
         initial={provider}
+        narrow={narrow}
         sources={sources}
         reservedIds={reservedIds ?? new Set()}
         existingIds={existingIds ?? new Set()}
         onSave={async (next, nextSources) => {
           await onSave(next, nextSources);
           setEditing(false);
-          onDraftDiscard?.();
         }}
         onCancel={() => {
           setEditing(false);
@@ -126,7 +129,6 @@ export function ProviderDetail({
             : async () => {
                 await onDelete(provider.id);
                 setEditing(false);
-                onDraftDiscard?.();
               }
         }
       />
@@ -141,8 +143,8 @@ export function ProviderDetail({
 
   return (
     <div className="p-4">
-      <div className="flex items-start justify-between gap-2">
-        <h2 className="text-base font-semibold text-neutral-100">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h2 className="min-w-0 break-words text-base font-semibold text-neutral-100">
           {provider.name ?? provider.id}
         </h2>
         <div className="flex shrink-0 gap-2">

@@ -198,14 +198,35 @@ it("路径基于 dbPath 的目录与 piAgentDir", () => {
 
 it("state 文件缺失或非法时返回空状态", () => {
   const statePath = join(dir, "state", "models-state.json");
-  expect(readStateFile(statePath)).toEqual({ version: 1, files: {} });
+  expect(readStateFile(statePath)).toEqual({ version: 1, files: {}, kinds: {} });
 
   mkdirSync(dirname(statePath), { recursive: true });
   writeFileSync(statePath, "{oops");
-  expect(readStateFile(statePath)).toEqual({ version: 1, files: {} });
+  expect(readStateFile(statePath)).toEqual({ version: 1, files: {}, kinds: {} });
 
   writeFileSync(statePath, JSON.stringify({ version: 2, files: {} }));
-  expect(readStateFile(statePath)).toEqual({ version: 1, files: {} });
+  expect(readStateFile(statePath)).toEqual({ version: 1, files: {}, kinds: {} });
+});
+
+it("state 读入旧版目录来源时映射为 models-dev，不写回文件", () => {
+  const statePath = join(dir, "models-state.json");
+  const legacyCatalog = 'catalog';
+  const text = JSON.stringify({
+    version: 1,
+    files: {
+      [file]: {
+        lastWrittenHash: hashText("a"),
+        lastWrittenAt: "2026-11-29T10:00:00.000Z",
+        sources: { relay: { m1: { contextWindow: legacyCatalog, maxTokens: "provider" } } },
+      },
+    },
+  });
+  writeFileSync(statePath, text);
+
+  expect(getFileRecord(readStateFile(statePath), file)?.sources).toEqual({
+    relay: { m1: { contextWindow: "models-dev", maxTokens: "provider" } },
+  });
+  expect(readFileSync(statePath, "utf8")).toBe(text);
 });
 
 it("state 原子写回并可读写记录", () => {
@@ -214,7 +235,7 @@ it("state 原子写回并可读写记录", () => {
   setFileRecord(state, file, {
     lastWrittenHash: hashText("a"),
     lastWrittenAt: "2026-11-29T10:00:00.000Z",
-    sources: { relay: { m1: { contextWindow: "catalog" } } },
+    sources: { relay: { m1: { contextWindow: "models-dev" } } },
   });
   expect(getFileRecord(state, file)?.lastWrittenHash).toBe(hashText("a"));
 

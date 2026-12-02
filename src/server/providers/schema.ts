@@ -1,10 +1,15 @@
+import { MODEL_COST_FIELDS } from "../../shared/providers.js";
 import type {
   ModelCost,
   ProviderApi,
   ProviderConfig,
+  ProviderKind,
   ProviderModel,
+  ProviderWrite,
   ValidationIssue,
 } from "../../shared/providers.js";
+import { BUILTIN_META, builtinMeta } from "./builtin-meta.js";
+import type { PiCatalogProvider } from "./pi-catalog.js";
 
 export const PROVIDER_APIS: readonly ProviderApi[] = [
   "openai-completions",
@@ -16,10 +21,7 @@ export const PROVIDER_APIS: readonly ProviderApi[] = [
 
 export const DEFAULT_MODELS_SCHEMA_URL = "https://pi.dev/schemas/models.schema.json";
 
-/**
- * 保守的内置供应商清单。服务层会把它与 pi 探针返回的 id 取并集；
- * 这里不调用任何探针。
- */
+/** 旧版保留的内置供应商标识。 */
 export const CORE_PROVIDER_IDS: ReadonlySet<string> = new Set([
   "openai",
   "anthropic",
@@ -49,8 +51,8 @@ const THINKING_LEVELS = new Set([
   "ultra",
 ]);
 
-const COST_FIELDS = ["input", "output", "cacheRead", "cacheWrite"] as const;
 
+export const BUILTIN_OVERRIDE_KEYS = ["apiKey", "baseUrl", "name"] as const;
 const PROVIDER_FORM_KEYS = new Set(["name", "api", "baseUrl", "apiKey", "models"]);
 const PROVIDER_ADVANCED_FORBIDDEN = [
   "name",
@@ -83,6 +85,7 @@ const MODEL_ADVANCED_FORBIDDEN = [
   "thinkingLevelMap",
 ] as const;
 
+// 新自定义标识不能占用目录路由 /api/providers/builtin；已有条目允许保留。
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 const PROVIDER_ID_MAX_LENGTH = 64;
 const MODEL_ID_MAX_LENGTH = 200;
@@ -118,7 +121,9 @@ function isNonNegativeNumber(value: unknown): value is number {
 
 interface NormalizeOptions {
   managed: boolean;
-  reservedIds: ReadonlySet<string>;
+  isTakeoverReservedId?: (id: string) => boolean;
+  kinds?: Readonly<Record<string, ProviderKind>>;
+  builtinProviders?: ReadonlyMap<string, PiCatalogProvider>;
 }
 
 export interface NormalizeModelsFileResult {
@@ -131,10 +136,8 @@ export interface NormalizeModelsFileResult {
 /**
  * 把 models.json 归一化为 m-pi 建模的供应商列表。
  *
- * - 内置/扩展供应商（`reservedIds`）整条进入 `overrides`。
- * - 未接管文件（`managed: false`）：未建模字段只记录路径到 `dropped`。
- * - 已接管文件（`managed: true`）：未建模字段放进对应实体的 `advanced`，
- *   序列化时浅合并回去。
+ * 已确认的内置条目在接管时保留覆盖字段、列出丢弃的额外字段；
+ * 无身份记录、也未被目录识别的保留 id 按 V1 整条进入 `overrides`。
  */
 export function normalizeModelsFile(
   parsed: unknown,
@@ -153,7 +156,8 @@ export function normalizeModelsFile(
   const providers: ProviderConfig[] = [];
 
   for (const [id, rawProvider] of Object.entries(rawProviders)) {
-    if (options.reservedIds.has(id)) {
+    const kind = resolveProviderKind(id, options.kinds, options.builtinProviders);
+    if (kind !== "builtin" && !Object.hasOwn(options.kinds ?? {}, id) && options.isTakeoverReservedId?.(id)) {
       overrides.push(id);
       continue;
     }
@@ -161,7 +165,9 @@ export function normalizeModelsFile(
       dropped.push(`providers.${id}`);
       continue;
     }
-    providers.push(normalizeProvider(id, rawProvider, options.managed, dropped));
+    providers.push(kind === "builtin"
+      ? normalizeBuiltinProvider(id, rawProvider, options, dropped)
+      : normalizeProvider(id, rawProvider, options.managed, dropped));
   }
 
   if (!options.managed) {
@@ -178,6 +184,39 @@ export function normalizeModelsFile(
     : { providers, dropped, overrides, schema };
 }
 
+export function resolveProviderKind(
+  id: string,
+  kinds: Readonly<Record<string, ProviderKind>> | undefined,
+  builtinProviders: ReadonlyMap<string, PiCatalogProvider> | undefined,
+): ProviderKind {
+  const kind = kinds !== undefined && Object.hasOwn(kinds, id) ? kinds[id] : undefined;
+  return kind ?? (builtinProviders?.has(id) ? "builtin" : "custom");
+}
+
+function normalizeBuiltinProvider(
+  id: string,
+  raw: UnknownRecord,
+  options: NormalizeOptions,
+  dropped: string[],
+): ProviderConfig {
+  const firstChat = options.builtinProviders?.get(id)?.models[0];
+  const provider: ProviderConfig = {
+    id,
+    kind: "builtin",
+    api: (typeof raw.api === "string" ? raw.api : firstChat?.api ?? "") as ProviderApi,
+    baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : firstChat?.baseUrl ?? "",
+    name: typeof raw.name === "string" ? raw.name : builtinMeta(id).name,
+    models: [],
+  };
+  if (typeof raw.apiKey === "string") provider.apiKey = raw.apiKey;
+  const entries = Object.entries(raw).filter(([key]) => !BUILTIN_OVERRIDE_KEYS.some((field) => field === key));
+  if (options.managed && entries.length > 0) provider.advanced = Object.fromEntries(entries);
+  if (!options.managed) {
+    for (const [key] of entries) dropped.push(`providers.${id}.${key}`);
+  }
+  return provider;
+}
+
 function normalizeProvider(
   id: string,
   raw: UnknownRecord,
@@ -186,6 +225,7 @@ function normalizeProvider(
 ): ProviderConfig {
   const provider: ProviderConfig = {
     id,
+    kind: "custom",
     api: typeof raw.api === "string" ? raw.api as ProviderApi : "" as ProviderApi,
     baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : "",
     models: [],
@@ -258,9 +298,8 @@ function normalizeModel(
   }
   const cost = normalizeCost(raw.cost);
   if (cost !== undefined) {
-    model.cost = cost.cost;
+    if (Object.keys(cost.cost).length > 0) model.cost = cost.cost;
     if (!managed) {
-      // 部分价格按 0 补齐；被补掉的非法值仍要在 dry-run 里列出来。
       for (const field of cost.malformed) dropped.push(`${path}.cost.${field}`);
     }
   } else if (raw.cost !== undefined) {
@@ -288,25 +327,23 @@ function normalizeModel(
 
 interface NormalizedCost {
   cost: ModelCost;
-  /** present 但不是非负数字段；归零后仍要在 dry-run 里提示。 */
-  malformed: Array<(typeof COST_FIELDS)[number]>;
+  /** 存在但不是非负数字的字段，供接管试运行提示。 */
+  malformed: Array<(typeof MODEL_COST_FIELDS)[number]>;
 }
 
 function normalizeCost(value: unknown): NormalizedCost | undefined {
   if (!isRecord(value)) return undefined;
-  const present = COST_FIELDS.some((field) => Object.hasOwn(value, field));
+  const present = MODEL_COST_FIELDS.some((field) => Object.hasOwn(value, field));
   if (!present) return undefined;
 
-  const cost = {} as ModelCost;
+  const cost: ModelCost = {};
   const malformed: NormalizedCost["malformed"] = [];
-  for (const field of COST_FIELDS) {
+  for (const field of MODEL_COST_FIELDS) {
     const entry = value[field];
     if (isNonNegativeNumber(entry)) {
       cost[field] = entry;
-    } else {
-      // 部分价格：缺省或非法值按 0 补齐（spec §10.3）。
-      cost[field] = 0;
-      if (Object.hasOwn(value, field)) malformed.push(field);
+    } else if (Object.hasOwn(value, field)) {
+      malformed.push(field);
     }
   }
   return { cost, malformed };
@@ -329,13 +366,16 @@ function normalizeThinkingLevelMap(
  * 先写表单字段，再浅合并 `advanced`；调用方负责保证两者不冲突。
  */
 export function serializeModelsFile(
-  providers: ProviderConfig[],
+  providers: readonly ProviderWrite[],
   schema: string = DEFAULT_MODELS_SCHEMA_URL,
+  builtinPassThrough: ReadonlyMap<string, UnknownRecord> = new Map(),
 ): string {
   // 空原型：非法标识（如 constructor）不能改写对象原型。
   const providerMap: Record<string, unknown> = Object.create(null);
   for (const provider of providers) {
-    providerMap[provider.id] = serializeProvider(provider);
+    providerMap[provider.id] = provider.kind === "builtin"
+      ? serializeBuiltinProvider(provider, builtinPassThrough.get(provider.id))
+      : serializeProvider(provider);
   }
   const document = {
     "$schema": schema,
@@ -343,6 +383,16 @@ export function serializeModelsFile(
     providers: providerMap,
   };
   return `${JSON.stringify(document, null, 2)}\n`;
+}
+
+function serializeBuiltinProvider(provider: ProviderWrite, original?: UnknownRecord): UnknownRecord {
+  const body: UnknownRecord = { ...original };
+  for (const key of BUILTIN_OVERRIDE_KEYS) {
+    const value = provider[key];
+    if (value === "") delete body[key];
+    else if (value !== undefined) body[key] = value;
+  }
+  return body;
 }
 
 function serializeProvider(provider: ProviderConfig): UnknownRecord {
@@ -364,7 +414,10 @@ function serializeModel(model: ProviderModel): UnknownRecord {
   if (model.input !== undefined) body.input = model.input;
   if (model.contextWindow !== undefined) body.contextWindow = model.contextWindow;
   if (model.maxTokens !== undefined) body.maxTokens = model.maxTokens;
-  if (model.cost !== undefined) body.cost = model.cost;
+  if (hasModelCost(model.cost)) {
+    // pi 的自定义模型定义要求四项齐全；缺失项只在这个写盘边界补零。
+    body.cost = Object.fromEntries(MODEL_COST_FIELDS.map((field) => [field, model.cost?.[field] ?? 0]));
+  }
   if (model.thinkingLevelMap !== undefined) body.thinkingLevelMap = model.thinkingLevelMap;
   if (model.advanced !== undefined) Object.assign(body, model.advanced);
   return body;
@@ -379,15 +432,42 @@ export function slugifyProviderName(name: string): string {
     .slice(0, PROVIDER_ID_MAX_LENGTH);
 }
 
+/** 自定义标识不能占用已登记或由 pi 内置目录确认的标识。 */
+export function isBuiltinIdForCustomValidation(
+  id: string,
+  kinds: Readonly<Record<string, ProviderKind>> | undefined,
+  builtinProviders: ReadonlyMap<string, PiCatalogProvider> | undefined,
+): boolean {
+  return (kinds !== undefined && Object.hasOwn(kinds, id) && kinds[id] === "builtin")
+    || Object.hasOwn(BUILTIN_META, id) || builtinProviders?.has(id) === true;
+}
+
 export interface ValidateProviderOptions {
   reservedIds: ReadonlySet<string>;
   existingIds: ReadonlySet<string>;
   currentId?: string;
+  kinds?: Readonly<Record<string, ProviderKind>>;
+  builtinProviders?: ReadonlyMap<string, PiCatalogProvider>;
+  /** 更新时空字符串可以清除已有的名称、地址覆盖。 */
+  updatingBuiltin?: boolean;
+}
+
+export function validateBuiltinApiKey(value: unknown): ValidationIssue[] {
+  return typeof value === "string" && value.trim() !== "" ? [] : [{
+    level: "error", path: "apiKey", message: "内置供应商的 API Key 不能为空；如需清除，请用「移除配置」",
+  }];
+}
+
+export function validateBuiltinWriteKeys(provider: ProviderWrite): ValidationIssue[] {
+  const allowed = new Set<string>(["id", "kind", ...BUILTIN_OVERRIDE_KEYS]);
+  return Object.keys(provider).filter((key) => !allowed.has(key)).map((path) => ({
+    level: "error", path, message: "内置供应商仅发送 id、kind 和需要修改的 apiKey、baseUrl、name",
+  }));
 }
 
 /** 保存前的本地校验；返回空数组表示可以写入。 */
 export function validateProviderConfig(
-  provider: ProviderConfig,
+  provider: ProviderWrite,
   options: ValidateProviderOptions,
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
@@ -399,6 +479,20 @@ export function validateProviderConfig(
   };
 
   validateProviderId(provider, options, error);
+  if (provider.kind !== undefined && provider.kind !== "builtin" && provider.kind !== "custom") {
+    error("kind", "供应商类型必须是 builtin 或 custom");
+  }
+  if (provider.kind === "builtin") {
+    if (options.builtinProviders === undefined) error("id", "pi 内置目录不可用");
+    else if (!options.builtinProviders.has(provider.id)) error("id", "pi 内置目录中没有该供应商");
+    issues.push(...validateBuiltinApiKey(provider.apiKey));
+    if (provider.name !== "" || !options.updatingBuiltin) validateProviderName(provider, error);
+    if (provider.baseUrl !== undefined && (provider.baseUrl !== "" || !options.updatingBuiltin)) {
+      validateBaseUrl(provider.baseUrl, error);
+    }
+    issues.push(...validateBuiltinWriteKeys(provider));
+    return issues;
+  }
   validateProviderName(provider, error);
   validateBaseUrl(provider.baseUrl, error);
   if (!PROVIDER_APIS.includes(provider.api)) {
@@ -414,7 +508,7 @@ type ErrorFn = (path: string, message: string) => void;
 type WarningFn = (path: string, message: string) => void;
 
 function validateProviderId(
-  provider: ProviderConfig,
+  provider: ProviderWrite,
   options: ValidateProviderOptions,
   error: ErrorFn,
 ): void {
@@ -435,16 +529,28 @@ function validateProviderId(
     error("id", "标识不能使用保留字");
     return;
   }
-  if (options.reservedIds.has(id)) {
-    error("id", "该标识已被内置或扩展供应商占用");
-    return;
+  if (provider.kind !== "builtin") {
+    if (id === "builtin" && !options.existingIds.has(id)) {
+      error("id", "标识 builtin 保留给内置目录路径 /api/providers/builtin");
+      return;
+    }
+    const recordedCustom = id === options.currentId && options.existingIds.has(id)
+      && options.kinds?.[id] === "custom";
+    if (!recordedCustom && isBuiltinIdForCustomValidation(id, options.kinds, options.builtinProviders)) {
+      error("id", "该标识属于 pi 内置供应商，请用「添加内置供应商」");
+      return;
+    }
+    if (!recordedCustom && options.reservedIds.has(id)) {
+      error("id", "该标识已被内置或扩展供应商占用");
+      return;
+    }
   }
   if (id !== options.currentId && options.existingIds.has(id)) {
     error("id", "已存在同名供应商");
   }
 }
 
-function validateProviderName(provider: ProviderConfig, error: ErrorFn): void {
+function validateProviderName(provider: Pick<ProviderWrite, "name">, error: ErrorFn): void {
   if (provider.name === undefined) return;
   if (typeof provider.name !== "string" || provider.name.length === 0
     || provider.name.length > 100) {
@@ -553,16 +659,21 @@ function validateInput(value: unknown, path: string, error: ErrorFn): void {
   }
 }
 
+export function hasModelCost(cost: ModelCost | undefined): boolean {
+  return cost !== undefined && MODEL_COST_FIELDS.some((field) => Object.hasOwn(cost, field));
+}
+
 function validateCost(value: unknown, path: string, error: ErrorFn): void {
   if (value === undefined) return;
   if (!isRecord(value)) {
-    error(path, "价格必须是包含四项的对象");
+    error(path, "价格必须是对象");
     return;
   }
-  for (const field of COST_FIELDS) {
-    const price = value[field];
-    if (typeof price !== "number" || !Number.isFinite(price)) {
-      error(`${path}.${field}`, "价格字段缺少或不是数字");
+  for (const [field, price] of Object.entries(value)) {
+    if (!MODEL_COST_FIELDS.some((supported) => supported === field)) {
+      error(`${path}.${field}`, "未知价格字段");
+    } else if (typeof price !== "number" || !Number.isFinite(price)) {
+      error(`${path}.${field}`, "价格字段不是数字");
     } else if (price < 0) {
       error(`${path}.${field}`, "价格不能为负数");
     }

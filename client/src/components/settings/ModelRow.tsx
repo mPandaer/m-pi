@@ -1,5 +1,5 @@
-import { useEffect, useId, useState } from "react";
-import type { ProviderModel, SourceField, SourceKind } from "@shared/providers.js";
+import { useEffect, useId, useState, type ReactNode } from "react";
+import { identityThinkingLevels, MODEL_COST_FIELDS, type FetchedModel, type ModelCost, type ModelCostField, type ProviderModel, type SourceField, type SourceKind } from "@shared/providers.js";
 import { AdvancedJson } from "./AdvancedJson.js";
 import { SourceBadge } from "./SourceBadge.js";
 
@@ -14,11 +14,17 @@ export const MODEL_ADVANCED_FORBIDDEN = [
   "thinkingLevelMap",
 ] as const;
 
-export interface ModelCostDraft {
-  input: string;
-  output: string;
-  cacheRead: string;
-  cacheWrite: string;
+export type ModelCostDraft = Record<ModelCostField, string>;
+
+export function toModelCostDraft(cost?: ModelCost): ModelCostDraft {
+  return {
+    input: String(cost?.input ?? ""), output: String(cost?.output ?? ""),
+    cacheRead: String(cost?.cacheRead ?? ""), cacheWrite: String(cost?.cacheWrite ?? ""),
+  };
+}
+
+export function fetchedThinkingLevelMap(model: FetchedModel): Record<string, string> {
+  return Object.fromEntries(identityThinkingLevels(model.thinkingLevels).map((level) => [level, level]));
 }
 
 export interface ModelDraft {
@@ -49,7 +55,7 @@ export function newDraftKey(): string {
   return `model-draft-${nextDraftKey}`;
 }
 
-export function toModelDraft(model: ProviderModel): ModelDraft {
+export function toModelDraft(model: ProviderModel | FetchedModel): ModelDraft {
   return {
     key: newDraftKey(),
     originalId: model.id,
@@ -61,14 +67,9 @@ export function toModelDraft(model: ProviderModel): ModelDraft {
     inputImage: model.input?.includes("image") ?? false,
     reasoning: model.reasoning ?? false,
     reasoningWasDefined: model.reasoning !== undefined,
-    cost: {
-      input: model.cost === undefined ? "" : String(model.cost.input),
-      output: model.cost === undefined ? "" : String(model.cost.output),
-      cacheRead: model.cost === undefined ? "" : String(model.cost.cacheRead),
-      cacheWrite: model.cost === undefined ? "" : String(model.cost.cacheWrite),
-    },
-    thinkingLevelMap: { ...(model.thinkingLevelMap ?? {}) },
-    advanced: { ...(model.advanced ?? {}) },
+    cost: toModelCostDraft(model.cost),
+    thinkingLevelMap: { ...("source" in model ? fetchedThinkingLevelMap(model) : model.thinkingLevelMap) },
+    advanced: { ...("advanced" in model ? model.advanced : undefined) },
     manual: {},
   };
 }
@@ -80,7 +81,9 @@ export interface ModelRowProps {
   expanded: boolean;
   onToggle(): void;
   onChange(next: ModelDraft): void;
-  onRemove(): void;
+  onRemove?(): void;
+  /** 候选行用勾选框和元数据替代普通标题。 */
+  summary?: ReactNode;
   /** 两个高级 JSON 文本框是否都可解析；父表单据此阻止提交。 */
   onValidityChange?(valid: boolean): void;
 }
@@ -100,6 +103,7 @@ export function ModelRow({
   onToggle,
   onChange,
   onRemove,
+  summary,
   onValidityChange,
 }: ModelRowProps) {
   const prefix = useId();
@@ -124,6 +128,13 @@ export function ModelRow({
     return draft.manual[field] === true ? "manual" : sources?.[field];
   }
 
+  function priceSource(): SourceKind | undefined {
+    const kinds = MODEL_COST_FIELDS.filter((field) => draft.cost[field] !== "")
+      .map((field) => effective(`cost.${field}`) ?? sources?.cost);
+    const first = kinds[0];
+    return kinds.every((kind) => kind === first) ? first : undefined;
+  }
+
   function patch(patchValue: Partial<ModelDraft>): void {
     onChange({ ...draft, ...patchValue });
   }
@@ -132,34 +143,40 @@ export function ModelRow({
     onChange({
       ...draft,
       cost: { ...draft.cost, [field]: value },
-      manual: markManual(draft, "cost"),
+      manual: markManual(draft, `cost.${field}`),
     });
   }
 
   return (
     <li className="rounded border border-neutral-800">
-      <div className="flex items-center gap-2 px-3 py-2">
+      <div className="flex min-w-0 items-center gap-2 px-3 py-2">
+        {summary}
         <button
           type="button"
           onClick={onToggle}
           aria-expanded={expanded}
-          className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
+          aria-label={`${expanded ? "收起" : "展开"}模型 ${title}`}
+          className="max-md:max-w-[45%] max-md:truncate rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-300 hover:bg-neutral-800"
         >
-          {expanded ? `收起模型 ${title}` : `展开模型 ${title}`}
+          {expanded ? "收起" : "展开"}{summary === undefined ? `模型 ${title}` : ""}
         </button>
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-neutral-300">
-          {title}
-          {draft.name === "" ? null : (
-            <span className="ml-2 font-sans text-neutral-500">{draft.name}</span>
-          )}
-        </span>
-        <button
-          type="button"
-          onClick={onRemove}
-          className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950"
-        >
-          删除模型 {title}
-        </button>
+        {summary === undefined ? (
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-neutral-300">
+            {title}
+            {draft.name === "" ? null : (
+              <span className="ml-2 font-sans text-neutral-500">{draft.name}</span>
+            )}
+          </span>
+        ) : null}
+        {onRemove === undefined ? null : (
+          <button
+            type="button"
+            onClick={onRemove}
+            className="max-md:max-w-[45%] max-md:truncate rounded border border-neutral-700 px-2 py-0.5 text-xs text-red-300 hover:bg-red-950"
+          >
+            删除模型 {title}
+          </button>
+        )}
       </div>
 
       {expanded ? (
@@ -289,10 +306,10 @@ export function ModelRow({
             </label>
           </div>
 
-          <div className="grid grid-cols-[8rem_minmax(0,1fr)] items-start gap-2">
+          <div className="grid grid-cols-1 items-start gap-2 md:grid-cols-[8rem_minmax(0,1fr)]">
             <span className="pt-1 text-xs text-neutral-400">
               价格
-              <SourceBadge kind={effective("cost")} />
+              <SourceBadge kind={priceSource()} />
             </span>
             <div className="grid grid-cols-2 gap-2">
               {(
@@ -310,7 +327,7 @@ export function ModelRow({
                     inputMode="decimal"
                     value={draft.cost[field]}
                     onChange={(event) => patchCost(field, event.target.value)}
-                    className="w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 outline-none focus:border-neutral-500"
+                    className="min-w-0 w-full rounded border border-neutral-700 bg-neutral-950 px-2 py-1 text-xs text-neutral-200 outline-none focus:border-neutral-500"
                   />
                 </label>
               ))}
@@ -319,8 +336,9 @@ export function ModelRow({
 
           <AdvancedJson
             label={`模型 ${position} 思考档位映射`}
+            badge={<SourceBadge kind={effective("thinkingLevelMap")} />}
             value={draft.thinkingLevelMap}
-            onChange={(value) => patch({ thinkingLevelMap: value })}
+            onChange={(value) => patch({ thinkingLevelMap: value, manual: markManual(draft, "thinkingLevelMap") })}
             forbidden={[]}
             onValidityChange={setMapValid}
           />

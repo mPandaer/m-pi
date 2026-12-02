@@ -52,9 +52,12 @@ function stubProviderService(names: Map<string, string>): ProviderService {
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" } as const,
   };
   return {
     getOverview: async () => overview,
+    getBuiltinCatalog: async () => overview.builtinCatalog,
+    getBuiltinDetail: async () => null,
     getProvider: async () => null,
     getProviderNames: async () => names,
     takeover: async () => ({ file: MANAGED_FILE, dropped: [], overrides: [] }),

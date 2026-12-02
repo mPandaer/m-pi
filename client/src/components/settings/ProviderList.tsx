@@ -5,8 +5,10 @@ import type {
   ProviderFileState,
   ProviderSources,
 } from "@shared/providers.js";
+import { BuiltinProviders, type BuiltinProvidersProps } from "./BuiltinProviders.js";
 
 export interface ProviderListProps {
+  narrow?: boolean;
   providers: ProviderConfig[];
   external: ExternalProvider[];
   selectedKey: string | null;
@@ -14,6 +16,7 @@ export interface ProviderListProps {
   sources: ProviderSources;
   /** 文件状态决定管理供应商行的状态点。 */
   fileState: ProviderFileState;
+  builtin?: BuiltinProvidersProps;
   onSelect(key: string): void;
 }
 
@@ -74,19 +77,24 @@ function ListButton(props: {
 }
 
 export function ProviderList({
+  narrow = false,
   providers,
   external,
   selectedKey,
   sources: _sources,
   fileState,
+  builtin,
   onSelect,
 }: ProviderListProps) {
-  const empty = providers.length === 0 && external.length === 0;
+  const empty = providers.length === 0 && external.length === 0 && !builtin?.catalog.available && !builtin?.configuredIds.size;
   const [externalOpen, setExternalOpen] = useState(false);
   const status = FILE_STATUS[fileState];
 
   return (
-    <div className="flex h-full flex-col overflow-y-auto border-r border-neutral-800 bg-neutral-900/40 p-2">
+    <div
+      data-testid="provider-list"
+      className={`flex h-full flex-col overflow-y-auto bg-neutral-900/40 p-2 ${narrow ? "" : "border-r border-neutral-800"}`}
+    >
       {empty ? (
         <p className="px-2 py-4 text-sm text-neutral-500">还没有供应商配置。</p>
       ) : null}
@@ -125,6 +133,8 @@ export function ProviderList({
           </div>
         </section>
       )}
+
+      {builtin === undefined ? null : <BuiltinProviders {...builtin} />}
 
       {external.length === 0 ? null : (
         <section aria-label="由扩展/内置提供">

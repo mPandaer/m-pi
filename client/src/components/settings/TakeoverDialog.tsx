@@ -3,7 +3,7 @@ import type { TakeoverPreview } from "@shared/providers.js";
 
 export interface TakeoverDialogProps {
   preview: TakeoverPreview;
-  onConfirm(): void | Promise<void>;
+  onConfirm?(): void | Promise<void>;
   onCancel(): void;
 }
 
@@ -16,7 +16,7 @@ export function TakeoverDialog({ preview, onConfirm, onCancel }: TakeoverDialogP
   const creating = preview.file.state === "absent";
 
   async function confirm(): Promise<void> {
-    if (busy) return;
+    if (busy || onConfirm === undefined) return;
     setBusy(true);
     try {
       await onConfirm();
@@ -78,7 +78,7 @@ export function TakeoverDialog({ preview, onConfirm, onCancel }: TakeoverDialogP
           <button
             type="button"
             onClick={() => void confirm()}
-            disabled={busy}
+            disabled={busy || onConfirm === undefined}
             className="rounded-md bg-amber-300 px-3 py-1.5 text-sm font-medium text-neutral-900 hover:bg-amber-200 disabled:opacity-60"
           >
             {creating ? "创建配置" : "接管并丢弃这些内容"}

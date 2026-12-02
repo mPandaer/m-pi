@@ -29,20 +29,21 @@ const fetched: FetchedModel = {
   input: ["text", "image"],
   reasoning: true,
   cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
-  source: "catalog",
+  source: "models-dev",
   sources: {
-    contextWindow: "catalog",
-    maxTokens: "catalog",
-    input: "catalog",
-    reasoning: "catalog",
-    cost: "catalog",
+    contextWindow: "models-dev",
+    maxTokens: "models-dev",
+    input: "models-dev",
+    reasoning: "models-dev",
+    cost: "models-dev",
   },
 };
 
-it("SourceBadge 显示四种来源，未指定时不渲染", () => {
+it("SourceBadge 显示五种来源，未指定时不渲染", () => {
   const labels: Array<[SourceKind, string]> = [
     ["provider", "供应商"],
-    ["catalog", "目录"],
+    ["pi-catalog", "pi 目录"],
+    ["models-dev", "目录（参考）"],
     ["default", "默认"],
     ["manual", "手填"],
   ];
@@ -74,7 +75,7 @@ it("获取模型列表后勾选候选，逐字段预填并保存来源", async (
 
   expect(screen.getByLabelText("模型 1 上下文")).toHaveValue("64000");
   expect(screen.getByLabelText("模型 1 最大输出")).toHaveValue("4096");
-  expect(screen.getAllByText("目录").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("目录（参考）").length).toBeGreaterThan(0);
 
   await userEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
@@ -94,11 +95,14 @@ it("获取模型列表后勾选候选，逐字段预填并保存来源", async (
   expect(sources).toEqual({
     relay: {
       m1: {
-        contextWindow: "catalog",
-        maxTokens: "catalog",
-        input: "catalog",
-        reasoning: "catalog",
-        cost: "catalog",
+        contextWindow: "models-dev",
+        maxTokens: "models-dev",
+        input: "models-dev",
+        reasoning: "models-dev",
+        "cost.input": "models-dev",
+        "cost.output": "models-dev",
+        "cost.cacheRead": "models-dev",
+        "cost.cacheWrite": "models-dev",
       },
     },
   });

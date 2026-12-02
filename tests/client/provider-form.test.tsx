@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import type {
   BackupInfo,
   ProviderConfig,
+  ProviderSources,
   ProvidersResponse,
   TakeoverPreview,
 } from "../../src/shared/providers.js";
@@ -18,9 +19,9 @@ import { slugifyProviderName as clientSlug } from "../../client/src/components/s
 import { TakeoverDialog } from "../../client/src/components/settings/TakeoverDialog.js";
 import { slugifyProviderName as serverSlug } from "../../src/server/providers/schema.js";
 
-function jsonResponse(body: unknown): Response {
+function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
-    status: 200,
+    status,
     headers: { "content-type": "application/json" },
   });
 }
@@ -99,7 +100,7 @@ it("未改动的来源原样提交", async () => {
   render(
     <ProviderForm
       initial={initialProvider()}
-      sources={{ relay: { m1: { contextWindow: "catalog" } } }}
+      sources={{ relay: { m1: { contextWindow: "models-dev" } } }}
       reservedIds={new Set()}
       existingIds={new Set(["relay"])}
       onSave={onSave}
@@ -115,7 +116,7 @@ it("未改动的来源原样提交", async () => {
     Record<string, unknown>,
   ];
   expect(provider.models[0].contextWindow).toBe(1000);
-  expect(sources).toEqual({ relay: { m1: { contextWindow: "catalog" } } });
+  expect(sources).toEqual({ relay: { m1: { contextWindow: "models-dev" } } });
 });
 
 it("手动修改的字段来源变成「手填」", async () => {
@@ -123,7 +124,7 @@ it("手动修改的字段来源变成「手填」", async () => {
   render(
     <ProviderForm
       initial={initialProvider()}
-      sources={{ relay: { m1: { contextWindow: "catalog" } } }}
+      sources={{ relay: { m1: { contextWindow: "models-dev" } } }}
       reservedIds={new Set()}
       existingIds={new Set(["relay"])}
       onSave={onSave}
@@ -146,7 +147,7 @@ it("手动修改的字段来源变成「手填」", async () => {
   expect(sources).toEqual({ relay: { m1: { contextWindow: "manual" } } });
 });
 
-it("价格四项都空时省略，部分填写时缺项补 0", async () => {
+it("价格四项都空时省略，部分填写时只写实填值", async () => {
   const onSave = vi.fn().mockResolvedValue(undefined);
   render(
     <ProviderForm
@@ -167,12 +168,7 @@ it("价格四项都空时省略，部分填写时缺项补 0", async () => {
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
 
   const provider = onSave.mock.calls[0][0] as ProviderConfig;
-  expect(provider.models[0].cost).toEqual({
-    input: 1.5,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-  });
+  expect(provider.models[0].cost).toEqual({ input: 1.5 });
 });
 
 it("备份列表显示无法解析的模型数与可还原按钮", async () => {
@@ -205,6 +201,24 @@ it("备份列表显示无法解析的模型数与可还原按钮", async () => {
   expect(onRestore).toHaveBeenCalledWith("models-20261129-100000-000-save.json");
 });
 
+it("编辑已有模型时补齐档位恒等映射和实报价格，保留逐字段来源", async () => {
+  const onSave = vi.fn(async () => undefined);
+  render(<ProviderForm initial={initialProvider()} existingIds={new Set()} reservedIds={new Set()}
+    onCancel={() => undefined} onSave={onSave} fetchModels={async () => ({ warnings: [], models: [{
+      id: "m1", source: "pi-catalog", thinkingLevels: ["off", "low", "max"], cost: { output: 2 },
+      sources: { thinkingLevelMap: "pi-catalog", "cost.output": "provider" },
+    }] })} />);
+  await userEvent.click(screen.getByRole("button", { name: "获取模型列表" }));
+  await userEvent.click(await screen.findByRole("checkbox", { name: "选择模型 m1" }));
+  await userEvent.click(screen.getByRole("button", { name: "展开模型 m1" }));
+  expect(screen.getByLabelText("模型 1 价格 input")).toHaveValue("");
+  expect(screen.getByLabelText("模型 1 思考档位映射")).toHaveValue(JSON.stringify({ low: "low", max: "max" }, null, 2));
+  await userEvent.click(screen.getByRole("button", { name: "保存", exact: true }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ models: [expect.objectContaining({
+    id: "m1", cost: { output: 2 }, thinkingLevelMap: { low: "low", max: "max" },
+  })] }), { relay: { m1: { thinkingLevelMap: "pi-catalog", "cost.output": "provider" } } }));
+});
+
 it("前端 slug 与服务端算法一致", () => {
   for (const name of ["My Relay", "我的中转", "  A__b.c ", "OpenAI/GPT-4", "---"]) {
     expect(clientSlug(name)).toBe(serverSlug(name));
@@ -218,12 +232,15 @@ it("unmanaged 接管先 dry-run，确认后再次写入", async () => {
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   const preview: TakeoverPreview = {
     file: unmanaged.file,
+    planHash: "plan-1",
     dropped: ["providers.anthropic.baseUrl"],
     overrides: ["anthropic"],
   };
+  const updatedPreview = { ...preview, planHash: "plan-2", dropped: ["providers.anthropic.headers"] };
   const fetchMock = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (input, init) => {
@@ -234,8 +251,12 @@ it("unmanaged 接管先 dry-run，确认后再次写入", async () => {
             ? input.href
             : input.url;
       if (url === "/api/providers/takeover") {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { dryRun?: boolean };
-        return jsonResponse(body.dryRun === true ? preview : preview);
+        const body = JSON.parse(String(init?.body ?? "{}")) as { dryRun?: boolean; planHash?: string };
+        if (body.dryRun) return jsonResponse(preview);
+        if (body.planHash === preview.planHash) return jsonResponse({ error: {
+          code: "takeover-preview-changed", message: "接管方案已变更", details: updatedPreview,
+        } }, 409);
+        return jsonResponse(updatedPreview);
       }
       return jsonResponse(unmanaged);
     });
@@ -252,11 +273,13 @@ it("unmanaged 接管先 dry-run，确认后再次写入", async () => {
   const first = JSON.parse(String(fetchMock.mock.calls[0][1]?.body)) as {
     dryRun?: boolean;
   };
-  const second = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as {
-    dryRun?: boolean;
-  };
+  const request = (index: number) => JSON.parse(String(fetchMock.mock.calls[index][1]?.body));
   expect(first.dryRun).toBe(true);
-  expect(second.dryRun).toBe(false);
+  expect(request(1)).toEqual({ dryRun: false, revision: "sha256:x", planHash: "plan-1" });
+  expect(await screen.findByText("providers.anthropic.headers")).toBeInTheDocument();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  await userEvent.click(screen.getByRole("button", { name: "接管并丢弃这些内容" }));
+  expect(request(2)).toEqual({ dryRun: false, revision: "sha256:x", planHash: "plan-2" });
   fetchMock.mockRestore();
 });
 
@@ -266,7 +289,8 @@ it("drift 覆盖提交完整供应商列表与 revision", async () => {
     providers: [initialProvider()],
     external: [],
     backups: [],
-    sources: { relay: { m1: { contextWindow: "catalog" } } },
+    sources: { relay: { m1: { contextWindow: "models-dev" } } },
+    builtinCatalog: { available: false, reason: "test" },
   };
   const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
     jsonResponse({
@@ -301,6 +325,7 @@ it("解锁后改标识：保存新标识并选中改名后的供应商", async (
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   const renamedProvider: ProviderConfig = {
     ...initialProvider(),
@@ -349,6 +374,7 @@ it("解锁后改标识：保存新标识并选中改名后的供应商", async (
 function initialProvider(): ProviderConfig {
   return {
     id: "relay",
+    kind: "custom",
     name: "Relay",
     api: "openai-completions",
     baseUrl: "http://x/v1",
@@ -529,6 +555,7 @@ it("保存后显示警告与受影响会话", async () => {
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input.url;
@@ -561,6 +588,7 @@ it("保存遇到 409 drift 时显示恢复条并保留草稿", async () => {
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   const drift: ProvidersResponse = {
     ...managed,
@@ -621,12 +649,15 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   const drift: ProvidersResponse = {
     ...managed,
     file: { path: "/a/models.json", state: "drift", revision: "sha256:drift" },
+    providers: [...managed.providers, { ...initialProvider(), id: "new-relay", name: "外部创建" }],
   };
   let loads = 0;
+  const driftOverview = Promise.withResolvers<Response>();
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input.url;
     if (url === "/api/providers" && init?.method === "POST") {
@@ -641,19 +672,59 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
         affectedSessions: [],
       });
     }
+    if (url === "/api/providers/fetch-models") {
+      return jsonResponse({ models: [
+        { id: "new-chat", source: "provider" },
+        { id: "embedding", chat: false, source: "provider" },
+      ], warnings: [] });
+    }
     loads += 1;
-    return jsonResponse(loads === 1 ? managed : drift);
+    return loads === 2 ? driftOverview.promise : jsonResponse(managed);
   });
 
   render(<ProviderSettings />);
   await userEvent.click(await screen.findByRole("button", { name: "新建供应商" }));
-  await userEvent.type(screen.getByLabelText("名称"), "New Relay");
   await userEvent.type(screen.getByLabelText("Base URL"), "http://new/v1");
+  await userEvent.click(screen.getByRole("button", { name: "检测并获取模型" }));
+  await userEvent.clear(await screen.findByLabelText("名称"));
+  await userEvent.type(screen.getByLabelText("名称"), "New Relay");
+  await userEvent.clear(screen.getByLabelText("标识"));
+  await userEvent.type(screen.getByLabelText("标识"), "new-relay");
+  await userEvent.click(screen.getByRole("button", { name: "展开模型 embedding" }));
+  await userEvent.type(screen.getByLabelText("模型 2 上下文"), "24000");
+  await userEvent.type(screen.getByLabelText("手动模型 ID"), "manual-model");
+  await userEvent.click(screen.getByRole("button", { name: "按 ID 添加" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 manual-model" }));
+  await userEvent.type(screen.getByLabelText("手动模型 ID"), "not-added");
   await userEvent.click(screen.getByRole("button", { name: "保存" }));
+  const createCall = fetchMock.mock.calls.find(([input, init]) => input === "/api/providers" && init?.method === "POST");
+  const createProvider = JSON.parse(String(createCall?.[1]?.body)).provider;
+  expect(createProvider.models).toEqual([{ id: "new-chat" }]);
+  expect(createProvider).not.toHaveProperty("manualId");
 
+  await screen.findByText("正在加载供应商配置…");
+  expect(screen.queryByLabelText("Base URL")).not.toBeInTheDocument();
+  driftOverview.resolve(jsonResponse(drift));
   expect(await screen.findByRole("button", { name: "重新加载" })).toBeInTheDocument();
-  // 重载后表单从草稿恢复。
+  // 未勾选的候选和字段编辑也随草稿恢复。
   expect(await screen.findByLabelText("Base URL")).toHaveValue("http://new/v1");
+  expect(screen.getByRole("checkbox", { name: "选择模型 embedding" })).not.toBeChecked();
+  expect(screen.getByLabelText("模型 2 上下文")).toHaveValue("24000");
+  expect(screen.getByRole("checkbox", { name: "选择模型 manual-model" })).not.toBeChecked();
+  expect(screen.getByLabelText("手动模型 ID")).toHaveValue("not-added");
+  const wroteOverwrite = () => fetchMock.mock.calls.some(([input]) => String(input) === "/api/providers/overwrite");
+  await userEvent.click(screen.getByRole("button", { name: "覆盖" }));
+  expect(await screen.findByText(/请换一个供应商标识/)).toBeInTheDocument();
+  expect(wroteOverwrite()).toBe(false);
+  expect(screen.getByLabelText("标识")).toHaveValue("new-relay");
+  await userEvent.clear(screen.getByLabelText("标识"));
+  await userEvent.type(screen.getByLabelText("标识"), "renamed-relay");
+  await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 new-chat" }));
+  await userEvent.click(screen.getByRole("button", { name: "覆盖" }));
+  expect(await screen.findByText("请选择至少一个模型", { selector: '[role="alert"] span' })).toBeInTheDocument();
+  expect(wroteOverwrite()).toBe(false);
+  await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 embedding" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 manual-model" }));
 
   await userEvent.click(screen.getByRole("button", { name: "覆盖" }));
   await waitFor(() => expect(
@@ -664,8 +735,13 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
   )!;
   const body = JSON.parse(String(overwriteCall[1]?.body)) as {
     providers: ProviderConfig[];
+    sources: ProviderSources;
   };
-  const created = body.providers.find((provider) => provider.id === "new-relay");
+  expect(body.providers.find((provider) => provider.id === "new-relay")?.name).toBe("外部创建");
+  expect(body.sources).toEqual({ "renamed-relay": { embedding: { contextWindow: "manual" } } });
+  const created = body.providers.find((provider) => provider.id === "renamed-relay");
   expect(created?.baseUrl).toBe("http://new/v1");
+  expect(created?.models).toEqual([{ id: "embedding", contextWindow: 24000 }, { id: "manual-model" }]);
+  expect(created).not.toHaveProperty("manualId");
   fetchMock.mockRestore();
 });

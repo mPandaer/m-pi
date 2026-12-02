@@ -2,7 +2,8 @@ import type { SourceKind } from "@shared/providers.js";
 
 const LABELS: Record<SourceKind, string> = {
   provider: "供应商",
-  catalog: "目录",
+  "pi-catalog": "pi 目录",
+  "models-dev": "目录（参考）",
   default: "默认",
   manual: "手填",
 };

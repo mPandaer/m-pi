@@ -1,3 +1,4 @@
+import { FETCH_MODELS_LIMIT, identityThinkingLevels, MODEL_COST_FIELDS } from "../../shared/providers.js";
 import type {
   FetchedModel,
   FetchModelsRequest,
@@ -9,7 +10,8 @@ import type {
   TestModelResponse,
 } from "../../shared/providers.js";
 import { HttpError } from "../http-errors.js";
-import type { CatalogLookup, ModelCatalog } from "./catalog.js";
+import { CATALOG_FIELDS, canonicalThinkingLevels, readCatalogCost, type CatalogLookup, type CatalogModel, type ModelCatalog } from "./catalog.js";
+import { normalizeModelId } from "./normalize.js";
 
 const PROVIDER_TIMEOUT_MS = 10_000;
 const PROVIDER_MAX_BYTES = 2 * 1024 * 1024;
@@ -27,9 +29,10 @@ export interface ResolvedApiKey {
 }
 
 export interface FetchModelsOptions {
-  fetchImpl?: typeof fetch;
-  catalog?: ModelCatalog;
+  piCatalog?: ModelCatalog;
+  modelsDevCatalog?: ModelCatalog;
   env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
 }
 
 export interface FetchModelsResult {
@@ -37,14 +40,17 @@ export interface FetchModelsResult {
   warnings: string[];
 }
 
-interface RawModel {
+export interface ParsedModelRow {
   id: string;
   name?: string;
   contextWindow?: number;
   maxTokens?: number;
   input?: Array<"text" | "image">;
   reasoning?: boolean;
+  thinkingLevels?: string[];
   cost?: ModelCost;
+  /** false 表示 embed/rerank/图像/视频/音频，UI 默认不勾选 */
+  chat: boolean;
 }
 
 /**
@@ -112,12 +118,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function positiveInteger(value: unknown): number | undefined {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 1) return undefined;
   return Math.trunc(value);
 }
 
-/** 统一拼成 `{baseUrl}/models`；保留 baseUrl 的查询串（Azure 需要 api-version）。 */
-function buildModelsUrl(api: ProviderApi, baseUrl: string, key: string | null): URL {
+function supportsClientVersion(api: ProviderApi): boolean {
+  return api.startsWith("openai-") || api.startsWith("azure-");
+}
+
+/** 统一拼成 `{baseUrl}/models`；除 `client_version` 外保留原有参数（如 Azure 的 `api-version`）。 */
+export function buildModelsUrl(
+  api: ProviderApi,
+  baseUrl: string,
+  key: string | null,
+  options?: { clientVersion?: boolean },
+): URL {
   let url: URL;
   try {
     url = new URL(baseUrl);
@@ -129,6 +144,11 @@ function buildModelsUrl(api: ProviderApi, baseUrl: string, key: string | null): 
   url.pathname = `${path}/models`;
   url.hash = "";
   if (api === "google-generative-ai" && key !== null) url.searchParams.set("key", key);
+  if (options?.clientVersion && supportsClientVersion(api)) {
+    url.searchParams.set("client_version", "pi");
+  } else if (url.searchParams.has("client_version")) {
+    url.searchParams.delete("client_version");
+  }
   return url;
 }
 
@@ -226,163 +246,185 @@ async function requestJson(
   }
 }
 
-function dedupe(models: RawModel[]): RawModel[] {
+function modelItems(data: unknown): { items: unknown[]; container: "data" | "models" } | undefined {
+  if (!isRecord(data)) return undefined;
+  if (Array.isArray(data.data) && data.data.length > 0) return { items: data.data, container: "data" };
+  if (Array.isArray(data.models)) return { items: data.models, container: "models" };
+  if (Array.isArray(data.data)) return { items: data.data, container: "data" };
+  return undefined;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+function stringList(value: unknown): string[] {
+  if (typeof value === "string") return value.split(/[\s,]+/).filter(Boolean);
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+    : [];
+}
+
+function readInput(value: unknown): ParsedModelRow["input"] {
+  const input = new Set(stringList(value).filter(
+    (item): item is "text" | "image" => item === "text" || item === "image",
+  ));
+  return input.size > 0 ? [...input] : undefined;
+}
+
+const NON_CHAT_TYPES = new Set([
+  "embedding", "embeddings", "rerank", "image", "video", "audio", "transcription",
+]);
+
+function readThinkingLevels(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const levels = canonicalThinkingLevels(value.map((item) => isRecord(item) ? item.effort : item));
+  return levels.length > 0 ? levels : undefined;
+}
+
+function readPrice(value: unknown, scale = 1): number | undefined {
+  const number = typeof value === "number" ? value : Number(nonEmptyString(value));
+  const price = number * scale;
+  return Number.isFinite(price) && price >= 0 ? price : undefined;
+}
+
+function readModelCost(item: Record<string, unknown>): ModelCost | undefined {
+  const pricing = isRecord(item.pricing) ? item.pricing : {};
+  const cost = isRecord(item.cost) ? item.cost : {};
+  // CLIProxyAPI 的 input/output/cache_* 已按百万 token 计价；OpenRouter 的别名按单 token 计价。
+  const input = readPrice(pricing.input) ?? readPrice(pricing.prompt, 1e6) ?? readPrice(cost.input);
+  const output = readPrice(pricing.output) ?? readPrice(pricing.completion, 1e6) ?? readPrice(cost.output);
+  const cacheRead = readPrice(pricing.cache_read)
+    ?? readPrice(pricing.input_cache_read, 1e6) ?? readPrice(cost.cacheRead);
+  const cacheWrite = readPrice(pricing.cache_write)
+    ?? readPrice(pricing.input_cache_write, 1e6) ?? readPrice(cost.cacheWrite);
+  return readCatalogCost({ input, output, cacheRead, cacheWrite });
+}
+
+function parseModelItems(items: unknown[], allowNameId = false): ParsedModelRow[] {
+  const models: ParsedModelRow[] = [];
   const seen = new Set<string>();
-  const result: RawModel[] = [];
-  for (const model of models) {
-    if (seen.has(model.id)) continue;
-    seen.add(model.id);
-    result.push(model);
+  for (const item of items) {
+    if (!isRecord(item)) continue;
+    // 仅 Gemini 的 models[] 用 name 存资源路径；其余仍只作为显示名。
+    const rawId = nonEmptyString(item.id) ?? nonEmptyString(item.slug) ?? nonEmptyString(item.model)
+      ?? (allowNameId ? nonEmptyString(item.name) : undefined);
+    if (rawId === undefined) continue;
+    const id = rawId.startsWith("models/") ? rawId.slice("models/".length) : rawId;
+    if (nonEmptyString(id) === undefined || seen.has(id)) continue;
+    seen.add(id);
+
+    const outputs = stringList(item.output_modalities);
+    const nonChat = [item.type, item.kind].some(
+      (value) => typeof value === "string" && NON_CHAT_TYPES.has(value),
+    ) || (outputs.length > 0 && !outputs.includes("text"));
+    const row: ParsedModelRow = { id, chat: !nonChat };
+    const name = [item.display_name, item.displayName, item.name]
+      .map(nonEmptyString).find((value) => value !== undefined && value !== id && value !== rawId);
+    if (name !== undefined) row.name = name;
+
+    const contextWindow = positiveInteger(item.context_window) ?? positiveInteger(item.context_length)
+      ?? positiveInteger(item.max_context_window) ?? positiveInteger(item.max_input_tokens)
+      ?? positiveInteger(item.inputTokenLimit);
+    if (contextWindow !== undefined) row.contextWindow = contextWindow;
+    const maxTokens = positiveInteger(item.max_output_tokens) ?? positiveInteger(item.max_tokens)
+      ?? positiveInteger(item.max_completion_tokens)
+      ?? positiveInteger(isRecord(item.top_provider) ? item.top_provider.max_completion_tokens : undefined)
+      ?? positiveInteger(item.outputTokenLimit);
+    if (maxTokens !== undefined) row.maxTokens = maxTokens;
+
+    const input = readInput(item.input_modalities)
+      ?? readInput(isRecord(item.architecture) ? item.architecture.input_modalities : undefined)
+      ?? readInput(isRecord(item.modalities) ? item.modalities.input : undefined);
+    if (input !== undefined) row.input = input;
+
+    const reportedLevels = readThinkingLevels(item.reasoning_levels);
+    const supportedLevels = identityThinkingLevels(readThinkingLevels(item.supported_reasoning_levels));
+    const thinkingLevels = supportedLevels.length > 0 ? supportedLevels : identityThinkingLevels(reportedLevels);
+    if (thinkingLevels.length > 0) row.thinkingLevels = thinkingLevels;
+    const capability = isRecord(item.capabilities) ? item.capabilities.reasoning : undefined;
+    const supportsReasoning = reportedLevels !== undefined
+      || (Array.isArray(item.supported_reasoning_levels) && item.supported_reasoning_levels.length > 0);
+    const reasoning = [item.reasoning, capability, supportsReasoning ? true : undefined, item.supports_reasoning]
+      .find((value): value is boolean => typeof value === "boolean");
+    if (reasoning !== undefined) row.reasoning = reasoning;
+
+    const cost = readModelCost(item);
+    if (cost !== undefined) row.cost = cost;
+    models.push(row);
   }
-  return result;
+  return models;
 }
 
-function parseOpenAi(data: unknown): RawModel[] {
-  if (!isRecord(data) || !Array.isArray(data.data)) return [];
-  const models: RawModel[] = [];
-  for (const item of data.data) {
-    if (!isRecord(item) || typeof item.id !== "string" || item.id === "") continue;
-    models.push({ id: item.id });
-  }
-  return dedupe(models);
+export function parseModelRows(data: unknown): ParsedModelRow[] {
+  return parseModelItems(modelItems(data)?.items ?? []);
 }
 
-function parseAnthropic(data: unknown): RawModel[] {
-  if (!isRecord(data) || !Array.isArray(data.data)) return [];
-  const models: RawModel[] = [];
-  for (const item of data.data) {
-    if (!isRecord(item) || typeof item.id !== "string" || item.id === "") continue;
-    const model: RawModel = { id: item.id };
-    if (typeof item.display_name === "string" && item.display_name !== "") {
-      model.name = item.display_name;
-    }
-    const contextWindow = positiveInteger(item.max_input_tokens);
-    if (contextWindow !== undefined) model.contextWindow = contextWindow;
-    const maxTokens = positiveInteger(item.max_tokens);
-    if (maxTokens !== undefined) model.maxTokens = maxTokens;
-    models.push(model);
-  }
-  return dedupe(models);
-}
-
-function parseGemini(data: unknown): RawModel[] {
-  if (!isRecord(data) || !Array.isArray(data.models)) return [];
-  const models: RawModel[] = [];
-  for (const item of data.models) {
-    if (!isRecord(item) || typeof item.name !== "string" || item.name === "") continue;
-    const id = item.name.startsWith("models/") ? item.name.slice("models/".length) : item.name;
-    if (id === "") continue;
-    const model: RawModel = { id };
-    if (typeof item.displayName === "string" && item.displayName !== "") {
-      model.name = item.displayName;
-    }
-    const contextWindow = positiveInteger(item.inputTokenLimit);
-    if (contextWindow !== undefined) model.contextWindow = contextWindow;
-    const maxTokens = positiveInteger(item.outputTokenLimit);
-    if (maxTokens !== undefined) model.maxTokens = maxTokens;
-    models.push(model);
-  }
-  return dedupe(models);
-}
-
-function parseProviderModels(api: ProviderApi, data: unknown): RawModel[] {
-  switch (api) {
-    case "openai-completions":
-    case "openai-responses":
-    case "azure-openai-responses":
-      return parseOpenAi(data);
-    case "anthropic-messages":
-      return parseAnthropic(data);
-    case "google-generative-ai":
-      return parseGemini(data);
-  }
-}
-
-function pick(
-  value: number | undefined,
-  source: SourceKind,
-): { value: number; source: SourceKind } | null {
-  return value === undefined ? null : { value, source };
-}
-
-function primarySource(
-  sources: Partial<Record<SourceField, SourceKind>>,
-): SourceKind {
-  const kinds = Object.values(sources);
-  if (kinds.includes("provider")) return "provider";
-  if (kinds.includes("catalog")) return "catalog";
-  return "default";
-}
-
-/** 三层来源：供应商 > models.dev 目录 > pi 默认。目录冲突字段留空并给出警告。 */
 function applySources(
-  raw: RawModel,
-  hit: CatalogLookup | null,
+  raw: ParsedModelRow,
+  pi: CatalogLookup | null,
+  dev: CatalogLookup | null,
   warnings: string[],
 ): FetchedModel {
-  const catalog = hit?.values ?? {};
-  if (hit?.ambiguous === true) {
-    const fields = hit.ambiguousFields.length > 0
-      ? `字段 ${hit.ambiguousFields.join("、")}`
-      : "元数据";
-    warnings.push(`目录中模型 ${raw.id} 的${fields}在不同供应商下不一致，未自动填入`);
+  for (const [label, hit] of [["pi 目录", pi], ["models.dev 目录", dev]] as const) {
+    if (hit?.ambiguous) {
+      warnings.push(`${label}中模型 ${raw.id} 的字段 ${hit.ambiguousFields.join("、")} 不一致，未采用该目录值`);
+    }
   }
 
-  const model: FetchedModel = { id: raw.id, source: "default" };
-  if (raw.name !== undefined) model.name = raw.name;
+  const metadata: CatalogModel = {};
   const sources: Partial<Record<SourceField, SourceKind>> = {};
+  let firstSource: SourceKind | undefined;
 
-  const context = pick(raw.contextWindow, "provider")
-    ?? pick(catalog.contextWindow, "catalog");
-  if (context !== null) {
-    model.contextWindow = context.value;
-    sources.contextWindow = context.source;
-  } else {
-    model.contextWindow = PI_DEFAULT_CONTEXT_WINDOW;
-    sources.contextWindow = "default";
+  const contextFromTag = positiveInteger(normalizeModelId(raw.id).windowFromTag);
+  const layers: Array<[SourceKind, CatalogModel | undefined]> = [
+    ["provider", { ...raw, contextWindow: raw.contextWindow ?? contextFromTag }],
+    ["pi-catalog", pi?.values],
+    ["models-dev", dev?.values],
+    ["default", { contextWindow: PI_DEFAULT_CONTEXT_WINDOW, maxTokens: PI_DEFAULT_MAX_TOKENS }],
+  ];
+  function fill<Field extends Exclude<keyof CatalogModel, "cost">>(field: Field, values: CatalogModel, source: SourceKind): void {
+    const value = values[field];
+    if (value === undefined || metadata[field] !== undefined) return;
+    metadata[field] = value;
+    const sourceField: SourceField = field === "thinkingLevels" ? "thinkingLevelMap" : field;
+    sources[sourceField] = source;
+    firstSource ??= source;
+  }
+  for (const [source, values] of layers) {
+    if (values === undefined) continue;
+    for (const field of CATALOG_FIELDS) {
+      if (field === "thinkingLevels") {
+        const thinkingLevels = identityThinkingLevels(values.thinkingLevels);
+        if (thinkingLevels.length > 0) fill(field, { thinkingLevels }, source);
+        continue;
+      }
+      if (field !== "cost") {
+        fill(field, values, source);
+        continue;
+      }
+      for (const component of MODEL_COST_FIELDS) {
+        const price = values.cost?.[component];
+        if (price === undefined || metadata.cost?.[component] !== undefined) continue;
+        (metadata.cost ??= {})[component] = price;
+        sources[`cost.${component}`] = source;
+        firstSource ??= source;
+      }
+    }
   }
 
-  const maxTokens = pick(raw.maxTokens, "provider")
-    ?? pick(catalog.maxTokens, "catalog");
-  if (maxTokens !== null) {
-    model.maxTokens = maxTokens.value;
-    sources.maxTokens = maxTokens.source;
-  } else {
-    model.maxTokens = PI_DEFAULT_MAX_TOKENS;
-    sources.maxTokens = "default";
-  }
-
-  if (raw.input !== undefined) {
-    model.input = raw.input;
-    sources.input = "provider";
-  } else if (catalog.input !== undefined) {
-    model.input = catalog.input;
-    sources.input = "catalog";
-  }
-
-  if (raw.reasoning !== undefined) {
-    model.reasoning = raw.reasoning;
-    sources.reasoning = "provider";
-  } else if (catalog.reasoning !== undefined) {
-    model.reasoning = catalog.reasoning;
-    sources.reasoning = "catalog";
-  }
-
-  if (raw.cost !== undefined) {
-    model.cost = raw.cost;
-    sources.cost = "provider";
-  } else if (catalog.cost !== undefined) {
-    model.cost = catalog.cost;
-    sources.cost = "catalog";
-  }
-
-  model.sources = sources;
-  model.source = primarySource(sources);
-  return model;
+  return {
+    id: raw.id,
+    chat: raw.chat,
+    ...(raw.name === undefined ? {} : { name: raw.name }),
+    ...metadata,
+    sources,
+    source: sources.contextWindow ?? firstSource ?? "default",
+  };
 }
 
 /**
- * 拉取供应商的模型列表，并合并三层来源（供应商 > models.dev > pi 默认）。
+ * 拉取供应商的模型列表，并合并四层来源（供应商 > pi 目录 > models.dev > pi 默认）。
  * 凭据的 `!command` 与未解析的 `$ENV` 不会发起无认证请求。
  */
 export async function fetchModelsFromProvider(
@@ -406,17 +448,51 @@ export async function fetchModelsFromProvider(
     return { models: [], warnings };
   }
 
-  const url = buildModelsUrl(api, baseUrl.trim(), key.value);
-  const headers = buildHeaders(api, key.value);
-  const data = await requestJson(url, headers, options.fetchImpl ?? globalThis.fetch);
-  const rawModels = parseProviderModels(api, data);
+  async function readModelsList(
+    api: ProviderApi,
+    baseUrl: string,
+    key: string | null,
+    fetchImpl: typeof fetch,
+  ): Promise<{ rows: ParsedModelRow[]; variant: "client-version" | "plain" }> {
+    const plain = buildModelsUrl(api, baseUrl, key);
+    const headers = buildHeaders(api, key);
 
+    async function readVariant(url: URL): Promise<{ rows: ParsedModelRow[]; reason?: string }> {
+      const data = await requestJson(url, headers, fetchImpl);
+      const list = modelItems(data);
+      if (list === undefined) return { rows: [], reason: "上游响应缺少 data 或 models 数组" };
+      const rows = parseModelItems(list.items, api === "google-generative-ai" && list.container === "models");
+      return rows.length === 0 ? { rows, reason: "供应商没返回模型" } : { rows };
+    }
+
+    if (supportsClientVersion(api)) {
+      const rich = buildModelsUrl(api, baseUrl, key, { clientVersion: true });
+      let reason: string | undefined;
+      try {
+        const result = await readVariant(rich);
+        if (result.reason === undefined) return { rows: result.rows, variant: "client-version" };
+        reason = result.reason;
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.statusCode !== 502) throw error;
+        reason = error.message;
+      }
+      warnings.push(`完整清单不可用（${reason}），已改用标准 /models`);
+    }
+
+    const { rows, reason } = await readVariant(plain);
+    if (reason !== undefined) warnings.push(reason);
+    return { rows, variant: "plain" };
+  }
+
+  const { rows } = await readModelsList(api, baseUrl.trim(), key.value, options.fetchImpl ?? globalThis.fetch);
   const models: FetchedModel[] = [];
-  for (const raw of rawModels) {
-    const hit = options.catalog === undefined
-      ? null
-      : await options.catalog.lookup(raw.id);
-    models.push(applySources(raw, hit, warnings));
+  if (rows.length > FETCH_MODELS_LIMIT) warnings.push(`模型列表仅保留前 ${FETCH_MODELS_LIMIT} 条，已截断`);
+  for (const raw of rows.slice(0, FETCH_MODELS_LIMIT)) {
+    const [pi, dev] = await Promise.all([
+      options.piCatalog?.lookup(raw.id),
+      options.modelsDevCatalog?.lookup(raw.id),
+    ]);
+    models.push(applySources(raw, pi ?? null, dev ?? null, warnings));
   }
   return { models, warnings };
 }

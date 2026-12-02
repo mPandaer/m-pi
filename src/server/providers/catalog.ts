@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { ModelCost, SourceField } from "../../shared/providers.js";
+import { isDeepStrictEqual } from "node:util";
+import { identityThinkingLevels, MODEL_COST_FIELDS, type ModelCost, type CostSourceField } from "../../shared/providers.js";
+import { normalizeModelId, THINKING_LEVEL_TAGS } from "./normalize.js";
 
 export const MODELS_DEV_URL = "https://models.dev/api.json";
 /** models.dev 的 api.json 目前约 5.6 MB；给到 16 MiB 足够容纳增长。 */
@@ -13,15 +15,16 @@ export interface CatalogModel {
   maxTokens?: number;
   input?: Array<"text" | "image">;
   reasoning?: boolean;
+  thinkingLevels?: string[];
   cost?: ModelCost;
 }
 
 export interface CatalogLookup {
-  /** 只包含各供应商之间一致的字段；冲突字段留空。 */
+  /** 只包含有唯一最高票且无供应商自相矛盾的字段。 */
   values: CatalogModel;
   ambiguous: boolean;
   /** 冲突的字段；调用方据此给出警告，不自动填这些字段。 */
-  ambiguousFields: SourceField[];
+  ambiguousFields: Array<Exclude<keyof CatalogModel, "cost"> | CostSourceField>;
 }
 
 export interface ModelCatalog {
@@ -36,17 +39,25 @@ export interface ModelsDevCatalogOptions {
   url?: string;
 }
 
-const SOURCE_FIELDS: readonly SourceField[] = [
+export const CATALOG_FIELDS = [
   "contextWindow",
   "maxTokens",
   "input",
   "reasoning",
+  "thinkingLevels",
   "cost",
-];
+] as const satisfies readonly (keyof CatalogModel)[];
 
-interface IndexEntry {
-  values: Partial<Record<SourceField, unknown>>;
-  conflicts: Set<SourceField>;
+type VoteField = CatalogLookup["ambiguousFields"][number];
+
+export interface VoteAccumulator {
+  add(field: keyof CatalogModel, vendor: string, value: unknown): void;
+  finish(): CatalogLookup;
+}
+
+interface FieldVotes {
+  byVendor: Map<string, unknown>;
+  conflictingVendor: boolean;
 }
 
 interface CacheFile {
@@ -68,22 +79,17 @@ function nonNegativeNumber(value: unknown): number | undefined {
   return value;
 }
 
-function readCost(raw: unknown): ModelCost | undefined {
-  if (!isRecord(raw)) return undefined;
-  const input = nonNegativeNumber(raw.input);
-  const output = nonNegativeNumber(raw.output);
-  const cacheRead = nonNegativeNumber(raw.cache_read);
-  const cacheWrite = nonNegativeNumber(raw.cache_write);
-  // 一个价格字段都没有时视为未提供，避免凭空补出全 0 成本。
-  if ([input, output, cacheRead, cacheWrite].every((value) => value === undefined)) {
-    return undefined;
+export function readCatalogCost(raw: Record<string, unknown>): ModelCost | undefined {
+  const cost: ModelCost = {};
+  for (const field of MODEL_COST_FIELDS) {
+    const price = nonNegativeNumber(raw[field]);
+    if (price !== undefined) cost[field] = price;
   }
-  return {
-    input: input ?? 0,
-    output: output ?? 0,
-    cacheRead: cacheRead ?? 0,
-    cacheWrite: cacheWrite ?? 0,
-  };
+  return Object.keys(cost).length > 0 ? cost : undefined;
+}
+
+export function canonicalThinkingLevels(levels: readonly unknown[]): string[] {
+  return THINKING_LEVEL_TAGS.filter((level) => levels.includes(level));
 }
 
 function readInput(raw: unknown): Array<"text" | "image"> | undefined {
@@ -108,63 +114,96 @@ function toCatalogModel(raw: Record<string, unknown>): CatalogModel {
   const input = readInput(modalities.input);
   if (input !== undefined) model.input = input;
   if (typeof raw.reasoning === "boolean") model.reasoning = raw.reasoning;
-  const cost = readCost(raw.cost);
+  const rawCost = isRecord(raw.cost) ? raw.cost : {};
+  const cost = readCatalogCost({ ...rawCost, cacheRead: rawCost.cache_read, cacheWrite: rawCost.cache_write });
   if (cost !== undefined) model.cost = cost;
   return model;
 }
 
-function valuesEqual(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-function mergeEntry(entry: IndexEntry, next: CatalogModel): void {
-  for (const field of SOURCE_FIELDS) {
-    const value = next[field];
-    if (value === undefined) continue;
-    const previous = entry.values[field];
-    if (previous === undefined) {
-      entry.values[field] = value;
-    } else if (!valuesEqual(previous, value)) {
-      entry.conflicts.add(field);
+/** 一个归一化 id 的逐字段投票。同一供应商的重复票不增加票数。 */
+export function createVoteAccumulator(): VoteAccumulator {
+  const fields = new Map<VoteField, FieldVotes>();
+  function add(field: VoteField, vendor: string, ballot: unknown): void {
+    if (ballot === undefined) return;
+    let votes = fields.get(field);
+    if (votes === undefined) {
+      votes = { byVendor: new Map(), conflictingVendor: false };
+      fields.set(field, votes);
+    }
+    if (!votes.byVendor.has(vendor)) {
+      votes.byVendor.set(vendor, ballot);
+    } else if (!isDeepStrictEqual(votes.byVendor.get(vendor), ballot)) {
+      votes.conflictingVendor = true;
     }
   }
+  return {
+    add(field, vendor, value) {
+      if (field === "cost") {
+        if (!isRecord(value)) return;
+        for (const component of MODEL_COST_FIELDS) add(`cost.${component}`, vendor, value[component]);
+        return;
+      }
+      // 只对实际能投影到配置的档位计票。
+      if (field === "thinkingLevels") {
+        const levels = Array.isArray(value) ? identityThinkingLevels(value) : [];
+        if (levels.length > 0) add(field, vendor, levels);
+        return;
+      }
+      const ballot = field === "input" && Array.isArray(value)
+        ? (["text", "image"] as const).filter((modality) => value.includes(modality))
+        : value;
+      add(field, vendor, ballot);
+    },
+    finish() {
+      const values: Record<string, unknown> = {};
+      const cost: Record<string, unknown> = {};
+      const ambiguousFields: VoteField[] = [];
+      for (const [field, votes] of fields) {
+        if (votes.conflictingVendor) {
+          ambiguousFields.push(field);
+          continue;
+        }
+        const counts: Array<{ value: unknown; count: number }> = [];
+        for (const value of votes.byVendor.values()) {
+          const existing = counts.find((candidate) => isDeepStrictEqual(candidate.value, value));
+          if (existing === undefined) counts.push({ value, count: 1 });
+          else existing.count += 1;
+        }
+        counts.sort((a, b) => b.count - a.count);
+        const winner = counts[0];
+        if (winner === undefined) continue;
+        if (winner.count === counts[1]?.count) ambiguousFields.push(field);
+        else if (field.startsWith("cost.")) cost[field.slice("cost.".length)] = winner.value;
+        else values[field] = winner.value;
+      }
+      if (Object.keys(cost).length > 0) values.cost = cost;
+      return { values, ambiguous: ambiguousFields.length > 0, ambiguousFields };
+    },
+  };
 }
 
-function finishingLookup(entry: IndexEntry): CatalogLookup {
-  const values: CatalogModel = {};
-  for (const field of SOURCE_FIELDS) {
-    if (entry.conflicts.has(field)) continue;
-    const value = entry.values[field];
-    if (value !== undefined) {
-      (values as Record<string, unknown>)[field] = value;
-    }
-  }
-  const ambiguousFields = [...entry.conflicts];
-  return { values, ambiguous: ambiguousFields.length > 0, ambiguousFields };
-}
-
-/**
- * 以模型 id 为键建立全局索引。同一个 id 出现在多个供应商下时逐字段比较：
- * 一致的字段保留，冲突字段记为 ambiguous，调用方不自动填。
- */
-function buildIndex(data: unknown): Map<string, IndexEntry> {
-  const index = new Map<string, IndexEntry>();
+function buildIndex(data: unknown): Map<string, CatalogLookup> {
+  const index = new Map<string, CatalogLookup>();
   if (!isRecord(data)) return index;
-  for (const provider of Object.values(data)) {
+  const votesById = new Map<string, VoteAccumulator>();
+  for (const [vendor, provider] of Object.entries(data)) {
     if (!isRecord(provider) || !isRecord(provider.models)) continue;
     for (const [key, model] of Object.entries(provider.models)) {
       if (!isRecord(model)) continue;
       const id = typeof model.id === "string" && model.id !== "" ? model.id : key;
-      const normalized = toCatalogModel(model);
-      if (Object.keys(normalized).length === 0) continue;
-      let entry = index.get(id);
-      if (entry === undefined) {
-        entry = { values: {}, conflicts: new Set<SourceField>() };
-        index.set(id, entry);
+      const fields = toCatalogModel(model);
+      if (Object.keys(fields).length === 0) continue;
+      const { key: normalizedId } = normalizeModelId(id);
+      if (normalizedId === "") continue;
+      let votes = votesById.get(normalizedId);
+      if (votes === undefined) {
+        votes = createVoteAccumulator();
+        votesById.set(normalizedId, votes);
       }
-      mergeEntry(entry, normalized);
+      for (const field of CATALOG_FIELDS) votes.add(field, vendor, fields[field]);
     }
   }
+  for (const [id, votes] of votesById) index.set(id, votes.finish());
   return index;
 }
 
@@ -251,9 +290,9 @@ export function createModelsDevCatalog(
   const now = options.now ?? (() => new Date());
   const ttlMs = options.ttlMs ?? MODELS_DEV_TTL_MS;
   const url = options.url ?? MODELS_DEV_URL;
-  let indexPromise: Promise<Map<string, IndexEntry> | null> | null = null;
+  let indexPromise: Promise<Map<string, CatalogLookup> | null> | null = null;
 
-  async function load(): Promise<Map<string, IndexEntry> | null> {
+  async function load(): Promise<Map<string, CatalogLookup> | null> {
     const cached = readCache(options.cachePath);
     const current = now();
     if (cached !== null && current.getTime() - cached.fetchedAt <= ttlMs) {
@@ -268,17 +307,17 @@ export function createModelsDevCatalog(
     }
   }
 
-  function getIndex(): Promise<Map<string, IndexEntry> | null> {
+  function getIndex(): Promise<Map<string, CatalogLookup> | null> {
     indexPromise ??= load();
     return indexPromise;
   }
 
   return {
     async lookup(modelId: string): Promise<CatalogLookup | null> {
+      const { key } = normalizeModelId(modelId);
+      if (key === "") return null;
       const index = await getIndex();
-      if (index === null) return null;
-      const entry = index.get(modelId);
-      return entry === undefined ? null : finishingLookup(entry);
+      return index?.get(key) ?? null;
     },
   };
 }

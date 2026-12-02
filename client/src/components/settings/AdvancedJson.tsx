@@ -1,10 +1,11 @@
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 export interface AdvancedJsonProps {
   value: Record<string, unknown>;
   onChange(value: Record<string, unknown>): void;
   forbidden: readonly string[];
   label?: string;
+  badge?: ReactNode;
   /** 文本是否能解析为对象；父表单据此阻止提交，避免保存上一次的有效值。 */
   onValidityChange?(valid: boolean): void;
 }
@@ -22,6 +23,7 @@ export function AdvancedJson({
   onChange,
   forbidden,
   label = "高级 JSON",
+  badge,
   onValidityChange,
 }: AdvancedJsonProps) {
   const id = useId();
@@ -67,6 +69,7 @@ export function AdvancedJson({
       <label htmlFor={id} className="text-xs text-neutral-400">
         {label}
       </label>
+      {badge}
       <textarea
         id={id}
         value={text}

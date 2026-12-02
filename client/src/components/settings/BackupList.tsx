@@ -3,7 +3,7 @@ import type { BackupInfo, BackupReason } from "@shared/providers.js";
 
 export interface BackupListProps {
   backups: BackupInfo[];
-  onRestore(name: string): void | Promise<void>;
+  onRestore?(name: string): void | Promise<void>;
 }
 
 const REASON_LABELS: Record<BackupReason, string> = {
@@ -31,7 +31,7 @@ export function BackupList({ backups, onRestore }: BackupListProps) {
   const [busy, setBusy] = useState<string | null>(null);
 
   async function restore(name: string): Promise<void> {
-    if (busy !== null) return;
+    if (busy !== null || onRestore === undefined) return;
     setBusy(name);
     try {
       await onRestore(name);
@@ -72,7 +72,7 @@ export function BackupList({ backups, onRestore }: BackupListProps) {
                   type="button"
                   aria-label={`还原 ${backup.name}`}
                   onClick={() => void restore(backup.name)}
-                  disabled={busy !== null}
+                  disabled={busy !== null || onRestore === undefined}
                   className="rounded border border-neutral-700 px-2 py-0.5 text-xs text-neutral-200 hover:bg-neutral-800 disabled:opacity-60"
                 >
                   还原

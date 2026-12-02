@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  BuiltinCatalogDetail,
+  BuiltinProviderWrite,
   ProviderConfig,
   ProviderSources,
   ProvidersResponse,
@@ -10,6 +12,7 @@ import {
   ApiError,
   createProvider,
   deleteProvider,
+  fetchBuiltinDetail,
   fetchProviders,
   overwriteProviders,
   restoreProviderBackup,
@@ -19,13 +22,15 @@ import {
 } from "../../lib/api.js";
 import { EmptyState } from "../EmptyState.js";
 import { BackupList } from "./BackupList.js";
+import { BuiltinProviderDetail } from "./BuiltinProviderDetail.js";
 import {
   ProviderList,
   externalKey,
   providerKey,
 } from "./ProviderList.js";
 import { ProviderDetail, type ProviderDetailSubject } from "./ProviderDetail.js";
-import { ProviderForm } from "./ProviderForm.js";
+import { AddProviderFlowWithDraft, addProviderDraftIssue, serializeAddProviderDraft, type AddProviderDraft } from "./AddProviderFlow.js";
+import { providerIdIssue } from "./ProviderForm.js";
 import { TakeoverDialog } from "./TakeoverDialog.js";
 
 /** 与 `src/server/providers/schema.ts` 的内置清单保持一致，仅用于前端冲突提示。 */
@@ -47,7 +52,20 @@ const CORE_PROVIDER_IDS: readonly string[] = [
   "cerebras",
 ];
 
+type ProviderView =
+  | { kind: "list" }
+  | { kind: "provider"; key: string }
+  | { kind: "builtin"; id: string }
+  | { kind: "create" };
+type ProviderBrowseView = Exclude<ProviderView, { kind: "create" }>;
+
+interface ProviderNavigation {
+  view: ProviderView;
+  viewBeforeCreate: ProviderBrowseView;
+}
+
 export interface ProviderSettingsProps {
+  narrow?: boolean;
   /** 测试注入：读取 `GET /api/providers`。 */
   loadOverview?(): Promise<ProvidersResponse>;
   /** 以下动作可由测试注入；缺省时调用真实 HTTP API。 */
@@ -131,7 +149,7 @@ function StateBanner({
         <div role="status" className="border-b border-amber-900 bg-amber-950/60 px-4 py-2 text-sm text-amber-200">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>models.json 已在 m-pi 之外被修改，请选择如何处理。</span>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <ActionButton label="重新加载" onClick={onReload} />
               <ActionButton label="覆盖" title="覆盖（先备份）" onClick={onOverwrite} />
               <ActionButton label="还原" title="还原备份" onClick={onRestore} />
@@ -162,7 +180,7 @@ function resolveSubject(
   selectedKey: string | null,
 ): ProviderDetailSubject | null {
   if (selectedKey === null) return null;
-  const provider = data.providers.find((item) => selectedKey === providerKey(item.id));
+  const provider = data.providers.find((item) => item.kind !== "builtin" && selectedKey === providerKey(item.id));
   if (provider !== undefined) return { kind: "provider", provider };
   const external = data.external.find((item) => selectedKey === externalKey(item.id));
   if (external !== undefined) return { kind: "external", external };
@@ -177,6 +195,7 @@ function reservedProviderIds(data: ProvidersResponse): Set<string> {
 }
 
 export function ProviderSettings({
+  narrow = false,
   loadOverview,
   onCreate,
   onTakeover,
@@ -185,30 +204,36 @@ export function ProviderSettings({
   onRestore,
 }: ProviderSettingsProps) {
   const [data, setData] = useState<ProvidersResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [reloadToken, setReloadToken] = useState(0);
-  const [creating, setCreating] = useState(false);
+  const [{ view, viewBeforeCreate }, setNavigation] = useState<ProviderNavigation>({
+    view: { kind: "list" },
+    viewBeforeCreate: { kind: "list" },
+  });
+  const [pendingWrites, setPendingWrites] = useState(0);
+  const [overviewRequest, setOverviewRequest] = useState<{ mode: "replace" | "refresh" }>({ mode: "replace" });
+  const builtinDetails = useRef(new Map<string, Promise<BuiltinCatalogDetail>>());
   const [takeover, setTakeover] = useState<TakeoverPreview | null>(null);
   const [showBackups, setShowBackups] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<SaveNotice | null>(null);
   const [pendingEdit, setPendingEdit] = useState<{
+    view: ProviderView;
     id: string;
     provider: ProviderConfig;
     sources: ProviderSources;
+    jsonValid: boolean;
   } | null>(null);
   /** 新建表单的草稿；drift 重载会卸载表单，用它恢复并供「覆盖」提交。 */
   const [newDraft, setNewDraft] = useState<{
-    provider: ProviderConfig;
-    sources: ProviderSources;
+    view: ProviderView;
+    draft: AddProviderDraft;
   } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    setError(null);
+    if (overviewRequest.mode === "replace") setOverviewError(null);
 
     const load = loadOverview ?? fetchProviders;
     void Promise.resolve()
@@ -217,11 +242,12 @@ export function ProviderSettings({
         (value) => {
           if (cancelled) return;
           setData(value);
+          setOverviewError(null);
           setLoading(false);
         },
         (err: unknown) => {
           if (cancelled) return;
-          setError(errorMessage(err));
+          setOverviewError(errorMessage(err));
           setLoading(false);
         },
       );
@@ -229,23 +255,45 @@ export function ProviderSettings({
     return () => {
       cancelled = true;
     };
-  }, [loadOverview, reloadToken]);
+  }, [loadOverview, overviewRequest]);
 
   const reload = useCallback((): void => {
-    setReloadToken((token) => token + 1);
+    setOverviewRequest({ mode: "replace" });
   }, []);
 
-  if (loading) {
+  const refreshOverview = useCallback((): void => {
+    // 后台刷新保留当前详情、错误消息及列表的展开和搜索状态。
+    setLoading(true);
+    setOverviewRequest({ mode: "refresh" });
+  }, []);
+
+  const loadBuiltinDetail = useCallback((id: string): Promise<BuiltinCatalogDetail> => {
+    const cached = builtinDetails.current.get(id);
+    if (cached !== undefined) return cached;
+    const request = fetchBuiltinDetail(id).catch((error: unknown) => {
+      builtinDetails.current.delete(id);
+      // 详情 404 比旧概览更新；写入必须等新概览重新确认资格。
+      if (error instanceof ApiError && error.status === 404 && error.code === "builtin-unknown-provider") {
+        refreshOverview();
+      }
+      throw error;
+    });
+    builtinDetails.current.set(id, request);
+    return request;
+  }, [refreshOverview]);
+
+  if (loading && (data === null || overviewRequest.mode === "replace")) {
     return <EmptyState className="flex-1" title="正在加载供应商配置…" />;
   }
 
-  if (error !== null || data === null) {
+  const refreshError = overviewRequest.mode === "refresh" ? overviewError : null;
+  if (data === null || (overviewError !== null && refreshError === null)) {
     return (
       <div
         role="alert"
         className="flex items-center justify-between gap-3 bg-red-950/70 px-4 py-2 text-sm text-red-200"
       >
-        <span className="min-w-0 break-words">{error ?? "供应商配置加载失败"}</span>
+        <span className="min-w-0 break-words">{overviewError ?? "供应商配置加载失败"}</span>
         <button
           type="button"
           onClick={reload}
@@ -259,13 +307,41 @@ export function ProviderSettings({
 
   const sources: ProviderSources = data.sources ?? {};
   const overview = data;
+  const browseView = view.kind === "create" ? viewBeforeCreate : view;
+  const selectedKey = browseView.kind === "provider" ? browseView.key : null;
   const subject = resolveSubject(data, selectedKey);
+  const catalog = data.builtinCatalog;
+  const builtinSummaries = catalog?.available ? catalog.providers : [];
+  const builtinOverrides = data.providers.filter(({ kind }) => kind === "builtin");
+  const configuredIds = new Set(builtinOverrides.map(({ id }) => id));
+  const catalogIds = new Set(builtinSummaries.map(({ id }) => id));
+  const builtinId = browseView.kind === "builtin" ? browseView.id : undefined;
+  const builtinSummary = builtinSummaries.find(({ id }) => id === builtinId);
+  const builtinOverride = builtinOverrides.find(({ id }) => id === builtinId);
+  const showList = !narrow || view.kind === "list";
+  const showDetail = !narrow || view.kind !== "list";
   const revision = data.file.revision;
-  const canEdit = data.file.state === "managed" && revision !== null;
+  const canWrite = !loading && refreshError === null;
+  const canEdit = canWrite && data.file.state === "managed" && revision !== null;
+  const canOverwrite = canWrite && data.file.state === "drift" && revision !== null;
   const reservedIds = reservedProviderIds(data);
+  const createReservedIds = new Set([...reservedIds, "builtin", ...catalogIds]);
   const existingIds = new Set(data.providers.map((provider) => provider.id));
+  const builtinReadOnlyReason = !catalog?.available ? "内置目录不可用，暂时只读"
+    : builtinSummary === undefined ? "pi 已不再内置该供应商，可从备份恢复。"
+    : builtinOverride === undefined && (builtinSummary.configured || existingIds.has(builtinSummary.id))
+      ? "已有同名配置，无法在内置目录中编辑。"
+      : undefined;
+  const canEditBuiltin = canEdit && builtinReadOnlyReason === undefined && builtinSummary?.auth.includes("apiKey") === true;
+  const refreshNotice = refreshError === null ? null : (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-2 border-b border-red-900 bg-red-950/60 px-4 py-2 text-sm text-red-200">
+      <span className="min-w-0 wrap-anywhere">刷新供应商配置失败：{refreshError}</span>
+      <ActionButton label="重试刷新" onClick={loading ? undefined : refreshOverview} />
+    </div>
+  );
 
   async function beginTakeover(): Promise<void> {
+    if (!canWrite) return;
     setActionError(null);
     try {
       const preview = await takeoverProviders({
@@ -279,17 +355,20 @@ export function ProviderSettings({
   }
 
   async function confirmTakeover(): Promise<void> {
+    if (!canWrite || takeover === null) return;
     setActionError(null);
     try {
       await takeoverProviders({
         dryRun: false,
-        revision: overview.file.revision,
+        revision: takeover.file.revision,
+        planHash: takeover.planHash,
       });
       setTakeover(null);
       reload();
     } catch (takeoverError) {
       setActionError(errorMessage(takeoverError));
-      setTakeover(null);
+      setTakeover(takeoverError instanceof ApiError && takeoverError.code === "takeover-preview-changed"
+        ? takeoverError.details as TakeoverPreview ?? null : null);
     }
   }
 
@@ -306,17 +385,30 @@ export function ProviderSettings({
     if (error instanceof ApiError && error.code === "drift") reload();
   }
 
+  async function withPendingWrite<T>(write: () => Promise<T>): Promise<T> {
+    setPendingWrites((count) => count + 1);
+    try {
+      return await write();
+    } finally {
+      setPendingWrites((count) => count - 1);
+    }
+  }
+
+  function navigateAfterWrite(next: (current: ProviderNavigation) => ProviderView): void {
+    // 比较发起请求时的视图实例；即使离开后又选中同一供应商，也不覆盖新的导航。
+    setNavigation((current) => current.view === view ? { ...current, view: next(current) } : current);
+  }
+
   async function saveNewProvider(
     provider: ProviderConfig,
     nextSources: ProviderSources,
   ): Promise<SaveResult> {
-    if (revision === null) throw new Error("当前文件不可写");
+    if (!canEdit || revision === null) throw new Error("当前文件不可写");
     setNotice(null);
     try {
-      const result = await createProvider(provider, revision, nextSources);
-      setCreating(false);
-      setNewDraft(null);
-      setSelectedKey(providerKey(provider.id));
+      const result = await withPendingWrite(() => createProvider(provider, revision, nextSources));
+      setNewDraft((current) => current?.view === view ? null : current);
+      navigateAfterWrite(() => ({ kind: "provider", key: providerKey(provider.id) }));
       noticeFrom("已保存", result);
       reload();
       return result;
@@ -331,15 +423,15 @@ export function ProviderSettings({
     provider: ProviderConfig,
     nextSources: ProviderSources,
   ): Promise<SaveResult> {
-    if (subject?.kind !== "provider" || revision === null) {
+    if (!canEdit || subject?.kind !== "provider" || revision === null) {
       throw new Error("当前文件不可写");
     }
     const originalId = subject.provider.id;
     setNotice(null);
     try {
-      const result = await updateProvider(originalId, provider, revision, nextSources);
-      setPendingEdit(null);
-      setSelectedKey(providerKey(provider.id));
+      const result = await withPendingWrite(() => updateProvider(originalId, provider, revision, nextSources));
+      setPendingEdit((current) => current?.view === view ? null : current);
+      navigateAfterWrite(() => ({ kind: "provider", key: providerKey(provider.id) }));
       noticeFrom("已保存", result);
       reload();
       return result;
@@ -351,14 +443,15 @@ export function ProviderSettings({
   }
 
   async function deleteSelectedProvider(): Promise<void> {
-    if (subject?.kind !== "provider" || revision === null) {
+    if (!canEdit || subject?.kind !== "provider" || revision === null) {
       throw new Error("当前文件不可写");
     }
+    const id = subject.provider.id;
     setNotice(null);
     try {
-      const result = await deleteProvider(subject.provider.id, revision);
-      setPendingEdit(null);
-      setSelectedKey(null);
+      const result = await withPendingWrite(() => deleteProvider(id, revision));
+      setPendingEdit((current) => current?.view === view ? null : current);
+      navigateAfterWrite(() => ({ kind: "list" }));
       noticeFrom("已删除", result);
       reload();
     } catch (deleteError) {
@@ -367,54 +460,119 @@ export function ProviderSettings({
     }
   }
 
-  function selectProvider(key: string | null): void {
-    setSelectedKey(key);
+  async function saveBuiltin(apiKey: string): Promise<void> {
+    if (!canEditBuiltin || revision === null || builtinId === undefined) {
+      throw new Error("当前内置配置不可写");
+    }
+    const provider: BuiltinProviderWrite = { id: builtinId, kind: "builtin", apiKey };
+    await writeBuiltin("已保存", () => builtinOverride === undefined
+      ? createProvider(provider, revision)
+      : updateProvider(builtinId, provider, revision));
+  }
+
+  async function removeBuiltin(): Promise<void> {
+    if (!canEditBuiltin || revision === null || builtinOverride === undefined) {
+      throw new Error("当前内置配置不可移除");
+    }
+    await writeBuiltin("已移除配置", () => deleteProvider(builtinOverride.id, revision));
+  }
+
+  async function writeBuiltin(verb: string, write: () => Promise<SaveResult>): Promise<void> {
+    setNotice(null);
+    try {
+      const result = await withPendingWrite(write);
+      noticeFrom(verb, result);
+      refreshOverview();
+    } catch (error) {
+      if (error instanceof ApiError && ["drift", "builtin-catalog-unavailable", "builtin-unsupported-auth", "builtin-unknown-provider"].includes(error.code)) {
+        refreshOverview();
+      }
+      throw error;
+    }
+  }
+
+  function selectProvider(key: string): void {
+    selectBrowseView({ kind: "provider", key });
+  }
+
+  function selectBuiltin(id: string): void {
+    selectBrowseView({ kind: "builtin", id });
+  }
+
+  function selectBrowseView(next: ProviderBrowseView): void {
+    setNavigation((current) => current.view.kind === "create"
+      ? { ...current, viewBeforeCreate: next }
+      : { ...current, view: next });
     setPendingEdit(null);
     setNotice(null);
+  }
+
+  function cancelCreate(): void {
+    setNavigation((current) => ({ ...current, view: { ...current.viewBeforeCreate } }));
+    setNewDraft(null);
+  }
+
+  function returnToList(): void {
+    setNavigation((current) => ({ ...current, view: { kind: "list" } }));
+    setPendingEdit(null);
+    setNewDraft(null);
   }
 
   function handleDraftChange(
     provider: ProviderConfig,
     nextSources: ProviderSources,
+    jsonValid: boolean,
   ): void {
     if (subject?.kind !== "provider") return;
-    setPendingEdit({ id: subject.provider.id, provider, sources: nextSources });
+    setPendingEdit({ view, id: subject.provider.id, provider, sources: nextSources, jsonValid });
   }
 
   async function overwriteDrift(): Promise<void> {
     setActionError(null);
-    if (revision === null) {
+    if (!canOverwrite || revision === null) {
       setActionError("当前文件不可写");
       return;
     }
-    // 完整列表 = 已加载的 overview + 尚未保存的当前编辑/新建草稿。
-    const nextProviders = overview.providers.map((existing) =>
-      (pendingEdit !== null && pendingEdit.id === existing.id
-        ? pendingEdit.provider
-        : existing));
-    let draftProviderId: string | null = null;
-    let draftSources: ProviderSources[string] | undefined;
-    if (creating && newDraft !== null) {
-      // 新建供应商不在 overview 里：drift 重载后按草稿追加。
-      if (!nextProviders.some((provider) => provider.id === newDraft.provider.id)) {
-        nextProviders.push(newDraft.provider);
+    const edit = pendingEdit?.view === view ? pendingEdit : null;
+    let created: ReturnType<typeof serializeAddProviderDraft> | undefined;
+    if (view.kind === "create") {
+      if (newDraft?.view !== view) return;
+      const issue = addProviderDraftIssue(newDraft.draft, createReservedIds, existingIds);
+      if (issue !== null) {
+        setActionError(issue);
+        return;
       }
-      draftProviderId = newDraft.provider.id;
-      draftSources = newDraft.sources[draftProviderId];
-    } else if (pendingEdit !== null) {
-      draftProviderId = pendingEdit.provider.id;
-      draftSources = pendingEdit.sources[draftProviderId];
+      created = serializeAddProviderDraft(newDraft.draft);
+    } else if (edit !== null) {
+      if (!overview.providers.some((provider) => provider.id === edit.id && provider.kind === "custom")) {
+        setActionError("原供应商已被移除或变为内置，无法覆盖此草稿");
+        return;
+      }
+      const issue = providerIdIssue(edit.provider.id, edit.provider.id === edit.id ? reservedIds : createReservedIds, existingIds, edit.id);
+      if (issue !== null || !edit.jsonValid) {
+        setActionError(issue !== null ? `${issue}，请换一个供应商标识` : "请修正编辑草稿中的 JSON");
+        return;
+      }
     }
+
+    const nextProviders = overview.providers.map((existing) =>
+      edit?.id === existing.id ? edit.provider
+        : existing.kind === "builtin" ? { id: existing.id, kind: "builtin" as const } : existing);
+    if (created !== undefined) nextProviders.push(created.provider);
+    const draftProviderId = created?.provider.id ?? edit?.provider.id ?? null;
+    const draftSources = draftProviderId === null ? undefined : (created?.sources ?? edit?.sources)?.[draftProviderId];
     // 外部修改后旧来源已失效（spec §9.3）：只带草稿自己在本次编辑中产生的来源。
     const nextSources = draftProviderId === null || draftSources === undefined
       || Object.keys(draftSources).length === 0
       ? undefined
       : { [draftProviderId]: draftSources };
     try {
-      const result = await overwriteProviders(nextProviders, revision, nextSources);
-      setPendingEdit(null);
-      setNewDraft(null);
-      setCreating(false);
+      const result = await withPendingWrite(() => overwriteProviders(nextProviders, revision, nextSources));
+      setPendingEdit((current) => current === pendingEdit ? null : current);
+      if (view.kind === "create") {
+        setNewDraft((current) => current === newDraft ? null : current);
+        navigateAfterWrite((current) => ({ ...current.viewBeforeCreate }));
+      }
       noticeFrom("已覆盖", result);
       reload();
     } catch (overwriteError) {
@@ -424,6 +582,7 @@ export function ProviderSettings({
   }
 
   async function restoreBackup(name: string): Promise<void> {
+    if (!canWrite) return;
     setActionError(null);
     try {
       await restoreProviderBackup(name);
@@ -435,19 +594,22 @@ export function ProviderSettings({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-start justify-between gap-3 border-b border-neutral-800 px-4 py-3">
-        <div className="min-w-0">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-neutral-800 px-4 py-3">
+        <div className="min-w-0 flex-1">
           <h1 className="text-sm font-semibold text-neutral-100">供应商</h1>
           <p className="mt-0.5 break-all font-mono text-xs text-neutral-500">{data.file.path}</p>
         </div>
-        <div className="flex shrink-0 gap-2">
-          {canEdit ? (
+        <div className="flex flex-wrap gap-2">
+          {canEdit && (!narrow || view.kind === "list") ? (
             <button
               type="button"
               onClick={() => {
-                setCreating(true);
-                setNewDraft(null);
+                setNavigation((current) => current.view.kind === "create" ? current : {
+                  view: { kind: "create" },
+                  viewBeforeCreate: current.view,
+                });
+                if (view.kind !== "create") setNewDraft(null);
                 setActionError(null);
               }}
               className="rounded-md border border-neutral-700 px-3 py-1 text-sm text-neutral-200 transition hover:bg-neutral-800"
@@ -467,12 +629,14 @@ export function ProviderSettings({
 
       <StateBanner
         data={data}
-        onCreate={onCreate ?? (() => void beginTakeover())}
-        onTakeover={onTakeover ?? (() => void beginTakeover())}
-        onReload={onReload ?? reload}
-        onOverwrite={onOverwrite ?? (() => void overwriteDrift())}
+        onCreate={canWrite ? onCreate ?? (() => void beginTakeover()) : undefined}
+        onTakeover={canWrite ? onTakeover ?? (() => void beginTakeover()) : undefined}
+        onReload={onReload ?? (canWrite ? reload : refreshOverview)}
+        onOverwrite={canOverwrite ? onOverwrite ?? (() => void overwriteDrift()) : undefined}
         onRestore={onRestore ?? (() => setShowBackups(true))}
       />
+
+      {view.kind === "builtin" ? null : refreshNotice}
 
       {actionError === null ? null : (
         <div
@@ -504,7 +668,7 @@ export function ProviderSettings({
             </ul>
           )}
           {notice.affectedSessions.length === 0 ? null : (
-            <p className="mt-1 text-xs text-amber-200">
+            <p className="mt-1 break-words text-xs text-amber-200">
               受影响的运行中会话：{notice.affectedSessions.join("、")}。请重开这些会话（不会自动中断）。
             </p>
           )}
@@ -520,60 +684,90 @@ export function ProviderSettings({
       )}
 
       <div className="flex min-h-0 flex-1">
-        <div className="w-64 shrink-0">
-          <ProviderList
-            providers={data.providers}
-            external={data.external}
-            selectedKey={selectedKey}
-            sources={sources}
-            fileState={data.file.state}
-            onSelect={selectProvider}
-          />
-        </div>
-        <div className="min-w-0 flex-1 overflow-y-auto">
-          {creating ? (
-            <ProviderForm
-              initial={null}
-              draftSeed={newDraft?.provider}
-              sources={newDraft === null ? sources : { ...sources, ...newDraft.sources }}
-              reservedIds={reservedIds}
-              existingIds={existingIds}
-              onSave={saveNewProvider}
-              onCancel={() => {
-                setCreating(false);
-                setNewDraft(null);
-              }}
-              onDraftChange={(provider, draftSources) =>
-                setNewDraft({ provider, sources: draftSources })}
-            />
-          ) : subject === null ? (
-            <EmptyState title="选择一个供应商查看详情" />
-          ) : (
-            <ProviderDetail
-              key={selectedKey ?? "none"}
-              subject={subject}
+        {showList ? (
+          <div className={narrow ? "min-w-0 flex-1" : "w-64 shrink-0"}>
+            <ProviderList
+              narrow={narrow}
+              providers={data.providers.filter(({ kind }) => kind !== "builtin")}
+              external={data.external.filter(({ id }) => !catalogIds.has(id) && !configuredIds.has(id))}
+              selectedKey={selectedKey}
               sources={sources}
-              reservedIds={reservedIds}
-              existingIds={existingIds}
-              onSave={canEdit ? saveExistingProvider : undefined}
-              onDelete={canEdit ? deleteSelectedProvider : undefined}
-              onDraftChange={canEdit ? handleDraftChange : undefined}
-              onDraftDiscard={canEdit ? () => setPendingEdit(null) : undefined}
-              onTestModel={
-                subject.kind === "provider"
-                  ? (modelId) => testProviderModel(subject.provider.id, modelId)
-                  : undefined
-              }
-              hasUnsavedChanges={pendingEdit !== null}
+              fileState={data.file.state}
+              builtin={catalog === undefined ? undefined : {
+                catalog, configuredIds, onAdd: selectBuiltin, onOpen: selectBuiltin,
+              }}
+              onSelect={selectProvider}
             />
-          )}
-        </div>
+          </div>
+        ) : null}
+        {showDetail ? (
+          <section
+            data-testid="provider-detail"
+            className="min-w-0 flex-1 overflow-y-auto"
+          >
+            {narrow ? (
+              <button
+                type="button"
+                onClick={returnToList}
+                disabled={pendingWrites > 0}
+                className="mx-4 mt-2 min-h-11 rounded-md px-2 text-sm text-[var(--mpi-text)] transition hover:bg-[var(--mpi-hover)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)] disabled:opacity-50"
+              >
+                ← 返回
+              </button>
+            ) : null}
+            {view.kind === "builtin" ? refreshNotice : null}
+            {view.kind === "create" ? (
+              <AddProviderFlowWithDraft
+                draftSeed={newDraft?.view === view ? newDraft.draft : null}
+                reservedIds={createReservedIds}
+                existingIds={existingIds}
+                onSave={canEdit ? saveNewProvider : undefined}
+                onCancel={cancelCreate}
+                onDraftChange={(draft) => setNewDraft({ view, draft })}
+              />
+            ) : view.kind === "builtin" ? (
+              <BuiltinProviderDetail
+                key={view.id}
+                id={view.id}
+                summary={builtinSummary}
+                override={builtinOverride}
+                readOnlyReason={builtinReadOnlyReason}
+                narrow={narrow}
+                busy={loading || pendingWrites > 0}
+                loadDetail={loadBuiltinDetail}
+                onSave={canEditBuiltin ? saveBuiltin : undefined}
+                onRemove={canEditBuiltin && builtinOverride !== undefined ? removeBuiltin : undefined}
+              />
+            ) : subject === null ? (
+              <EmptyState title="选择一个供应商查看详情" />
+            ) : (
+              <ProviderDetail
+                key={selectedKey ?? "none"}
+                subject={subject}
+                narrow={narrow}
+                sources={sources}
+                reservedIds={reservedIds}
+                existingIds={existingIds}
+                onSave={canEdit ? saveExistingProvider : undefined}
+                onDelete={canEdit ? deleteSelectedProvider : undefined}
+                onDraftChange={canEdit ? handleDraftChange : undefined}
+                onDraftDiscard={canEdit ? () => setPendingEdit(null) : undefined}
+                onTestModel={
+                  subject.kind === "provider"
+                    ? (modelId) => testProviderModel(subject.provider.id, modelId)
+                    : undefined
+                }
+                hasUnsavedChanges={pendingEdit !== null}
+              />
+            )}
+          </section>
+        ) : null}
       </div>
 
       {takeover === null ? null : (
         <TakeoverDialog
           preview={takeover}
-          onConfirm={confirmTakeover}
+          onConfirm={canWrite ? confirmTakeover : undefined}
           onCancel={() => setTakeover(null)}
         />
       )}
@@ -600,7 +794,7 @@ export function ProviderSettings({
             </div>
             <p className="mt-1 text-xs text-neutral-500">备份不会自动清理，需要时可手动还原。</p>
             <div className="mt-3">
-              <BackupList backups={data.backups} onRestore={restoreBackup} />
+              <BackupList backups={data.backups} onRestore={canWrite ? restoreBackup : undefined} />
             </div>
           </div>
         </div>

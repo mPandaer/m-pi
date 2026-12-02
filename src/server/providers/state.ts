@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ProviderSources } from "../../shared/providers.js";
+import type { ProviderKind, ProviderSources } from "../../shared/providers.js";
 
 /** state 文件里的逐字段来源；与 shared `ProviderSources` 同形，不在本模块重复定义。 */
 export type SourceMap = ProviderSources;
@@ -25,11 +25,16 @@ export interface FileStateRecord {
 export interface ProviderStateFile {
   version: 1;
   files: Record<string, FileStateRecord>;
+  kinds: Record<string, ProviderKind>;
 }
 
 function emptyState(): ProviderStateFile {
-  // 空原型：文件路径与来源键来自 JSON，不能借 `__proto__` 改动对象原型。
-  return { version: 1, files: Object.create(null) as Record<string, FileStateRecord> };
+  // 空原型：文件路径和供应商标识来自 JSON。
+  return { version: 1, files: Object.create(null), kinds: Object.create(null) };
+}
+
+function isReservedKey(key: string): boolean {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
 }
 
 /** 读取状态文件；文件不存在或内容非法时返回空状态。 */
@@ -53,12 +58,14 @@ export function readStateFile(path: string): ProviderStateFile {
     return emptyState();
   }
 
-  const files: Record<string, FileStateRecord> = Object.create(null);
-  for (const [filePath, rawRecord] of Object.entries(parsed.files)) {
-    // 文件路径不可能是 "__proto__"；跳过以杜绝原型污染。
-    if (filePath === "__proto__" || filePath === "constructor" || filePath === "prototype") {
-      continue;
+  const state = emptyState();
+  if (isRecord(parsed.kinds)) {
+    for (const [id, kind] of Object.entries(parsed.kinds)) {
+      if (kind === "builtin" || kind === "custom") setProviderKind(state, id, kind);
     }
+  }
+  for (const [filePath, rawRecord] of Object.entries(parsed.files)) {
+    if (isReservedKey(filePath)) continue;
     if (!isRecord(rawRecord)) continue;
     if (typeof rawRecord.lastWrittenHash !== "string"
       || typeof rawRecord.lastWrittenAt !== "string") {
@@ -69,12 +76,26 @@ export function readStateFile(path: string): ProviderStateFile {
       lastWrittenAt: rawRecord.lastWrittenAt,
     };
     if (isRecord(rawRecord.sources)) {
-      record.sources = rawRecord.sources as ProviderSources;
+      record.sources = normalizeLegacySources(rawRecord.sources);
     }
-    files[filePath] = record;
+    setFileRecord(state, filePath, record);
   }
 
-  return { version: 1, files };
+  return state;
+}
+
+export function normalizeLegacySources(sources: Record<string, unknown>): ProviderSources {
+  // 兼容旧版目录徽章；读取时迁移不会触发写盘。
+  for (const provider of Object.values(sources)) {
+    if (!isRecord(provider)) continue;
+    for (const model of Object.values(provider)) {
+      if (!isRecord(model)) continue;
+      for (const [field, source] of Object.entries(model)) {
+        if (source === 'catalog') model[field] = "models-dev";
+      }
+    }
+  }
+  return sources as ProviderSources;
 }
 
 /** 原子写状态文件（同目录临时文件 → fsync → rename）。 */
@@ -122,7 +143,15 @@ export function setFileRecord(
   path: string,
   record: FileStateRecord,
 ): void {
-  state.files[path] = record;
+  if (!isReservedKey(path)) state.files[path] = record;
+}
+
+export function getProviderKinds(state: ProviderStateFile): Record<string, ProviderKind> {
+  return state.kinds;
+}
+
+export function setProviderKind(state: ProviderStateFile, id: string, kind: ProviderKind): void {
+  if (!isReservedKey(id)) state.kinds[id] = kind;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -8,28 +8,31 @@ import {
 } from "../providers/catalog.js";
 import {
   fetchModelsFromProvider,
+  type FetchModelsOptions,
   type FetchModelsResult,
 } from "../providers/fetch.js";
 import { modelsDevCachePath } from "../providers/paths.js";
+import type { PiCatalogLoad } from "../providers/pi-catalog.js";
 import { PROVIDER_APIS } from "../providers/schema.js";
 import type { ProviderService } from "../providers/service.js";
 import type {
   FetchModelsRequest,
   ProviderApi,
-  ProviderConfig,
+  ProviderWrite,
   ProviderSources,
 } from "../../shared/providers.js";
 
 type Body = Record<string, unknown>;
 type FetchModels = (
   request: FetchModelsRequest,
-  options: { catalog?: ModelCatalog },
+  options: FetchModelsOptions,
 ) => Promise<FetchModelsResult>;
 
 /** 路由需要已装配好的 provider 服务；`buildApp` 负责补默认实现。 */
 export type ProviderRouteDeps = AppDeps & {
   providerService: ProviderService;
-  /** 测试注入：目录与拉取实现。 */
+  loadBuiltinCatalog?: () => PiCatalogLoad;
+  /** 测试注入：models.dev 目录与拉取实现。 */
   modelsCatalog?: ModelCatalog;
   fetchModels?: FetchModels;
 };
@@ -131,17 +134,17 @@ function optionalBoolean(body: Body, key: string): boolean | undefined {
   return value;
 }
 
-/** `ProviderConfig` 的语义校验归 service；路由只要求它是个对象。 */
-function requireProvider(body: Body): ProviderConfig {
+/** 供应商写入的语义校验归 service；路由只要求它是个对象。 */
+function requireProvider(body: Body): ProviderWrite {
   const provider = body.provider;
   if (!isRecord(provider)) {
     throw new HttpError(400, "invalid-body", "provider 必须是对象");
   }
-  return provider as unknown as ProviderConfig;
+  return provider as unknown as ProviderWrite;
 }
 
 /** 覆盖请求必须带完整列表；逐条语义校验归 service。 */
-function requireProviders(body: Body): ProviderConfig[] {
+function requireProviders(body: Body): ProviderWrite[] {
   const providers = body.providers;
   if (!Array.isArray(providers)) {
     throw new HttpError(400, "invalid-body", "providers 必须是数组");
@@ -149,7 +152,7 @@ function requireProviders(body: Body): ProviderConfig[] {
   if (providers.some((provider) => !isRecord(provider))) {
     throw new HttpError(400, "invalid-body", "providers 里的每一项必须是对象");
   }
-  return providers as unknown as ProviderConfig[];
+  return providers as unknown as ProviderWrite[];
 }
 
 function optionalSources(body: Body): ProviderSources | undefined {
@@ -186,7 +189,7 @@ function requireBackupName(body: Body): string {
 }
 
 export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRouteDeps): void {
-  const service = deps.providerService;
+  const { providerService: service, loadBuiltinCatalog } = deps;
   // 目录在进程内复用：首次查找时读缓存/联网，之后不再重复拉取。
   const catalog = deps.modelsCatalog ?? createModelsDevCatalog({
     cachePath: modelsDevCachePath(deps.config),
@@ -202,10 +205,28 @@ export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRoute
     return service.listBackups();
   });
 
+  // 旧自定义 builtin 仅由概览读取；这个固定路径始终返回内置目录摘要。
+  app.get("/api/providers/builtin", async () => {
+    return service.getBuiltinCatalog();
+  });
+
+  app.get("/api/providers/builtin/:id", async (request) => {
+    const detail = await service.getBuiltinDetail(providerId(request.params));
+    if (detail === null) throw new HttpError(404, "builtin-unknown-provider", "内置供应商不存在");
+    return detail;
+  });
+
   app.post("/api/providers/fetch-models", async (request) => {
     const input = parseFetchModelsRequest(readBody(request.body));
     const resolved = await resolveFetchModelsRequest(input, service);
-    return fetchModels(resolved, { catalog });
+    let loaded: PiCatalogLoad | undefined;
+    const piCatalog: ModelCatalog | undefined = loadBuiltinCatalog === undefined ? undefined : {
+      async lookup(modelId) {
+        loaded ??= loadBuiltinCatalog();
+        return loaded.available ? loaded.lookup(modelId) : null;
+      },
+    };
+    return fetchModels(resolved, { piCatalog, modelsDevCatalog: catalog });
   });
 
   // 连通性测试：provider 存在性与模型是否已配置由 service 校验。
@@ -228,9 +249,11 @@ export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRoute
     const body = readBody(request.body);
     const dryRun = optionalBoolean(body, "dryRun");
     const revision = optionalRevision(body);
+    const planHash = optionalString(body, "planHash");
     return service.takeover({
       ...(dryRun === undefined ? {} : { dryRun }),
       ...(revision === undefined ? {} : { revision }),
+      ...(planHash === undefined ? {} : { planHash }),
     });
   });
 

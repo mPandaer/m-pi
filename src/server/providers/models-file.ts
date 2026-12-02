@@ -25,20 +25,21 @@ export interface ModelsFileContents {
 }
 
 /** 文件内容指纹：`sha256:<hex>`。 */
-export function hashText(text: string): string {
-  return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+export function hashText(contents: string | Buffer): string {
+  return `sha256:${createHash("sha256").update(contents).digest("hex")}`;
 }
 
 /** 读取 models.json；文件不存在返回 null，非法 JSON 抛 `ModelsFileError("invalid")`。 */
 export function readModelsFile(path: string): ModelsFileContents | null {
-  let text: string;
+  let bytes: Buffer;
   try {
-    text = readFileSync(path, "utf8");
+    bytes = readFileSync(path);
   } catch (error) {
     if (isMissing(error)) return null;
     throw error;
   }
 
+  const text = bytes.toString("utf8");
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -46,14 +47,14 @@ export function readModelsFile(path: string): ModelsFileContents | null {
     throw new ModelsFileError("invalid", "models.json 不是有效的 JSON", { cause: error });
   }
 
-  return { text, parsed, hash: hashText(text) };
+  return { text, parsed, hash: hashText(bytes) };
 }
 
 /**
  * 原子写入：同目录临时文件 → fsync → rename。
  * 目标存在时跟随符号链接写真实目标；不存在时按原路径写。
  */
-export function writeModelsFileAtomic(path: string, text: string): void {
+export function writeModelsFileAtomic(path: string, contents: string | Buffer): void {
   const target = resolveWriteTarget(path);
   // agent 目录必须由 pi 预先创建；这里不替用户创建，避免写进错误的路径。
   const targetDir = dirname(target);
@@ -66,7 +67,7 @@ export function writeModelsFileAtomic(path: string, text: string): void {
   try {
     // 保留原文件权限，避免含 apiKey 的 models.json 被临时文件的默认权限放宽。
     fd = openSync(temp, "w", existingMode(target));
-    writeFileSync(fd, text, "utf8");
+    writeFileSync(fd, contents);
     fsyncSync(fd);
     closeSync(fd);
     fd = null;
@@ -89,17 +90,20 @@ export function writeModelsFileAtomic(path: string, text: string): void {
 }
 
 /** 仅当当前文件哈希与期望值一致时才原子写入；返回是否写入。 */
-export function writeIfUnchanged(path: string, expectedHash: string, text: string): boolean {
-  let currentHash: string;
+export function writeIfUnchanged(path: string, expectedHash: string | null, contents: string | Buffer): boolean {
+  if (!matchesModelsFileHash(path, expectedHash)) return false;
+  writeModelsFileAtomic(path, contents);
+  return true;
+}
+
+/** null 表示期望文件尚不存在。 */
+export function matchesModelsFileHash(path: string, expectedHash: string | null): boolean {
   try {
-    currentHash = hashText(readFileSync(path, "utf8"));
+    return hashText(readFileSync(path)) === expectedHash;
   } catch (error) {
-    if (isMissing(error)) return false;
+    if (isMissing(error)) return expectedHash === null;
     throw error;
   }
-  if (currentHash !== expectedHash) return false;
-  writeModelsFileAtomic(path, text);
-  return true;
 }
 
 /** 备份 models.json，返回备份文件绝对路径。 */

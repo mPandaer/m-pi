@@ -137,14 +137,13 @@ pi 有 43 个内置供应商。用户会用 **OpenCode Zen / Go 的订阅**。�
 | 协议 | 首选请求 | 回退 |
 |---|---|---|
 | `openai-completions` / `openai-responses` / `azure-openai-responses` | `GET {base}/models` + `Authorization: Bearer`（Azure 用 `api-key`），再带 `?client_version=pi`（保留 Base URL 原有查询串） | 首选失败（非 2xx / 非 JSON / 形状不认识）时用不带参数的 `GET {base}/models` |
-| `anthropic-messages` | `GET {base}/models` + `x-api-key` + `anthropic-version: 2023-06-01` | 同上（不带 `anthropic-version` 再试一次） |
+| `anthropic-messages` | `GET {base}/models` + `x-api-key` + `anthropic-version: 2023-06-01` | —（不带版本头的重试留待后续） |
 | `google-generative-ai` | `GET {base}/models?key=<key>` | — |
 
-- 只发一次首选请求；只有它失败才发回退请求。两次都失败才报错。
+- OpenAI/Azure 只在富清单请求失败时回退标准请求；其他协议只发一次请求。
 - **「失败」的定义**：非 2xx、响应不是 JSON、形状不认识（没有数组）、**或解析出 0 条模型**。最后一条是必须的——忽略 `client_version` 的中转会回 `{"data":[]}`，200 但它不是答案。
 - 记一条 warning 说明实际用了哪一种、回退原因。
 - 仍不跟随重定向、10s 超时、2 MiB 上限、超限取消。
-- **探测模式**（§10.3）不走首选+回退这一对：每个协议只发一次标准请求（不带 `client_version`），最多 3 次，总预算 15 秒。
 
 ### 8.2 宽容解析
 
@@ -156,14 +155,14 @@ pi 有 43 个内置供应商。用户会用 **OpenCode Zen / Go 的订阅**。�
 | 最大输出 | `max_output_tokens`、`max_tokens`、`max_completion_tokens`、`top_provider.max_completion_tokens`、`outputTokenLimit` |
 | 输入模态 | `input_modalities`、`architecture.input_modalities`、`modalities.input`（字符串或数组；含 `image` 即图片） |
 | 推理 | `reasoning`、`capabilities.reasoning`、`supported_reasoning_levels[]` 非空、`supports_reasoning` |
-| 思考档位 | `supported_reasoning_levels[].effort`（只保留 off/minimal/low/medium/high/xhigh/max）、`reasoning_levels` |
-| 价格 | `pricing.{prompt,completion,input_cache_read,input_cache_write}`（每百万 token，字符串按数字解析）、`cost.{input,output,cacheRead,cacheWrite}` |
+| 思考档位 | `supported_reasoning_levels[].effort`、`reasoning_levels`（填充时只用下文可按恒等映射写入的档位） |
+| 价格 | `pricing.{prompt,completion,input_cache_read,input_cache_write}`（单位转换见下）、`cost.{input,output,cacheRead,cacheWrite}` |
 | 显示名 | `display_name`、`displayName`、`name`（`name === id` 时不算） |
 | 类型 | `type`、`kind`、`object`、`output_modalities`；非 chat（`embedding`/`rerank`/`image`/`video`/`audio`）默认不勾选 |
 
 - 认不出的记录仍保留，只带 id（用户仍可手填）。
 - 模型 id 取 `id` / `slug` / `name`（`models/xxx` 去掉前缀）。
-- `pricing` 是字符串（OpenRouter 风格），按 `Number()` 解析，非有限数丢弃。
+- `pricing` 支持数字和字符串。OpenRouter 的 `prompt`、`completion`、`input_cache_read`、`input_cache_write` 按单 token 报价，乘以 1 000 000；`request`/`image` 不算 token 价格。已有每百万 token 报价保持原值。
 
 ### 8.3 归一化匹配（目录层）
 
@@ -177,26 +176,27 @@ pi 目录与 models.dev 都按「同一个模型」查，而不是精确 id。�
 6. 去窗口标签并**读取**它：尾部 `[1m]`、`[200k]`、`[1M]` → 上下文取 1_000_000 / 200_000；标签优先于目录值，低于供应商自报值。
 7. 再次 trim `-`。
 
-查找顺序（每一层内部：精确 → 归一化）：
+查找顺序（两份目录均按归一化 id 查找，空键不入索引也不匹配）：
 
 1. **供应商自报**（含 `[..]` 标签）。
-2. **pi 内置目录**（§9.1 的数据，按 provider 无关的全局 id 索引；优先取与本供应商 `api` 相同的条目）。
+2. **pi 内置目录**（§9.1 的数据，按全局归一化 id 索引；不按 `api` 分组计票）。
 3. **models.dev**（沿用 v1 缓存，TTL 7 天）。
 4. **pi 默认**：`contextWindow 128000`、`maxTokens 16384`，`input` 不填。
 
-同一层内多个候选：同值取多数票；平票则该字段留空并记 warning（不猜）。
+同一目录按归一化 id 逐字段投票，每个供应商每字段一票。输入模态比较 `text` 和 `image` 的成员关系，不比较顺序；价格独立按单项投票及逐来源补齐，缺值不投票；档位也作为集合比较。重复值只算一票；同一供应商的值自相矛盾时，该字段留空并记 warning。否则采用唯一最高票，不要求过半；最高票并列时也留空并记 warning（不猜）。缺失字段继续尝试下一个来源。
 
 **档位（`thinkingLevelMap`）不从目录照搬。** pi 目录里的 map 带具体厂商语义（如 anthropic 的 `{"off": null, "xhigh": "xhigh", "max": "max"}`，`off: null` 是 Claude 的 `forceAdaptiveThinking` 行为）。照搬到中转站会隐藏 `off`、并可能发出对方不接受的 effort 值。规则：
 
-- 目录层只贡献「这模型有哪些档位」的**集合**（`thinkingLevels`），`reasoning = 集合非空`。
-- 写进 `models.json` 的 map 由 m-pi 按恒等映射生成：`low/medium/high` 一定给（集合里有才给），`xhigh`/`max` 仅在集合里有时给；`off` 不写（交给 pi 默认）。
-- 供应商自己报的档位优先，同样按恒等映射写。
+- pi 目录加载器保留原始 map，并提供映射值为非 `null` 的档位集合（`thinkingLevels`）。填充中转站档位时只使用该集合，`reasoning = 集合非空`，不照搬原始 map。
+- 只用 `minimal/low/medium/high/xhigh/max` 计票、选择来源并按恒等映射写入 `models.json`；`off` 交给 pi 默认。过滤后为空的集合不计票，也不挡住下一来源。
+- 供应商自己报的可写档位优先，同样按恒等映射写。
 
 ### 8.4 来源与展现
 
-- 来源枚举从 `provider | catalog | default | manual` 扩为 `provider | pi-catalog | models-dev | default | manual`。
+- 来源枚举从 `provider | catalog | default | manual` 扩为 `provider | pi-catalog | models-dev | default | manual`。主来源优先取上下文字段的来源；无上下文字段时按来源优先级取第一个存在的。旧状态文件中的目录来源在读取时映射为 `models-dev`，不触发写盘。
 - 列表/详情仍在数值旁显示小徽章；`provider` 绿、`pi-catalog` 中性、`models-dev` 淡且带「参考」、`default` 灰、`manual` 蓝。
 - 折叠行只显示事实：`名字 · 上下文 · text/image · 档位`。展开才编辑。
+- 缺失价格项在拉取、计票、合并及表单中保持缺失。pi 的自定义模型 `cost` 要求四项齐全，因此仅写 `models.json` 时补零，并在 m-pi `sources` 中仅将合成项记录为 `default`；管理状态下重新打开仍显示为空，实报的零保留原来源。来源混合的价格不显示整组来源徽章。
 - 一条 warning 汇总：几张模型用了目录值、几张只有默认值。
 
 ### 8.5 冲突处理
@@ -212,14 +212,14 @@ v1 的「字段冲突就留空」在真实中转站上等于不填。改为：
 
 - 解析 pi 安装目录，按顺序尝试：
   1. 配置项 `piInstallDir`（新增，可选）。
-  2. `dirname(piAgentDir)/install` 下的 `managed-install.json`（`entrypoint.path`）与 `current-version`。**这是本机真实布局**：`piPath` 默认 `pi` 解析到 `~/.pi/agent/bin/pi`，那是个 shell shim，`install/` 是它的兄弟目录而不是祖先；shim 里的 `PI_MANAGED_INSTALL_ROOT` 只导出进 pi 自己的进程，m-pi 服务端看不到。
-  3. `realpath(piPath)` 的祖先里含 `install/current-version` 时，读该版本目录（非 shim 安装时才有）。
-  4. `require.resolve('@earendil-works/pi-ai/package.json', { paths: [dirname(realpath(piPath))] })`。
+  2. 先检查 `dirname(piAgentDir)/install`，再检查 `piAgentDir/install`；每处优先尝试 `managed-install.json` 的 `entrypoint.path`，否则读取 `current-version`。本机 `piPath` 默认 `pi` 指向 `~/.pi/agent/bin/pi` 的 shell shim，由 `~/.pi/agent/install/current-version` 选择发行目录；shim 里导出的 `PI_MANAGED_INSTALL_ROOT` 只在 pi 自己的进程中可见。
+  3. `realpath(piPath)` 的祖先里含 `install/current-version` 时，读该版本目录。
+  4. 以 `realpath(piPath)` 为起点解析 `@earendil-works/pi-ai/package.json`；包未导出 `package.json` 时，按同一 Node 模块搜索路径查找包目录。
 - 读 `<pi-ai>/dist/providers/data/.manifest.json` 校验 `schemaVersion`（当前 6，支持 6–7，其余报不支持），再读同目录 `*.json`。
 - 每个 provider 文件形状：`{ [api]: { "chat:<id>": Model, ... } }`。只取 `type === "chat"`（或 `type` 缺省）的条目。
-- **再叠一层 `models-store.json`**：pi 会把 pi.dev 下发的较新目录持久化到 `<agent-dir>/models-store.json`（本机就有，`opencode-go` 等 provider 带 `checkedAt`/`etag`）。同一 provider/model 以 store 里的为准，store 出现而 bundled 没有的 provider 也算内置（标「来自更新目录」）。只读该文件，不写。
-- 内存缓存：按 `(install 目录, manifest mtime, models-store mtime)` 键控，进程重启即失效。
-- 失败（目录不存在、版本不支持、解析失败）：`ProvidersResponse.builtinCatalog` 返回 `{ available: false, reason }`，前端只隐藏内置分组并显示一行说明，不影响自定义供应商；此时**内置条目一律只读**（§9.3）。
+- **再叠一层 `models-store.json`**：pi 会把 pi.dev 下发的较新目录持久化到 `<agent-dir>/models-store.json`（如 `opencode-go` 带 `checkedAt`/`etag`）。先按供应商和原始模型 id 整条替换 bundled 条目，再按归一化 id 跨供应商计票；store 独有的供应商也算内置（标「来自更新目录」）。只读该文件，不写。
+- 内存缓存：复用成功解析的结果前，核对解析后的安装目录、更新目录文件的路径与 mtime、manifest mtime，以及内置供应商文件名集合与各文件的 mtime。失败结果不缓存，下次读取重试。
+- 失败（目录不存在、版本不支持、解析失败或应载入的聊天条目结构损坏）：`ProvidersResponse.builtinCatalog` 返回 `{ available: false, reason }`，损坏的条目在原因中标明文件名。前端显示内置目录不可用的原因，隐藏目录搜索及添加入口，仍列出已有内置覆盖但禁用行按钮，不影响自定义供应商；此时**内置条目一律只读**（§9.3）。
 
 ### 9.2 供应商名与认证方式
 
@@ -263,11 +263,11 @@ export const BUILTIN_META: Record<string, BuiltinMeta> = {
 
 | | 自定义 | 内置 |
 |---|---|---|
-| 列表分组 | 「自定义供应商」 | 「内置供应商（{n} 已配置 / {m}）」，默认折叠 |
+| 列表分组 | 「由 m-pi 管理」 | 「内置供应商（{n}/{m}）」，默认折叠；按显示名或 ID 搜索 |
 | 行徽章 | 无 | `内置` |
-| 标识/协议/Base URL | 可编辑 | 只读（Base URL 可作为覆盖项单独编辑） |
+| 标识/协议/Base URL | 可编辑 | 内置详情只编辑 Key；接口另支持 Base URL 和名称覆盖 |
 | 模型 | 可增删改 | 只读，来自 pi 目录 |
-| 高级 JSON | 有 | 无 |
+| 高级 JSON | 可编辑 | 仅显示已有的未建模字段，只读 |
 | 删除 | 删除整条供应商 | 删除 m-pi 写的覆盖条目（退回 pi 默认/未配置） |
 | 写盘 | 完整条目（含 `models`） | 只写 `apiKey`/`baseUrl`/`name` |
 
@@ -302,8 +302,9 @@ export const BUILTIN_META: Record<string, BuiltinMeta> = {
 - `baseUrl` 只在用户显式填写时写（用于走代理）。
 - `name` 只在用户改过显示名时写。
 - **已有条目里的未建模字段（`models`、`compat`、`headers`、`modelOverrides`）在 PUT 时原样保留**（pass-through，不让 m-pi 的 Key 编辑顺手毁掉别人的配置，例如 pi 文档里 `providers.azure.models` 就是 Azure Foundry 部署的正规写法）。详情页据此显示一行「此条目含 m-pi 不管理的字段（models、compat）」，并提供「在高级 JSON 里查看」的只读视图。
-- 接管（§8.3）仍然按 v1 决策 9 重写：这些字段被丢弃，但在 dry-run 的 `dropped` 里逐条列出，且有备份。
-- 回读：`get_available_models` 里出现 `opencode/*` 即成功；不出现且 key 是字面量 → `422 readback-failed`；key 是 `$ENV` 引用 → 成功 + warning（「当前服务环境没解析到该变量」）。
+- 接管前按候选文件执行与实际写入相同的内置校验。确认须提交试运行的 `revision` 和 `planHash`；如果候选字节或丢弃清单变了，返回 `409 takeover-preview-changed` 和新预览，不写盘。无文件时可直接初始化。接管仍先备份。由目录或 `kinds` 确认的内置条目保留已写的 `apiKey`、`baseUrl`、`name`，其余字段在 dry-run 的 `dropped` 里逐条列出。没有 `kinds` 记录且不在目录中的条目，如果 id 属于 `CORE_PROVIDER_IDS` 或 `BUILTIN_META`，仍按 v1 整条丢弃，在 `overrides` 里列出。此保留 id 判定仅用于接管丢弃，不参与读视图的身份识别或写入守卫。
+- 接管和还原可以保留没有 `apiKey` 的内置覆盖（例如 pi 从环境读取凭据）；仍存在的条目不能把显式 Key 改成缺失或空值。已识别的内置条目必须是对象：接管（含试运行）检查接管前的条目，还原检查选中的备份，不因当前文件损坏而拒绝有效备份。整条移除另行校验。
+- 回读：新增或实际改动的内置条目须在 `get_available_models` 中出现同供应商的任一模型（例如 `opencode/*`）。缺失一律返回 `422 readback-failed` 并回滚，包括使用 `$ENV` / `!` 引用的条目。已有文件逐字节恢复，即使 `providers` 为空；仅写入前确实没有文件时才删除。状态写入失败也回滚配置并保留备份；若检测到其他写入者已修改文件则报告冲突，不覆盖外部内容。回读失败或最终字节冲突时，即使不能恢复原文件，也撤回仍属于本次操作的指纹、来源与身份；不覆盖其他写入者改过的状态。未改动的内置条目不参与回读；自定义条目沿用 v1 回读规则。
 
 ### 9.5 认证方式限制
 
@@ -311,7 +312,7 @@ export const BUILTIN_META: Record<string, BuiltinMeta> = {
 - `subscription`-only：只显示 `pi auth login <id>`，不写文件；已通过 `auth.json` 登录时状态显示「已登录（由 pi 管理）」，只读。
 - 同时支持 Key 与订阅的（如 anthropic）：给 Key 输入框，并在下面一行注明「也可以在 pi 里登录；两者都配时以 pi 的解析顺序为准」。
 - 判断「已登录/可用」用探针的 `get_available_models`（`external` 列表已有该 id 即视为可用），不用我们自己的判断。
-- 「半自动」形态保存后的回读若失败：按 §9.4 分类，字面量 Key → `422 readback-failed` 并还原；`$ENV` 引用 → 成功 + warning「服务环境没解析到 X，或缺少 Y」。不承诺「配置成功」。
+- 「半自动」形态同样按 §9.4 回读；未解析的 Key 或缺少其他必需变量导致不可见时，返回 `422 readback-failed`，不报告保存成功。
 
 ## 10. 添加流程
 
@@ -348,10 +349,9 @@ export const BUILTIN_META: Record<string, BuiltinMeta> = {
 
 ### 10.3 协议探测
 
-只做两种低成本推断，不做 N 次端点探测：
+只按 URL 形态给出初始建议，不发送额外协议探测请求：以 `/v1` 结尾默认 `openai-completions`；含 `anthropic` 或以 `/v1/messages` 结尾用 `anthropic-messages`；含 `:generateContent` 或 `/v1beta` 用 `google-generative-ai`。
 
-1. **URL 形态**：以 `/v1` 结尾 → `openai-completions`；含 `anthropic` 或以 `/v1/messages` 结尾 → `anthropic-messages`；含 `:generateContent` 或 `/v1beta` → `google-generative-ai`。
-2. **拉取重试**：第一种协议**标准请求**（不带 `client_version`）失败（非 2xx / 非 JSON / 形状不认识 / 0 条）时，依次用其余协议各试一次。**每个协议只发一次请求，最多 3 次，总预算 15 秒**（不叠加 §8.1 的首选+回退对，避免最坏 6 次 × 10 秒）；每次仍走同一 SSRF 守卫。第一个成功的作为协议，并在 UI 注明「自动识别为 ××，可改」。探测拿到模型后，正式保存前的拉取再按 §8.1 走首选请求。
+「检测并获取模型」只按当前选择的协议拉取（§8.1），失败后可手动切换协议重试。
 
 ## 11. 移动端布局
 
@@ -407,11 +407,19 @@ export interface ProviderConfig {
   id: string;
   kind: ProviderKind;          // 新增
   name?: string;
-  api?: ProviderApi;           // 内置条目可为空
-  baseUrl?: string;            // 内置条目可为空
+  api: ProviderApi;            // 读视图：内置条目缺失值用 pi 目录补齐
+  baseUrl: string;              // 同上，补齐的值不是磁盘覆盖项
   apiKey?: string;
   models: ProviderModel[];     // 内置条目恒为空数组（UI 用 builtinCatalog 填）
   advanced?: Record<string, unknown>;
+}
+
+export interface BuiltinProviderWrite {
+  id: string;
+  kind: "builtin";
+  apiKey?: string;              // 新建/编辑时校验非空
+  baseUrl?: string;
+  name?: string;
 }
 
 export interface BuiltinCatalogSummary {
@@ -426,20 +434,17 @@ export interface BuiltinCatalogSummary {
   fromStore?: boolean;         // 这只来自 models-store.json 的较新目录
 }
 
-/** 完整模型清单只在打开内置分组/详情时拉。 */
+/** 完整模型清单只在打开内置供应商详情时拉。 */
 export interface BuiltinCatalogDetail {
   id: string;
-  models: Array<{ id: string; name?: string; api: ProviderApi; contextWindow?: number;
+  models: Array<{ id: string; name?: string; api: string; contextWindow?: number;
                   maxTokens?: number; input?: Array<"text" | "image">;
                   reasoning?: boolean; thinkingLevels?: string[]; cost?: ModelCost }>;
 }
 
-export interface BuiltinCatalogState {
-  available: true;
-  generatedAt: string;
-  storeCheckedAt?: string;
-  providers: BuiltinCatalogSummary[];
-} | { available: false; reason: string };
+export type BuiltinCatalogState =
+  | { available: true; generatedAt?: string; storeCheckedAt?: string; providers: BuiltinCatalogSummary[] }
+  | { available: false; reason: string };
 
 export interface ProvidersResponse {
   // …v1 字段
@@ -447,21 +452,24 @@ export interface ProvidersResponse {
 }
 ```
 
+仅 `builtinCatalog` 受「只含摘要」约束；自定义供应商的模型清单通常很小，沿用 V1 内联 `providers[].models`，详情视图无需另发请求即可渲染。
+
 ### 13.3 API 变化
 
 | 方法 | 路径 | 变化 |
 |---|---|---|
 | GET | `/api/providers` | 响应加 `builtinCatalog`（**只含摘要**：id/名字/认证/已配置/可用/模型数） |
 | POST | `/api/providers` | body 支持 `kind: "builtin"`（校验：id 必须在目录里、体只允许 `apiKey`/`baseUrl`/`name`） |
-| PUT | `/api/providers/:id` | 内置条目只接受 `apiKey`/`baseUrl`/`name`；条目里已有的其他字段原样保留（§9.4） |
-| DELETE | `/api/providers/:id` | 内置条目删除即移除覆盖条目，语义同自定义删除（备份 + 回读） |
-| POST | `/api/providers/fetch-models` | 请求体加可选 `probeProtocols?: boolean`（§10.3 重试） |
-| GET | `/api/providers/builtin` | 完整内置目录（含每个供应商的模型清单、`available`） |
-| GET | `/api/providers/builtin/:id` | 单个内置供应商的模型清单（详情页用） |
+| PUT | `/api/providers/:id` | 内置条目只提交 `id`/`kind` 和要改的 `apiKey`/`baseUrl`/`name`，拒绝所有非白名单字段；省略 `baseUrl`/`name` 保留原覆盖，传空字符串清除；已有其他字段原样保留（§9.4）；可省略已有 Key，清除 Key 请用「移除配置」 |
+| POST | `/api/providers/overwrite` | 列表中内置条目用 `{ id, kind: "builtin" }` 表示保留，可显式附带 `apiKey`/`baseUrl`/`name` 覆盖；不接收从概览补齐的完整内置条目 |
+| DELETE | `/api/providers/:id` | 内置条目删除即移除覆盖条目，语义同自定义删除（备份 + 回读）；请求只带 `revision`，由服务端判定类型 |
+| POST | `/api/providers/fetch-models` | 只按请求指定的协议拉取；不接受跨协议探测参数（§10.3） |
+| GET | `/api/providers/builtin` | 同 `ProvidersResponse.builtinCatalog` 的目录摘要，供单独刷新 |
+| GET | `/api/providers/builtin/:id` | 单个内置供应商的模型清单（详情页用）；目录不可用或未找到 id 时返回 `404 builtin-unknown-provider` |
 
-`GET /api/providers` 每次保存/覆盖后都会重拉（`ProviderSettings.tsx` 现有行为），所以它**不能**带全量模型清单（一个 provider 数据文件几十 KB，约 44 个）；完整清单只走 `/api/providers/builtin*`，客户端在展开内置分组或打开内置详情时拉取并缓存。
+内置详情新增覆盖用 POST，已有覆盖用 PUT；两者提交 Key 时都只带 `id`／`kind`／`apiKey` 和 `revision`。保存、移除或覆盖后重读 `GET /api/providers` 更新配置状态；该接口只附带内置目录摘要（一个 provider 数据文件几十 KB，约 44 个），客户端打开内置供应商详情时才按 id 拉取并缓存模型清单。
 
-错误码新增：`builtin-catalog-unavailable`、`builtin-unsupported-auth`、`builtin-unknown-provider`。
+错误码新增：`builtin-catalog-unavailable`、`builtin-unsupported-auth`、`builtin-unknown-provider`。详情请求收到 `404 builtin-unknown-provider` 后，暂停写入并重读概览，直到最新概览重新确认可写。后台重读失败时保留已打开的详情和原写入错误，单独显示可重试的刷新错误；概览未更新前暂停所有写入（包括已打开的新建表单和 drift 覆盖）；刷新不清空新建草稿，成功后按最新文件状态恢复可用操作。覆盖前按最新概览重新校验草稿：标识冲突时保留草稿并提示换标识，不写入也不附加来源；新建至少要选一个模型。
 
 ### 13.4 状态文件
 
@@ -487,12 +495,13 @@ export interface ProvidersResponse {
 
 ## 14. 校验
 
-- 自定义：沿用 v1 §10（标识规则、URL、价格、档位键、高级 JSON 冲突）。
-- 内置：`id` 必须在目录里（目录不可用时拒绝新建）；`apiKey` 非空或可解析；**新建时**不允许 `models`/`api`/`advanced`（拒绝，不静默忽略）；**更新已有条目时**这些字段原样保留（§9.4 pass-through）。
+- 自定义：沿用 v1 §10（标识规则、URL、档位键、高级 JSON 冲突）；价格请求只接受 §8.2 列出的 `cost` 键，可只填部分项，空对象视为缺省。磁盘读取不使用这项请求校验，写盘规则见 §8.4。
+- 内置：`id` 必须在目录里（目录不可用时拒绝新建）；`apiKey` 非空或可解析；只接受白名单字段 `id`/`kind`/`apiKey`/`baseUrl`/`name`，拒绝其他请求字段；更新时磁盘原有的额外字段原样保留（§9.4 pass-through）。
 - 内置供应商的 model 级字段一律不可写（模型来自目录）。
-- 标识唯一性：新增供应商时，自定义 id 不能撞已有条目，也不能撞内置目录里的任何 id（鸣错时提示「这是内置供应商，用内置方式添加」，而不是只报红）。内置添加时 id 由目录决定（同 id 已存在则视为编辑）。
+- 标识唯一性：新增供应商时，自定义 id 不能撞已有条目，也不能撞内置目录里的任何 id（鸣错时提示「这是内置供应商，用内置方式添加」，而不是只报红）。已在状态中记录为 `custom` 且未改标识的条目不受后续目录新增同名内置的影响；新建和改名仍检查冲突。内置添加时 id 由目录决定（同 id 已存在则视为编辑）。
+- 保留标识：`/api/providers/builtin` 已用于内置目录接口，新建自定义供应商或将自定义供应商改名为 `builtin` 时拒绝该标识。`models.json` 中已有的同名自定义条目仍通过 `GET /api/providers` 的 `providers` 列表加载并显示；`GET /api/providers/builtin` 始终返回目录摘要，不用来读这个旧条目的详情。
 - 拉取返回 0 条：不报错，提示「供应商没返回模型」+ 手填入口。
-- 模型数量上限：单次拉取最多 2000 条，超出截断 + warning（防恶意上游）。
+- 模型数量上限：单次拉取最多 2000 条，去重和解析后、查询目录和渲染候选之前截断，超出时给出提示。
 
 ## 15. 测试与验收
 
