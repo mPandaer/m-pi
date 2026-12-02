@@ -1,9 +1,11 @@
 import { useEffect } from "react";
 import { AppShell } from "./components/AppShell.js";
 import { LoginPage } from "./components/LoginPage.js";
+import { useAppHeight } from "./hooks/useAppHeight.js";
 import { bootstrapAuth, signIn, useAuthStore } from "./store/auth.js";
 
 export function App() {
+  useAppHeight();
   const status = useAuthStore((state) => state.status);
 
   useEffect(() => {
@@ -18,7 +20,7 @@ export function App() {
 
   if (status === "loading") {
     return (
-      <main aria-busy="true" className="flex min-h-screen items-center justify-center bg-neutral-950 text-neutral-400">
+      <main aria-busy="true" className="flex min-h-[var(--mpi-app-height,100dvh)] items-center justify-center bg-neutral-950 text-neutral-400">
         正在验证登录状态…
       </main>
     );

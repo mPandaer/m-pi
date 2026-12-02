@@ -3,6 +3,7 @@ import type { JSX, KeyboardEvent } from "react";
 import type { CommandInfo, ContextUsage, ModelState, SessionStatus } from "@shared/session.js";
 import { APP_COMMANDS } from "@shared/commands.js";
 import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
+import { useAppStore } from "../store/app.js";
 import { useSessionStore, type StopStatus } from "../store/session.js";
 import { CommandPalette } from "./CommandPalette.js";
 import { ContextRing } from "./composer/ContextRing.js";
@@ -89,6 +90,7 @@ export function Composer({
   loadModelState,
 }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(sessionId));
+  const creatingSession = useAppStore((store) => store.creatingSession);
   const modelState = useSessionStore((store) => store.modelStates.get(sessionId));
   const loadModelStateFromStore = useSessionStore((store) => store.loadModelState);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -242,7 +244,7 @@ export function Composer({
   }
 
   function send(): void {
-    if (running || stopping || !connected) return;
+    if (running || stopping || !connected || useAppStore.getState().creatingSession) return;
     if (text.trim() === "") return;
 
     const token = firstToken(text);
@@ -297,7 +299,7 @@ export function Composer({
   }
 
   function handlePick(command: CommandInfo): void {
-    if (command.disabledReason !== undefined) return;
+    if (command.disabledReason !== undefined || useAppStore.getState().creatingSession) return;
 
     if (command.action === "model" || command.action === "thinking") {
       const open = command.action === "model" ? onOpenModel : onOpenThinking;
@@ -342,9 +344,9 @@ export function Composer({
   }
 
   return (
-    <div ref={composerRef} data-testid="composer" className="py-3">
-      <div className="relative rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)] transition focus-within:border-[var(--mpi-focus)]">
-        {paletteOpen ? (
+    <div ref={composerRef} data-testid="composer" className="flex min-h-0 flex-col py-3">
+      <div className="relative flex min-h-0 flex-col rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)] transition focus-within:border-[var(--mpi-focus)]">
+        {paletteOpen && !creatingSession ? (
           <CommandPalette
             commands={commands}
             query={paletteQuery}
@@ -384,7 +386,7 @@ export function Composer({
             syncPalette(element.value, element.selectionStart ?? element.value.length);
           }}
           onKeyDown={handleKeyDown}
-          className="mpi-composer-input block max-h-52 w-full resize-none overflow-y-auto bg-transparent px-3 py-2 text-sm text-[var(--mpi-strong)] outline-none placeholder:text-[var(--mpi-muted)] read-only:text-[var(--mpi-muted)]"
+          className="mpi-composer-input block min-h-0 max-h-52 w-full resize-none overflow-y-auto bg-transparent px-3 py-2 text-sm text-[var(--mpi-strong)] outline-none placeholder:text-[var(--mpi-muted)] read-only:text-[var(--mpi-muted)]"
         />
         {notice === null ? null : (
           <div role="status" className="px-3 pb-1 text-xs text-amber-400">
@@ -392,7 +394,7 @@ export function Composer({
           </div>
         )}
         {/* 上下文提示以整行定位，模型 chip 再宽也不会把提示推到屏幕左侧之外。 */}
-        <div className="relative flex items-center justify-between gap-2 px-2 pb-2">
+        <div className="relative flex shrink-0 items-center justify-between gap-2 px-2 pb-2">
           <span className="truncate text-xs text-[var(--mpi-muted)]">Enter 发送 · Shift+Enter 换行</span>
           <div className="flex shrink-0 items-center gap-2">
             <ContextRing {...(contextUsage === undefined ? {} : { usage: contextUsage })} />
@@ -445,7 +447,7 @@ export function Composer({
                 aria-label="发送"
                 title="发送"
                 onClick={send}
-                disabled={text.trim() === "" || !connected}
+                disabled={text.trim() === "" || !connected || creatingSession}
                 className="inline-flex size-8 items-center justify-center rounded-md bg-[var(--mpi-action)] text-white transition hover:bg-[#3c68bf] disabled:cursor-not-allowed disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
                 <SendIcon />

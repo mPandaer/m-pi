@@ -71,7 +71,7 @@ export interface SessionStore {
   setThinkingLevel(sessionId: string, level: string): Promise<ModelState>;
   runCommand(name: string, args: string): void;
   reconnectSession(sessionId: string): void;
-  closeSession(sessionId: string): void;
+  closeSession(sessionId: string): boolean;
   reconnect(): void;
   disconnect(): void;
   clearError(): void;
@@ -364,6 +364,14 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       return socket;
     }
 
+    async function refreshLists(): Promise<void> {
+      try {
+        await useAppStore.getState().loadLists();
+      } catch {
+        // 保留现有列表，等服务端下一次 sessionsChanged。
+      }
+    }
+
     function clearPendingPrompt(): void {
       pendingPromptAt = null;
       if (get().pendingPromptUnknown) set({ pendingPromptUnknown: false });
@@ -554,6 +562,9 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           }
 
           case "session.invalidate": {
+            if (message.reason === "process-closed" && useAppStore.getState().forgetOptimistic(message.sessionId)) {
+              void refreshLists();
+            }
             const stale = markStale(message.sessionId, true);
             if (stale !== null) reconcileStop(stale);
             if (message.sessionId === get().visibleId) {
@@ -591,6 +602,14 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
               && rejectModelRequest(message.requestId, new Error(message.message))) {
               return;
             }
+            if (message.code === "session-not-found" && message.sessionId !== undefined) {
+              // hub 把所有 open 失败都转成这个 code；只有这两条表示草稿不能再打开。
+              const id = message.sessionId;
+              if ((message.message === `会话不存在：${id}` || message.message === `会话缺少 pi 会话文件：${id}`)
+                && useAppStore.getState().forgetOptimistic(id)) {
+                void refreshLists();
+              }
+            }
             // 停止请求出错时不能猜结果：标记为等权威视图，并重新同步同一会话。
             const stopSessionId = message.sessionId;
             const pendingStop = stopSessionId === undefined
@@ -607,11 +626,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           }
 
           case "sessionsChanged": {
-            try {
-              void Promise.resolve(useAppStore.getState().loadLists()).catch(() => {});
-            } catch {
-              // 保留现有列表，等服务端下一次 sessionsChanged。
-            }
+            void refreshLists();
             return;
           }
 
@@ -674,7 +689,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
       sendMessage(text) {
         const sessionId = get().visibleId;
-        if (sessionId === null || get().connection !== "open") return false;
+        if (sessionId === null || get().connection !== "open" || useAppStore.getState().creatingSession) return false;
         const view = get().views.get(sessionId);
         // 没有视图或视图还没同步时，新消息可能落在旧视图上：先等权威视图。
         if (view === undefined || view.status !== "synced") return false;
@@ -759,7 +774,14 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       },
 
       closeSession(sessionId) {
-        getSocket().send({ type: "closeSession", sessionId });
+        if (!getSocket().send({ type: "closeSession", sessionId })) return false;
+        const app = useAppStore.getState();
+        // sessionsChanged 不带会话 id，不能确认这次关闭；保留标记，直到有确切证据。
+        if (app.optimisticIds.includes(sessionId)) {
+          app.invalidateListReads();
+          void refreshLists();
+        }
+        return true;
       },
 
       reconnect() {

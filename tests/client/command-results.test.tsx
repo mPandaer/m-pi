@@ -9,6 +9,7 @@ import { useSessionStore } from "../../client/src/store/session.js";
 import { setVisibleView } from "./view.js";
 
 class FakeWebSocket {
+  static readonly OPEN = 1;
   static instances: FakeWebSocket[] = [];
 
   readonly url: string;
@@ -110,7 +111,10 @@ afterEach(() => {
 function renderShell(): FakeWebSocket {
   render(<AppShell />);
   const socket = FakeWebSocket.instances[0]!;
-  act(() => socket.onopen?.());
+  act(() => {
+    socket.readyState = WebSocket.OPEN;
+    socket.onopen?.();
+  });
   return socket;
 }
 

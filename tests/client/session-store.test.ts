@@ -71,7 +71,7 @@ function fakeSocket(sent: ClientMessage[], closes: { count: number } = { count: 
   return {
     connect: () => {},
     close: () => { closes.count += 1; },
-    send: (message) => { sent.push(message); },
+    send: (message) => { sent.push(message); return true; },
     subscribe: (sessionId, knownRevision) => {
       sent.push({
         type: "subscribe",

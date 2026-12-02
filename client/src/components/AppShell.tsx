@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { Project, SessionSummary } from "@shared/types.js";
 import type { SessionStatus } from "@shared/session.js";
@@ -182,6 +182,7 @@ export function AppShell() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerOpenerRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
+  const restoreDrawerFocusOnSelect = useRef(false);
   const [pageView, setPageView] = useState<"sessions" | "settings">("sessions");
   const [modelPicker, setModelPicker] = useState<{ anchor: ModelAnchor; section?: ModelPickerSection } | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
@@ -225,6 +226,12 @@ export function AppShell() {
 
   useEffect(() => {
     if (narrow && drawerOpen) drawerCloseRef.current?.focus();
+  }, [narrow, drawerOpen]);
+
+  useLayoutEffect(() => {
+    if (drawerOpen || !restoreDrawerFocusOnSelect.current) return;
+    restoreDrawerFocusOnSelect.current = false;
+    if (narrow) drawerOpenerRef.current?.focus();
   }, [narrow, drawerOpen]);
 
   useEffect(() => {
@@ -339,11 +346,16 @@ export function AppShell() {
   }
 
   function handleSelectSession(id: string): void {
-    closeDrawer();
     selectSession(id);
+    if (narrow && drawerOpen) {
+      // 首次选中会话会换掉空态按钮，等会话头挂载后再恢复焦点。
+      restoreDrawerFocusOnSelect.current = true;
+      setDrawerOpen(false);
+    }
   }
 
   async function handleNewSession(projectPath: string): Promise<void> {
+    if (useAppStore.getState().creatingSession) return;
     try {
       await createSession(projectPath);
       setError(null);
@@ -364,12 +376,7 @@ export function AppShell() {
       `确定从列表移除会话“${session.title}”？pi 会话文件会保留在磁盘上。`,
     );
     if (!confirmed) return;
-    void removeSession(session.id).catch((err: unknown) => setError(messageOf(err)));
-  }
-
-  // 会话头里的“关闭进程”已经经过确认，这里直接发送。
-  function handleHeaderCloseProcess(session: SessionSummary): void {
-    closeSession(session.id);
+    removeSessionAndReload(session.id);
   }
 
   // 侧栏会话菜单没有确认步骤，这里先确认再关闭。
@@ -381,9 +388,8 @@ export function AppShell() {
     closeSession(session.id);
   }
 
-  // 会话头已经从列表移除确认过，这里不再重复确认。
-  function handleHeaderRemoveSession(session: SessionSummary): void {
-    void removeSession(session.id).catch((err: unknown) => setError(messageOf(err)));
+  function removeSessionAndReload(id: string): void {
+    void removeSession(id).then(reloadLists, (err: unknown) => setError(messageOf(err)));
   }
 
   function handleExportSession(session: SessionSummary): void {
@@ -399,7 +405,7 @@ export function AppShell() {
       `确定移除项目“${project.name}”？该项目下正在运行的会话会先被结束，pi 会话文件保留在磁盘上。`,
     );
     if (!confirmed) return;
-    void removeProject(project.path).catch((err: unknown) => setError(messageOf(err)));
+    void removeProject(project.path).then(reloadLists, (err: unknown) => setError(messageOf(err)));
   }
 
   async function handleDialogSubmit(input: ProjectDialogSubmit): Promise<void> {
@@ -445,7 +451,7 @@ export function AppShell() {
   const sidebarClassName = [
     "flex h-full flex-col border-r border-[var(--mpi-border)] bg-[var(--mpi-sidebar)]",
     narrow
-      ? "fixed inset-y-0 left-0 z-40 shadow-2xl transition-transform"
+      ? "absolute inset-y-0 left-0 z-40 shadow-2xl transition-transform"
       : "relative",
     narrow && !drawerOpen ? "-translate-x-full pointer-events-none" : "translate-x-0",
   ].join(" ");
@@ -455,13 +461,16 @@ export function AppShell() {
   }
 
   return (
-    <div className="mpi-workspace flex h-screen overflow-hidden">
+    <div
+      className="mpi-workspace fixed inset-x-0 top-0 flex overflow-hidden"
+      style={{ top: "var(--mpi-app-top, 0px)", height: "var(--mpi-app-height, 100dvh)", bottom: "auto" }}
+    >
       {narrow && drawerOpen ? (
         <div
           data-testid="sidebar-backdrop"
           aria-hidden="true"
           onClick={closeDrawer}
-          className="fixed inset-0 z-30 bg-black/60"
+          className="absolute inset-0 z-30 bg-black/60"
         />
       ) : null}
 
@@ -520,7 +529,7 @@ export function AppShell() {
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col">
-        {narrow ? (
+        {narrow && selectedSession === undefined ? (
           <div className="flex items-center gap-2 border-b border-[var(--mpi-border)] px-3 py-2">
             <button
               type="button"
@@ -610,6 +619,7 @@ export function AppShell() {
             title={snapshotMatches ? view.state.title : selectedSession.title}
             projectPath={selectedSession.projectPath}
             status={headerStatus}
+            stopped={narrow && snapshotMatches && view.entries.findLast((entry) => entry.type === "turn")?.turnState === "stopped"}
             error={snapshotMatches ? view.state.error : selectedSession.lastError}
             onOpenModel={openModelPicker}
             stopStatus={stopStatus}
@@ -617,9 +627,13 @@ export function AppShell() {
             onStop={() => abort()}
             onReconnect={() => reconnectSession(selectedSession.id)}
             onRename={() => handleRenameSession(selectedSession)}
-            onCloseProcess={() => handleHeaderCloseProcess(selectedSession)}
-            onRemove={() => handleHeaderRemoveSession(selectedSession)}
+            onCloseProcess={() => closeSession(selectedSession.id)}
+            onRemove={() => removeSessionAndReload(selectedSession.id)}
             onExport={() => handleExportSession(selectedSession)}
+            narrow={narrow}
+            onOpenDrawer={() => setDrawerOpen(true)}
+            drawerOpenerRef={drawerOpenerRef}
+            drawerExpanded={drawerOpen}
           />
         )}
 

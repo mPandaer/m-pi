@@ -33,7 +33,7 @@ export function LoginPage({ onSubmit, onSuccess }: LoginPageProps) {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-neutral-950 p-6 text-neutral-100">
+    <main className="flex min-h-[var(--mpi-app-height,100dvh)] items-center justify-center overscroll-none bg-neutral-950 p-6 text-neutral-100">
       <form
         onSubmit={handleSubmit}
         className="w-full max-w-sm space-y-5 rounded-xl border border-neutral-800 bg-neutral-900 p-8 shadow-lg"

@@ -15,7 +15,7 @@ export interface SocketHandlers {
 export interface SessionSocket {
   connect(): void;
   close(): void;
-  send(msg: ClientMessage): void;
+  send(msg: ClientMessage): boolean;
   subscribe(sessionId: string, knownRevision?: number): void;
   unsubscribe(): void;
 }
@@ -58,12 +58,14 @@ export function createSessionSocket(
     }
   }
 
-  function sendMessage(message: ClientMessage): void {
-    if (socket === null || !isOpen) return;
+  function sendMessage(message: ClientMessage): boolean {
+    if (socket === null || !isOpen || socket.readyState !== WebSocket.OPEN) return false;
     try {
       socket.send(JSON.stringify(message));
+      return true;
     } catch {
       // 发送失败交由 close 流程处理，这里不额外抛出。
+      return false;
     }
   }
 

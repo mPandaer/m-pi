@@ -61,7 +61,7 @@ it("设置页缩窄至 390px 时只渲染供应商列表，没有竖签和表单
   resize(390);
 
   const shell = screen.getByTestId("settings-shell");
-  expect(shell).toHaveClass("h-[100dvh]");
+  expect(shell).toHaveClass("h-[var(--mpi-app-height,100dvh)]");
   expect(within(shell).getByTestId("provider-list")).toBeInTheDocument();
   expect(within(shell).queryByTestId("provider-detail")).not.toBeInTheDocument();
   expect(within(shell).queryByRole("textbox")).not.toBeInTheDocument();
