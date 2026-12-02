@@ -617,16 +617,18 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         previousKinds,
       );
       const next: unknown = JSON.parse(text);
-      const changed = gateBuiltinChanges(original, providerEntries(next), previousKinds, builtinProviders, { nextKinds: kinds });
+      const changed = gateBuiltinChanges(original, providerEntries(next), previousKinds, builtinProviders, {
+        nextKinds: kinds, raw: "takeover",
+      });
       const backupPath = backupModelsFile(file, backupDir, "takeover", now());
       writeChecked(current.info.revision, text);
       writeSaveFingerprint(statePath, file, text, now(), undefined, kinds);
 
       const outcome = await verifyReadback(probe, collectWrittenProviders(next, kinds, changed));
       if (outcome.failures.length > 0) {
-        const backupText = readFileSync(backupPath, "utf8");
-        writeChecked(hashText(text), backupText);
-        writeSaveFingerprint(statePath, file, backupText, now(), undefined, previousKinds);
+        const backup = readFileSync(backupPath);
+        writeChecked(hashText(text), backup);
+        writeSaveFingerprint(statePath, file, backup.toString("utf8"), now(), undefined, previousKinds);
         const detail = outcome.missing.length === 0
           ? ""
           : `（缺少模型 ${outcome.missing.join("、")}）`;
@@ -829,8 +831,8 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     return new HttpError(409, "drift", "文件已被外部修改，请先处理");
   }
 
-  function writeChecked(expectedHash: string | null, text: string, overwrite = false): void {
-    if (writeIfUnchanged(file, expectedHash, text)) return;
+  function writeChecked(expectedHash: string | null, contents: string | Buffer, overwrite = false): void {
+    if (writeIfUnchanged(file, expectedHash, contents)) return;
     if (overwrite) throw new HttpError(409, "conflict", "文件已再次被修改，请重新加载");
     throw driftError();
   }
@@ -852,7 +854,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     next: RawProviders,
     kinds: Readonly<Record<string, ProviderKind>>,
     builtinProviders: WriteSnapshot["builtinProviders"],
-    options: { nextKinds?: Readonly<Record<string, ProviderKind>>; restoring?: boolean } = {},
+    options: { nextKinds?: Readonly<Record<string, ProviderKind>>; raw?: "takeover" | "restore" } = {},
   ): Set<string> {
     const changed = new Set<string>();
     for (const id of new Set([...Object.keys(original), ...Object.keys(next)])) {
@@ -862,7 +864,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const builtin = (before !== undefined && resolveProviderKind(id, kinds, builtinProviders) === "builtin")
         || (after !== undefined && resolveProviderKind(id, options.nextKinds ?? kinds, builtinProviders) === "builtin")
         // 备份可复活不再记录在 kinds 中的内置，元数据仅用于还原守卫。
-        || (options.restoring && !Object.hasOwn(kinds, id) && Object.hasOwn(BUILTIN_META, id));
+        || (options.raw === "restore" && !Object.hasOwn(kinds, id) && Object.hasOwn(BUILTIN_META, id));
       if (!builtin) continue;
       if (builtinProviders === undefined) {
         throw new HttpError(409, "builtin-catalog-unavailable", "pi 内置目录不可用，暂时只读");
@@ -874,7 +876,12 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         throw new HttpError(422, "builtin-unsupported-auth", `该内置供应商不支持配置 API Key，请在 pi 中使用 pi auth login ${id}`);
       }
       if (after !== undefined) {
-        throwValidationIssues(validateBuiltinApiKey(isRecord(after) ? after.apiKey : undefined));
+        // 原文路径可以保留缺省凭据（例如从环境取得），但不能清除仍存在条目的显式 Key。
+        const hadKey = isRecord(before) && Object.hasOwn(before, "apiKey");
+        const hasKey = isRecord(after) && Object.hasOwn(after, "apiKey");
+        if (options.raw === undefined || hadKey || hasKey) {
+          throwValidationIssues(validateBuiltinApiKey(isRecord(after) ? after.apiKey : undefined));
+        }
       }
       changed.add(id);
     }
@@ -891,7 +898,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     return provider.kind === "builtin" ? { id: provider.id, kind: "builtin" } : provider;
   }
 
-  function builtinPatch(provider: ProviderWrite, raw: unknown): BuiltinProviderWrite {
+  function builtinOverwritePatch(provider: ProviderWrite, raw: unknown): BuiltinProviderWrite {
     const patch: BuiltinProviderWrite = { id: provider.id, kind: "builtin" };
     const original = builtinOverrides(provider.id, raw);
     for (const key of BUILTIN_OVERRIDE_KEYS) {
@@ -903,7 +910,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     return patch;
   }
 
-  /** 回读失败时的回滚：首次创建删文件留 failed-save，否则还原保存前备份。 */
+  /** 保存快照来自已有文件（即使 providers 为空）；回读失败只还原备份。 */
   function rollbackFailedSave(
     snapshot: WriteSnapshot,
     backupPath: string,
@@ -913,23 +920,9 @@ export function createProviderService(options: ProviderServiceOptions): Provider
   ): never {
     const ids = failures.join("、");
     const detail = missing.length === 0 ? "" : `（缺少模型 ${missing.join("、")}）`;
-    if (snapshot.providers.length === 0) {
-      // 首次创建：原本没有可回滚的供应商内容；把尝试写入的文本留档后删除新文件。
-      if (!matchesModelsFileHash(file, writtenHash)) throw driftError();
-      backupModelsFile(file, backupDir, "failed-save", now());
-      removeIfUnchanged(writtenHash);
-      restoreStateRecord(undefined, snapshot.kinds);
-      throw new HttpError(
-        422,
-        "readback-failed",
-        `回读失败：供应商 ${ids} 在写入后不可见${detail}，`
-          + "已删除新文件并保留 failed-save 备份",
-        { providers: failures, missing },
-      );
-    }
-    const backupText = readFileSync(backupPath, "utf8");
-    writeChecked(writtenHash, backupText);
-    writeSaveFingerprint(statePath, file, backupText, now(), snapshot.stateRecord?.sources, snapshot.kinds);
+    const backup = readFileSync(backupPath);
+    writeChecked(writtenHash, backup);
+    writeSaveFingerprint(statePath, file, backup.toString("utf8"), now(), snapshot.stateRecord?.sources, snapshot.kinds);
     throw new HttpError(
       422,
       "readback-failed",
@@ -976,7 +969,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     const outcome = await verifyReadback(probe, collectWrittenProviders(next, kinds, changedBuiltins));
     if (outcome.failures.length > 0) {
       if (!overwrite) rollbackFailedSave(snapshot, backupPath, hashText(text), outcome.failures, outcome.missing);
-      writeChecked(hashText(text), readFileSync(backupPath, "utf8"), true);
+      writeChecked(hashText(text), readFileSync(backupPath), true);
       restoreStateRecord(snapshot.stateRecord, snapshot.kinds);
       const detail = `（缺少模型 ${outcome.missing.join("、")}）`;
       throw new HttpError(
@@ -1042,10 +1035,14 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         );
       }
 
-      // 省略 name/baseUrl 保留原覆盖；传空字符串清除。models/api/advanced 不参与更新。
-      const replacement = clean.kind === "builtin" ? builtinPatch(clean, snapshot.original[id]) : clean;
+      if (clean.kind === "builtin" && Object.hasOwn(clean, "models")) {
+        throwValidationIssues([{
+          level: "error", path: "models",
+          message: "编辑内置供应商时请仅发送 id、kind 和需要修改的 apiKey、baseUrl、name，不要提交完整配置",
+        }]);
+      }
       const next = snapshot.providers.map((existing, current) =>
-        (current === index ? replacement : keepBuiltinOverrides(existing)));
+        (current === index ? clean : keepBuiltinOverrides(existing)));
       // 改标识时把旧来源搬到新标识；请求里的 sources 继续保持新标识。
       const saveSnapshotBase = renaming
         ? { ...snapshot, sources: moveProviderSources(snapshot.sources, id, newId) }
@@ -1056,7 +1053,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
         sources,
         renaming ? [id] : [],
         false,
-        clean.kind === "builtin" ? [{ ...replacement, apiKey: clean.apiKey }] : [],
+        clean.kind === "builtin" ? [clean] : [],
       );
     });
   }
@@ -1085,7 +1082,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
           return provider;
         }
         const raw = snapshot.original[provider.id];
-        const patch = builtinPatch(provider, raw);
+        const patch = builtinOverwritePatch(provider, raw);
         builtinRequests.push(patch);
         return patch;
       });
@@ -1159,7 +1156,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const parsed = parseBackupText(restoredText);
       const next = providerEntries(parsed);
       const builtinProviders = loadBuiltinProviders();
-      const changed = gateBuiltinChanges(original, next, previousKinds, builtinProviders, { restoring: true });
+      const changed = gateBuiltinChanges(original, next, previousKinds, builtinProviders, { raw: "restore" });
       const kinds: Record<string, ProviderKind> = Object.assign(Object.create(null), previousKinds);
       for (const id of Object.keys(next)) {
         kinds[id] = resolveProviderKind(id, previousKinds, builtinProviders);
@@ -1174,9 +1171,9 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       if (outcome.failures.length > 0) {
         const ids = outcome.failures.join("、");
         if (beforeRestore !== null) {
-          const backupText = readFileSync(beforeRestore, "utf8");
-          writeChecked(hashText(restoredText), backupText);
-          writeSaveFingerprint(statePath, file, backupText, now(), previousRecord?.sources, previousKinds);
+          const backup = readFileSync(beforeRestore);
+          writeChecked(hashText(restoredText), backup);
+          writeSaveFingerprint(statePath, file, backup.toString("utf8"), now(), previousRecord?.sources, previousKinds);
         } else {
           removeIfUnchanged(hashText(restoredText));
           restoreStateRecord(undefined, previousKinds);

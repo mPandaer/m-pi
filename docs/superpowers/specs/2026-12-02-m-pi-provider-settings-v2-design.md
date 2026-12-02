@@ -303,7 +303,8 @@ export const BUILTIN_META: Record<string, BuiltinMeta> = {
 - `name` 只在用户改过显示名时写。
 - **已有条目里的未建模字段（`models`、`compat`、`headers`、`modelOverrides`）在 PUT 时原样保留**（pass-through，不让 m-pi 的 Key 编辑顺手毁掉别人的配置，例如 pi 文档里 `providers.azure.models` 就是 Azure Foundry 部署的正规写法）。详情页据此显示一行「此条目含 m-pi 不管理的字段（models、compat）」，并提供「在高级 JSON 里查看」的只读视图。
 - 接管仍先备份。由目录或 `kinds` 确认的内置条目保留已写的 `apiKey`、`baseUrl`、`name`，其余字段在 dry-run 的 `dropped` 里逐条列出；仅在旧保留清单中的覆盖仍按 v1 整条丢弃，在 `overrides` 里列出。
-- 回读：新增或实际改动的内置条目须在 `get_available_models` 中出现同供应商的任一模型（例如 `opencode/*`）。缺失一律返回 `422 readback-failed` 并回滚，包括使用 `$ENV` / `!` 引用的条目。未改动的内置条目不参与回读；自定义条目沿用 v1 回读规则。
+- 接管和还原可以保留没有 `apiKey` 的内置覆盖（例如 pi 从环境读取凭据）；仍存在的条目不能把显式 Key 改成缺失或空值。整条移除另行校验。
+- 回读：新增或实际改动的内置条目须在 `get_available_models` 中出现同供应商的任一模型（例如 `opencode/*`）。缺失一律返回 `422 readback-failed` 并回滚，包括使用 `$ENV` / `!` 引用的条目。已有文件逐字节恢复，即使 `providers` 为空；仅写入前确实没有文件时才删除。未改动的内置条目不参与回读；自定义条目沿用 v1 回读规则。
 
 ### 9.5 认证方式限制
 
@@ -461,7 +462,7 @@ export interface ProvidersResponse {
 |---|---|---|
 | GET | `/api/providers` | 响应加 `builtinCatalog`（**只含摘要**：id/名字/认证/已配置/可用/模型数） |
 | POST | `/api/providers` | body 支持 `kind: "builtin"`（校验：id 必须在目录里、体只允许 `apiKey`/`baseUrl`/`name`） |
-| PUT | `/api/providers/:id` | 内置条目只更新 `apiKey`/`baseUrl`/`name`；省略 `baseUrl`/`name` 保留原覆盖，传空字符串清除；已有其他字段原样保留（§9.4）；可省略已有 Key，清除 Key 请用「移除配置」 |
+| PUT | `/api/providers/:id` | 内置条目只提交 `id`/`kind` 和要改的 `apiKey`/`baseUrl`/`name`，拒绝含 `models` 的完整配置；省略 `baseUrl`/`name` 保留原覆盖，传空字符串清除；已有其他字段原样保留（§9.4）；可省略已有 Key，清除 Key 请用「移除配置」 |
 | DELETE | `/api/providers/:id` | 内置条目删除即移除覆盖条目，语义同自定义删除（备份 + 回读） |
 | POST | `/api/providers/fetch-models` | 请求体加可选 `probeProtocols?: boolean`（§10.3 重试） |
 | GET | `/api/providers/builtin` | 完整内置目录（含每个供应商的模型清单、`available`） |

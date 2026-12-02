@@ -257,7 +257,7 @@ function mutableProbe(initial: string[] = []): ProviderProbe & { next: Set<strin
   return probe;
 }
 
-/** 预置一个已接管的非空文件，用来验证「还原保存前备份」而不是「首次创建删除」。 */
+/** 预置一个已接管的非空文件，用来验证回读失败后还原保存前备份。 */
 async function serviceWithBaseProvider(
   probe: ProviderProbe,
   manager?: ProviderSessionManager,
@@ -315,20 +315,20 @@ it("回读失败：字面量 key 自动还原；引用型 key 保留并给警告
   expect(third.warnings.join("")).toContain("凭据");
 });
 
-it("首次创建回读失败：删除新文件并留下 failed-save 备份", async () => {
+it("首次保存自定义供应商回读失败：还原接管创建的空文件", async () => {
   const probe = mutableProbe();
   const service = makeService({ fileText: null, probe });
   await service.takeover({ dryRun: false, revision: null });
+  const original = readFileSync(file);
   const revision = (await service.getOverview()).file.revision!;
 
   probe.next = new Set();
   await expect(service.create({ ...myrelayProvider, apiKey: "sk-test" }, revision))
     .rejects.toMatchObject({ code: "readback-failed" });
 
-  expect(existsSync(file)).toBe(false);
-  const failed = (await service.listBackups()).find((backup) => backup.reason === "failed-save");
-  expect(failed).toBeDefined();
-  expect((await service.getOverview()).file.state).toBe("absent");
+  expect(readFileSync(file)).toEqual(original);
+  expect(await service.listBackups()).toContainEqual(expect.objectContaining({ reason: "save" }));
+  expect((await service.getOverview()).file).toMatchObject({ state: "managed", revision });
 });
 
 it("探针抛错时按字面量/引用 key 分类，不静默成功", async () => {
@@ -832,8 +832,7 @@ it("内置更新只改允许的覆盖字段：省略保留、空值清除，额�
   });
   const { file: { revision } } = await service.getOverview();
   await service.update("opencode", {
-    id: "opencode", kind: "builtin", apiKey: "new", baseUrl: "", api: "openai-responses",
-    models: [], advanced: { headers: { "X-Proxy": "2" } },
+    id: "opencode", kind: "builtin", apiKey: "new", baseUrl: "",
   }, revision!);
   const { baseUrl: _baseUrl, ...kept } = original;
   expect(JSON.parse(readFileSync(file, "utf8")).providers.opencode).toEqual({ ...kept, apiKey: "new" });
@@ -918,9 +917,10 @@ it("处理 drift 时不把过期的目录默认值写成覆盖，也不允许伪
 it.each(["literal", "$K", "!key-command"])("内置 Key %s 回读失败时一律回滚文件和身份", async (apiKey) => {
   const service = makeService({ builtinCatalog: () => opencodeCatalog() });
   const { file: { revision } } = await service.takeover();
+  const original = readFileSync(file);
   await expect(service.create({ id: "opencode", kind: "builtin", apiKey }, revision!))
     .rejects.toMatchObject({ statusCode: 422, code: "readback-failed", details: { missing: ["opencode/*"] } });
-  expect(existsSync(file)).toBe(false);
+  expect(readFileSync(file)).toEqual(original);
   expect(readStateFile(providersStatePath(config)).kinds).not.toHaveProperty("opencode");
 });
 
@@ -1059,10 +1059,10 @@ it("回读可见内置模型也不能确认被外部改写的保存", async () =
   expect(readFileSync(file, "utf8")).toBe(external);
 });
 
-it("自定义新建撞到已经存在的内置 id 时仍提示添加内置供应商", async () => {
+it.each([true, false])("目录可用=%s 时，自定义新建撞到已有内置 id 仍提示添加内置供应商", async (available) => {
   const service = makeService({ fileText: JSON.stringify({
     "$m-pi": { managed: true }, providers: { opencode: { apiKey: "$K" } },
-  }), builtinCatalog: () => opencodeCatalog() });
+  }), builtinCatalog: () => available ? opencodeCatalog() : { available: false, reason: "未安装" } });
   const { file: { revision } } = await service.getOverview();
   await expect(service.create({ ...myrelayProvider, id: "opencode" }, revision!))
     .rejects.toMatchObject({ statusCode: 400, code: "validation-failed", details: expect.arrayContaining([
@@ -1104,4 +1104,86 @@ it("目录不可用时，drift 覆盖只改自定义字段不拦截也不回读�
   expect(JSON.parse(readFileSync(file, "utf8")).providers).toMatchObject({
     opencode: { apiKey: "$K", compat: { retained: true } }, relay: { name: "更新" },
   });
+});
+
+it("内置回读失败逐字节恢复已有空文件及其自定义 schema", async () => {
+  const original = Buffer.concat([
+    Buffer.from('{\r\n  "$schema": "https://example.test/schema.json",\r\n  "$m-pi": {"managed": true},\r\n  "providers": {},\r\n  "extra": "'),
+    Buffer.from([0xff]), // UTF-8 解码会替换此字节，回滚必须直接写备份字节。
+    Buffer.from('"\r\n}\r\n'),
+  ]);
+  const service = makeService({ builtinCatalog: () => opencodeCatalog() });
+  writeFileSync(file, original);
+  const { file: { revision } } = await service.getOverview();
+  await expect(service.create({ id: "opencode", kind: "builtin", apiKey: "$K" }, revision!))
+    .rejects.toMatchObject({ code: "readback-failed" });
+  expect(readFileSync(file)).toEqual(original);
+  expect((await service.getOverview()).file.revision).toBe(revision);
+});
+
+it.each(["baseUrl", "name"] as const)("内置 PUT 拒绝可能丢失首个 %s 覆盖的完整 DTO，窄请求可保存", async (key) => {
+  const original = JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: { apiKey: "$K" } } });
+  const service = makeService({ fileText: original, builtinCatalog: () => opencodeCatalog(), probe: opencodeProbe });
+  const overview = await service.getOverview();
+  const revision = overview.file.revision!;
+  const value = key === "baseUrl" ? "https://proxy.example/v1" : "用户命名";
+  await expect(service.update("opencode", { ...overview.providers[0]!, [key]: value }, revision))
+    .rejects.toMatchObject({ code: "validation-failed", message: expect.stringContaining("仅发送") });
+  expect(readFileSync(file, "utf8")).toBe(original);
+  expect(await service.listBackups()).toEqual([]);
+  expect(existsSync(providersStatePath(config))).toBe(false);
+  await service.update("opencode", { id: "opencode", kind: "builtin", [key]: value }, revision);
+  expect(JSON.parse(readFileSync(file, "utf8")).providers.opencode).toEqual({ apiKey: "$K", [key]: value });
+});
+
+it.each(["接管", "还原"])("%s允许实际改动的、由环境提供凭据的内置覆盖", async (action) => {
+  const next = { baseUrl: "https://restored.example/v1" };
+  const service = makeService({
+    fileText: JSON.stringify({ providers: { opencode: action === "接管" ? { ...next, headers: {} } : next } }),
+    builtinCatalog: () => opencodeCatalog(), probe: opencodeProbe,
+  });
+  if (action === "接管") {
+    await service.takeover();
+  } else {
+    const backup = backupCurrentFile();
+    writeFileSync(file, JSON.stringify({ providers: { opencode: { baseUrl: "https://current.example/v1" } } }));
+    await service.restore(backup);
+  }
+  expect(JSON.parse(readFileSync(file, "utf8")).providers.opencode).toEqual(next);
+});
+
+it.each(["接管空 Key", "还原空 Key", "还原缺失 Key"])("%s不能清除仍存在的内置条目的 Key", async (action) => {
+  const takeover = action === "接管空 Key";
+  const candidate = JSON.stringify({ providers: { opencode: {
+    ...(action !== "还原缺失 Key" ? { apiKey: "" } : {}), baseUrl: "https://proxy.example/v1",
+  } } });
+  const service = makeService({ fileText: candidate, builtinCatalog: () => opencodeCatalog(), probe: opencodeProbe });
+  const current = takeover ? candidate : JSON.stringify({ providers: { opencode: { apiKey: "$K" } } });
+  const backup = takeover ? undefined : backupCurrentFile();
+  writeFileSync(file, current);
+  await expect(backup === undefined ? service.takeover() : service.restore(backup))
+    .rejects.toMatchObject({ code: "validation-failed", message: expect.stringContaining("移除配置") });
+  expect(readFileSync(file, "utf8")).toBe(current);
+  expect(existsSync(providersStatePath(config))).toBe(false);
+  expect((await service.listBackups()).map(({ name }) => name)).toEqual(backup === undefined ? [] : [backup]);
+});
+
+it("还原失败仅在原文件确实不存在时删除尝试写入的文件", async () => {
+  const original = JSON.stringify({ providers: { opencode: { baseUrl: "https://proxy.example/v1" } } });
+  const service = makeService({ fileText: original, builtinCatalog: () => opencodeCatalog() });
+  const backup = backupCurrentFile();
+  rmSync(file);
+  await expect(service.restore(backup)).rejects.toMatchObject({
+    statusCode: 422, code: "readback-failed", details: { missing: ["opencode/*"] },
+  });
+  expect(existsSync(file)).toBe(false);
+});
+
+it("接管归一化后消失的内置条目按整条移除处理", async () => {
+  const service = makeService({ fileText: JSON.stringify({ providers: { opencode: null } }),
+    builtinCatalog: () => opencodeCatalog() });
+  const preview = await service.takeover({ dryRun: true });
+  expect(preview.dropped).toContain("providers.opencode");
+  await service.takeover({ revision: preview.file.revision });
+  expect(JSON.parse(readFileSync(file, "utf8")).providers).toEqual({});
 });
