@@ -149,7 +149,7 @@ export default function(pi) {
   insertProject(db, { path: project, name: "smoke", trustProject: false, addedAt: new Date(now).toISOString() });
   const manager = createSessionManager({ config, db, now: () => now, idleCloseMs: 100, maxOpenProcesses: 1, sweepIntervalMs: 0,
     launcher: { path: "/usr/bin/env", args: ["-i", `PATH=${process.env.PATH}`, `HOME=${dir}`, `PI_CODING_AGENT_DIR=${agentDir}`,
-      `PI_SUBAGENTS_TEMP_ROOT=${runDir}`, "PI_OFFLINE=1", ...(automatic ? ["M_PI_LIVENESS_FD=3"] : []),
+      `PI_SUBAGENTS_TEMP_ROOT=${runDir}`, "PI_OFFLINE=1", "M_PI_LIVENESS_FD=3",
       pi, "--offline", "--no-extensions", "--no-mcp", "--no-context-files",
       "--no-skills", "-e", helper, "-e", bundle] } });
   const app = buildApp({ config, db, manager, now: () => now, staticRoot: project });
@@ -231,6 +231,13 @@ export default function(pi) {
       const row = manager.listSummaries().find((item) => item.id === id);
       if (row?.sessionFile && !row.running && row.lastCompletedAt && calls.includes(1)) return row;
     });
+    if (scenario === "automatic" || scenario === "protected") {
+      await waitFor("主轮次结束后生产 helper 上报运行中的 mpi-probe", () => {
+        const agents = manager.getSnapshot(id)?.state.subagents;
+        return agents?.length === 1 && agents[0]?.agent === "mpi-probe" ? true : undefined;
+      });
+      console.log(`PASS ${scenario}: 主轮次结束后名单为 mpi-probe`);
+    }
     const disconnect = new Promise<void>((resolve) => socket.once("close", () => resolve()));
     socket.close();
     await disconnect;
@@ -254,6 +261,9 @@ export default function(pi) {
       const receipt = await waitFor("两步回执", () => readJson(join(runs, runId, "workflow-receipt.json")));
       assert.equal(receipt.workflowRunId, runId);
       assert.equal(receipt.state, "complete");
+      await waitFor("工作流完成后生产 helper 清空名单", () =>
+        manager.getSnapshot(id)?.state.subagents?.length === 0 ? true : undefined);
+      console.log(`PASS ${scenario}: 工作流完成后名单为空`);
       assert.deepEqual(receipt.workflowChildren.children.map(({ childId, state }: { childId: string; state: string }) => ({ childId, state })), [
         { childId: "first", state: "completed" },
         { childId: "second", state: "completed" },

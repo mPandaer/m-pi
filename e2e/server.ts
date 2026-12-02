@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -453,13 +453,19 @@ const dbPath = join(dbDir, "m-pi.db");
 const scenarioPath = join(tempDir, "scenario.json");
 const agentDir = join(tempDir, "agent");
 mkdirSync(agentDir, { recursive: true });
-writeFileSync(scenarioPath, `${JSON.stringify(scenario, null, 2)}\n`);
-writeFileSync(scenario.livenessFile, `${JSON.stringify({
-  [scenario.state.sessionId]: {
-    status: "idle",
-    agents: [{ id: "a1", agent: "explorer" }, { id: "a2", agent: "reviewer" }],
-  },
-})}\n`);
+function writeScenario(livenessIntervalMs = 0): void {
+  writeFileSync(scenarioPath, `${JSON.stringify({ ...scenario, livenessIntervalMs }, null, 2)}\n`);
+}
+writeScenario();
+const defaultSubagents = ["explorer", "reviewer"];
+function writeSubagentRoster(agents: string[]): void {
+  const temp = `${scenario.livenessFile}.tmp`;
+  writeFileSync(temp, `${JSON.stringify({
+    [scenario.state.sessionId]: { status: "idle", agents: agents.map((agent, index) => ({ id: `a${index + 1}`, agent })) },
+  })}\n`);
+  renameSync(temp, scenario.livenessFile);
+}
+writeSubagentRoster(defaultSubagents);
 // 预置空的 models.dev 目录缓存，让拉取模型不依赖外网（缺失字段按 pi 默认补齐）。
 mkdirSync(join(dbDir, "cache"), { recursive: true });
 writeFileSync(
@@ -543,6 +549,24 @@ app.post<{ Params: { id: string; gate: string } }>("/api/_e2e/release/:id/:gate"
   if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume", "reconnect", "reconnect-final", "threshold", "threshold-next"].includes(gate)) return reply.code(400).send();
   writeFileSync(join(fakeSessionDir, `${id}.jsonl.${gate}.release`), "");
   return { released: true };
+});
+
+app.post<{ Params: { roster: string } }>("/api/_e2e/subagents/:roster", async (request, reply) => {
+  switch (request.params.roster) {
+    case "start":
+      // 只有子代理用例创建的进程按生产 helper 的节奏重读名单。
+      writeScenario(1000);
+      writeSubagentRoster(defaultSubagents);
+      break;
+    case "reset":
+      writeScenario();
+      writeSubagentRoster(defaultSubagents);
+      break;
+    case "complete": writeSubagentRoster([]); break;
+    case "wide": writeSubagentRoster(["explorer", "reviewer", "implementation-builder", "regression-checker", "documentation-writer"]); break;
+    default: return reply.code(400).send();
+  }
+  return { updated: true };
 });
 
 const upstream = createServer((request, response) => {
