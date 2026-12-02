@@ -469,7 +469,7 @@ export interface ProvidersResponse {
 
 内置详情新增覆盖用 POST，已有覆盖用 PUT；两者提交 Key 时都只带 `id`／`kind`／`apiKey` 和 `revision`。保存、移除或覆盖后重读 `GET /api/providers` 更新配置状态；该接口只附带内置目录摘要（一个 provider 数据文件几十 KB，约 44 个），客户端打开内置供应商详情时才按 id 拉取并缓存模型清单。
 
-错误码新增：`builtin-catalog-unavailable`、`builtin-unsupported-auth`、`builtin-unknown-provider`。详情请求收到 `404 builtin-unknown-provider` 后，暂停写入并重读概览，直到最新概览重新确认可写。后台重读失败时保留已打开的详情和原写入错误，单独显示可重试的刷新错误；概览未更新前暂停所有写入（包括已打开的新建表单和 drift 覆盖）；刷新不清空新建草稿，成功后按最新文件状态恢复可用操作。
+错误码新增：`builtin-catalog-unavailable`、`builtin-unsupported-auth`、`builtin-unknown-provider`。详情请求收到 `404 builtin-unknown-provider` 后，暂停写入并重读概览，直到最新概览重新确认可写。后台重读失败时保留已打开的详情和原写入错误，单独显示可重试的刷新错误；概览未更新前暂停所有写入（包括已打开的新建表单和 drift 覆盖）；刷新不清空新建草稿，成功后按最新文件状态恢复可用操作。覆盖前按最新概览重新校验草稿：标识冲突时保留草稿并提示换标识，不写入也不附加来源；新建至少要选一个模型。
 
 ### 13.4 状态文件
 
@@ -499,7 +499,7 @@ export interface ProvidersResponse {
 - 内置：`id` 必须在目录里（目录不可用时拒绝新建）；`apiKey` 非空或可解析；只接受白名单字段 `id`/`kind`/`apiKey`/`baseUrl`/`name`，拒绝其他请求字段；更新时磁盘原有的额外字段原样保留（§9.4 pass-through）。
 - 内置供应商的 model 级字段一律不可写（模型来自目录）。
 - 标识唯一性：新增供应商时，自定义 id 不能撞已有条目，也不能撞内置目录里的任何 id（鸣错时提示「这是内置供应商，用内置方式添加」，而不是只报红）。已在状态中记录为 `custom` 且未改标识的条目不受后续目录新增同名内置的影响；新建和改名仍检查冲突。内置添加时 id 由目录决定（同 id 已存在则视为编辑）。
-- 保留标识：`/api/providers/builtin` 已用于内置目录接口，新建自定义供应商或将自定义供应商改名为 `builtin` 时拒绝该标识。`models.json` 中已有的同名条目仍正常加载和显示，读路径不受影响。
+- 保留标识：`/api/providers/builtin` 已用于内置目录接口，新建自定义供应商或将自定义供应商改名为 `builtin` 时拒绝该标识。`models.json` 中已有的同名自定义条目仍通过 `GET /api/providers` 的 `providers` 列表加载并显示；`GET /api/providers/builtin` 始终返回目录摘要，不用来读这个旧条目的详情。
 - 拉取返回 0 条：不报错，提示「供应商没返回模型」+ 手填入口。
 - 模型数量上限：单次拉取最多 2000 条，去重和解析后、查询目录和渲染候选之前截断，超出时给出提示。
 

@@ -433,7 +433,7 @@ function makeBuiltinContext(
   return ctx;
 }
 
-it("GET /api/providers 的内置目录不含 models，已有自定义供应商仍内联模型", async () => {
+it("旧 builtin 自定义条目仅由概览读取，同名 GET 仍返回内置目录摘要", async () => {
   const ctx = makeBuiltinContext(undefined, {
     opencode: { apiKey: "$OPENCODE_API_KEY" },
     builtin: { api: "openai-completions", baseUrl: "http://x/v1", models: [{ id: "legacy-model" }] },
@@ -452,6 +452,10 @@ it("GET /api/providers 的内置目录不含 models，已有自定义供应商�
     providers: [{ id: "opencode", modelCount: 1 }, { id: "opencode-go", modelCount: 1 }],
   });
   expect(JSON.stringify(builtinCatalog)).not.toContain('"models":');
+  const summary = await ctx.app.inject({ url: "/api/providers/builtin", headers: { cookie } });
+  expect(summary.statusCode).toBe(200);
+  expect(summary.json()).toEqual(builtinCatalog);
+  expect(summary.json().providers.some(({ id }: { id: string }) => id === "builtin")).toBe(false);
 });
 
 it("GET /api/providers/builtin 返回同一摘要；配置来自文件，可用性来自探针", async () => {

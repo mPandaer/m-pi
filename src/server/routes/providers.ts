@@ -205,6 +205,7 @@ export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRoute
     return service.listBackups();
   });
 
+  // 旧自定义 builtin 仅由概览读取；这个固定路径始终返回内置目录摘要。
   app.get("/api/providers/builtin", async () => {
     return service.getBuiltinCatalog();
   });

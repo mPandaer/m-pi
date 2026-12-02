@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import type {
   BackupInfo,
   ProviderConfig,
+  ProviderSources,
   ProvidersResponse,
   TakeoverPreview,
 } from "../../src/shared/providers.js";
@@ -373,6 +374,7 @@ it("解锁后改标识：保存新标识并选中改名后的供应商", async (
 function initialProvider(): ProviderConfig {
   return {
     id: "relay",
+    kind: "custom",
     name: "Relay",
     api: "openai-completions",
     baseUrl: "http://x/v1",
@@ -652,6 +654,7 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
   const drift: ProvidersResponse = {
     ...managed,
     file: { path: "/a/models.json", state: "drift", revision: "sha256:drift" },
+    providers: [...managed.providers, { ...initialProvider(), id: "new-relay", name: "外部创建" }],
   };
   let loads = 0;
   const driftOverview = Promise.withResolvers<Response>();
@@ -709,9 +712,19 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
   expect(screen.getByLabelText("模型 2 上下文")).toHaveValue("24000");
   expect(screen.getByRole("checkbox", { name: "选择模型 manual-model" })).not.toBeChecked();
   expect(screen.getByLabelText("手动模型 ID")).toHaveValue("not-added");
+  const wroteOverwrite = () => fetchMock.mock.calls.some(([input]) => String(input) === "/api/providers/overwrite");
+  await userEvent.click(screen.getByRole("button", { name: "覆盖" }));
+  expect(await screen.findByText(/请换一个供应商标识/)).toBeInTheDocument();
+  expect(wroteOverwrite()).toBe(false);
+  expect(screen.getByLabelText("标识")).toHaveValue("new-relay");
+  await userEvent.clear(screen.getByLabelText("标识"));
+  await userEvent.type(screen.getByLabelText("标识"), "renamed-relay");
+  await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 new-chat" }));
+  await userEvent.click(screen.getByRole("button", { name: "覆盖" }));
+  expect(await screen.findByText("请选择至少一个模型", { selector: '[role="alert"] span' })).toBeInTheDocument();
+  expect(wroteOverwrite()).toBe(false);
   await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 embedding" }));
   await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 manual-model" }));
-  await userEvent.click(screen.getByRole("checkbox", { name: "选择模型 new-chat" }));
 
   await userEvent.click(screen.getByRole("button", { name: "覆盖" }));
   await waitFor(() => expect(
@@ -722,8 +735,11 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
   )!;
   const body = JSON.parse(String(overwriteCall[1]?.body)) as {
     providers: ProviderConfig[];
+    sources: ProviderSources;
   };
-  const created = body.providers.find((provider) => provider.id === "new-relay");
+  expect(body.providers.find((provider) => provider.id === "new-relay")?.name).toBe("外部创建");
+  expect(body.sources).toEqual({ "renamed-relay": { embedding: { contextWindow: "manual" } } });
+  const created = body.providers.find((provider) => provider.id === "renamed-relay");
   expect(created?.baseUrl).toBe("http://new/v1");
   expect(created?.models).toEqual([{ id: "embedding", contextWindow: 24000 }, { id: "manual-model" }]);
   expect(created).not.toHaveProperty("manualId");

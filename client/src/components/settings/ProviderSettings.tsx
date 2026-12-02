@@ -29,7 +29,8 @@ import {
   providerKey,
 } from "./ProviderList.js";
 import { ProviderDetail, type ProviderDetailSubject } from "./ProviderDetail.js";
-import { AddProviderFlowWithDraft, serializeAddProviderDraft, type AddProviderDraft } from "./AddProviderFlow.js";
+import { AddProviderFlowWithDraft, addProviderDraftIssue, serializeAddProviderDraft, type AddProviderDraft } from "./AddProviderFlow.js";
+import { providerIdIssue } from "./ProviderForm.js";
 import { TakeoverDialog } from "./TakeoverDialog.js";
 
 /** 与 `src/server/providers/schema.ts` 的内置清单保持一致，仅用于前端冲突提示。 */
@@ -221,6 +222,7 @@ export function ProviderSettings({
     id: string;
     provider: ProviderConfig;
     sources: ProviderSources;
+    jsonValid: boolean;
   } | null>(null);
   /** 新建表单的草稿；drift 重载会卸载表单，用它恢复并供「覆盖」提交。 */
   const [newDraft, setNewDraft] = useState<{
@@ -519,9 +521,10 @@ export function ProviderSettings({
   function handleDraftChange(
     provider: ProviderConfig,
     nextSources: ProviderSources,
+    jsonValid: boolean,
   ): void {
     if (subject?.kind !== "provider") return;
-    setPendingEdit({ view, id: subject.provider.id, provider, sources: nextSources });
+    setPendingEdit({ view, id: subject.provider.id, provider, sources: nextSources, jsonValid });
   }
 
   async function overwriteDrift(): Promise<void> {
@@ -530,25 +533,34 @@ export function ProviderSettings({
       setActionError("当前文件不可写");
       return;
     }
-    // 完整列表 = 已加载的 overview + 尚未保存的当前编辑/新建草稿。
-    const nextProviders = overview.providers.map((existing) =>
-      (pendingEdit !== null && pendingEdit.id === existing.id
-        ? pendingEdit.provider
-        : existing.kind === "builtin" ? { id: existing.id, kind: "builtin" as const } : existing));
-    let draftProviderId: string | null = null;
-    let draftSources: ProviderSources[string] | undefined;
-    if (view.kind === "create" && newDraft?.view === view) {
-      // 新建供应商不在 overview 里：drift 重载后按当前勾选项追加。
-      const { provider, sources } = serializeAddProviderDraft(newDraft.draft);
-      if (!nextProviders.some((existing) => existing.id === provider.id)) {
-        nextProviders.push(provider);
+    const edit = pendingEdit?.view === view ? pendingEdit : null;
+    let created: ReturnType<typeof serializeAddProviderDraft> | undefined;
+    if (view.kind === "create") {
+      if (newDraft?.view !== view) return;
+      const issue = addProviderDraftIssue(newDraft.draft, createReservedIds, existingIds);
+      if (issue !== null) {
+        setActionError(issue);
+        return;
       }
-      draftProviderId = provider.id;
-      draftSources = sources[draftProviderId];
-    } else if (pendingEdit !== null) {
-      draftProviderId = pendingEdit.provider.id;
-      draftSources = pendingEdit.sources[draftProviderId];
+      created = serializeAddProviderDraft(newDraft.draft);
+    } else if (edit !== null) {
+      if (!overview.providers.some((provider) => provider.id === edit.id && provider.kind === "custom")) {
+        setActionError("原供应商已被移除或变为内置，无法覆盖此草稿");
+        return;
+      }
+      const issue = providerIdIssue(edit.provider.id, edit.provider.id === edit.id ? reservedIds : createReservedIds, existingIds, edit.id);
+      if (issue !== null || !edit.jsonValid) {
+        setActionError(issue !== null ? `${issue}，请换一个供应商标识` : "请修正编辑草稿中的 JSON");
+        return;
+      }
     }
+
+    const nextProviders = overview.providers.map((existing) =>
+      edit?.id === existing.id ? edit.provider
+        : existing.kind === "builtin" ? { id: existing.id, kind: "builtin" as const } : existing);
+    if (created !== undefined) nextProviders.push(created.provider);
+    const draftProviderId = created?.provider.id ?? edit?.provider.id ?? null;
+    const draftSources = draftProviderId === null ? undefined : (created?.sources ?? edit?.sources)?.[draftProviderId];
     // 外部修改后旧来源已失效（spec §9.3）：只带草稿自己在本次编辑中产生的来源。
     const nextSources = draftProviderId === null || draftSources === undefined
       || Object.keys(draftSources).length === 0

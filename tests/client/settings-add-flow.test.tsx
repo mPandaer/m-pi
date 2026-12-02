@@ -18,7 +18,7 @@ const MODELS: FetchedModel[] = [
     input: ["text", "image"],
     thinkingLevels: ["low", "high"],
     source: "provider",
-    sources: { contextWindow: "provider" },
+    sources: { contextWindow: "provider", thinkingLevelMap: "provider" },
   },
   { id: "embedding", chat: false, source: "provider" },
 ];
@@ -82,8 +82,8 @@ it('保存 → `onSave` 收到 `id: "relay-example-com"`（无手改时）且 `m
   expect(onSave).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     id: "relay-example-com",
     kind: "custom",
-    models: [{ id: "chat", contextWindow: 128_000, input: ["text", "image"] }],
-  }), { "relay-example-com": { chat: { contextWindow: "provider" } } });
+    models: [{ id: "chat", contextWindow: 128_000, input: ["text", "image"], thinkingLevelMap: { low: "low", high: "high" } }],
+  }), { "relay-example-com": { chat: { contextWindow: "provider", thinkingLevelMap: "provider" } } });
 });
 
 it("标识手改成 `openai` → 保存按钮 disabled 且有红色提示。", async () => {
@@ -211,6 +211,6 @@ it("恢复新建草稿时保留尚未添加的手动模型 ID，但不保存它"
     id: "relay-example-com",
     kind: "custom",
     name: "relay.example.com",
-    models: [{ id: "chat", contextWindow: 128_000, input: ["text", "image"] }],
-  }, { "relay-example-com": { chat: { contextWindow: "provider" } } });
+    models: [{ id: "chat", contextWindow: 128_000, input: ["text", "image"], thinkingLevelMap: { low: "low", high: "high" } }],
+  }, { "relay-example-com": { chat: { contextWindow: "provider", thinkingLevelMap: "provider" } } });
 });

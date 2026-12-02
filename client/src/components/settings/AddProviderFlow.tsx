@@ -155,6 +155,7 @@ export interface AddProviderDraft {
   apiKey: string;
   editedName?: string;
   editedId?: string;
+  parseError?: string;
   manualId: string;
   candidates: ModelCandidate[];
   fetchResult: { warnings: string[] } | { error: string } | null;
@@ -167,6 +168,21 @@ function providerIdentity(draft: AddProviderDraft) {
     name: draft.editedName ?? hostname,
     id: draft.editedId ?? slugifyProviderName(hostname.replaceAll(".", "-")),
   };
+}
+
+export function addProviderDraftIssue(
+  draft: AddProviderDraft,
+  reservedIds: ReadonlySet<string>,
+  existingIds: ReadonlySet<string>,
+): string | null {
+  if (draft.parseError !== undefined) return draft.parseError;
+  if (parseHttpUrl(draft.baseUrl.trim()) === undefined) return "请输入有效的 Base URL";
+  const issue = providerIdIssue(providerIdentity(draft).id, reservedIds, existingIds);
+  if (issue !== null) return `${issue}，请换一个供应商标识`;
+  const selected = draft.candidates.filter((candidate) => candidate.selected);
+  if (selected.length === 0) return "请选择至少一个模型";
+  if (selected.some((candidate) => !candidate.valid)) return "请修正所选模型的 JSON";
+  return null;
 }
 
 /** 普通保存和 drift 覆盖使用同一投影；不把未勾选候选写入配置。 */
@@ -217,7 +233,7 @@ export function AddProviderFlowWithDraft({
   });
   const { api, baseUrl, apiKey, manualId, candidates, fetchResult } = draft;
   const [paste, setPaste] = useState("");
-  const [parseError, setParseError] = useState<string | null>(null);
+  const parseError = draft.parseError ?? null;
   const [fetching, setFetching] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -229,7 +245,7 @@ export function AddProviderFlowWithDraft({
   const modelsValid = selected.every((candidate) => candidate.valid);
   const busy = fetching || saving;
   const canFetch = url !== undefined && parseError === null && !busy;
-  const canSave = onSave !== undefined && canFetch && idIssue === null && selected.length > 0 && modelsValid;
+  const canSave = onSave !== undefined && !busy && addProviderDraftIssue(draft, reservedIds, existingIds) === null;
   const fetchError = fetchResult && "error" in fetchResult ? fetchResult.error : null;
   const warnings = fetchResult && "warnings" in fetchResult ? fetchResult.warnings : [];
   const showModelStage = fetchResult !== null || candidates.length > 0;
@@ -246,18 +262,20 @@ export function AddProviderFlowWithDraft({
     setDraft((current) => ({
       ...current,
       ...patch,
+      parseError: undefined,
       candidates: current.candidates.filter((item) => item.manual),
       fetchResult: null,
     }));
-    setParseError(null);
     setSaveError(null);
   }
 
   function changePaste(text: string): void {
     setPaste(text);
     const parsed: ParsedConnection = parse(text);
-    setParseError(parsed.reason ?? null);
-    if (parsed.baseUrl === undefined) return;
+    if (parsed.baseUrl === undefined) {
+      setDraft((current) => ({ ...current, parseError: parsed.reason }));
+      return;
+    }
     changeConnection({
       baseUrl: parsed.baseUrl,
       api: parsed.api ?? "openai-completions",

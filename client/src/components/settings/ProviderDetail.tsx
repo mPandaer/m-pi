@@ -21,7 +21,7 @@ export interface ProviderDetailProps {
   onSave?(provider: ProviderConfig, sources: ProviderSources): Promise<SaveResult | void>;
   onDelete?(id: string): Promise<void>;
   /** 编辑中的草稿，供 drift 覆盖时带上未保存修改。 */
-  onDraftChange?(provider: ProviderConfig, sources: ProviderSources): void;
+  onDraftChange?(provider: ProviderConfig, sources: ProviderSources, jsonValid: boolean): void;
   /** 取消编辑时丢弃草稿；写入成功由调用方清理。 */
   onDraftDiscard?(): void;
   reservedIds?: ReadonlySet<string>;

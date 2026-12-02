@@ -65,7 +65,7 @@ export interface ProviderFormProps {
   onCancel(): void;
   onDelete?(): Promise<void>;
   /** 编辑中的草稿，供 drift 覆盖时带上未保存修改。 */
-  onDraftChange?(provider: ProviderConfig, sources: ProviderSources): void;
+  onDraftChange?(provider: ProviderConfig, sources: ProviderSources, jsonValid: boolean): void;
 }
 
 export function providerIdIssue(
@@ -550,10 +550,10 @@ export function ProviderForm({
   }
 
   useEffect(() => {
-    onDraftChange?.(buildProvider(), buildSources(id.trim(), models, mergedSourcesForSave()));
+    onDraftChange?.(buildProvider(), buildSources(id.trim(), models, mergedSourcesForSave()), jsonValid);
     // 草稿回调只随表单值变化触发；回调本身的变化不重置草稿。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, id, api, baseUrl, apiKey, models, providerAdvanced, localSources]);
+  }, [name, id, api, baseUrl, apiKey, models, providerAdvanced, localSources, jsonValid]);
 
   return (
     <form onSubmit={(event) => void handleSubmit(event)} className="space-y-4 p-4">
