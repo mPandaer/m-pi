@@ -573,3 +573,28 @@ it.each([
   expect(projectChatRows(view.entries, new Set()).find((row) => row.kind === "process"))
     .toMatchObject({ toolCount: 1, failedCount });
 });
+
+it("输入区上方渲染子代理行，空名单不占位", () => {
+  const base = {
+    sessionId: "s1",
+    expectedSessionId: "s1",
+    entries: [] as ChatEntry[],
+    onSend: () => undefined,
+  };
+  const view = render(<ChatView {...base} subagents={[{ id: "a", agent: "explorer" }]} />);
+
+  const row = screen.getByTestId("subagent-activity");
+  expect(screen.getByText("1 个运行中")).toBeVisible();
+  // 行在当前会话的输入区列内，排在输入框之前。
+  expect(within(screen.getByTestId("composer-column")).getByTestId("subagent-activity")).toBe(row);
+  const composer = screen.getByTestId("composer");
+  expect(row.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  view.rerender(<ChatView {...base} subagents={[]} />);
+  expect(screen.queryByTestId("subagent-activity")).not.toBeInTheDocument();
+  view.rerender(<ChatView {...base} />);
+  expect(screen.queryByTestId("subagent-activity")).not.toBeInTheDocument();
+  // 没有输入区时也不单独渲染子代理行。
+  view.rerender(<ChatView sessionId="s1" expectedSessionId="s1" entries={[]} subagents={[{ id: "a", agent: "explorer" }]} />);
+  expect(screen.queryByTestId("subagent-activity")).not.toBeInTheDocument();
+});
