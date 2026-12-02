@@ -319,7 +319,9 @@ export function ProviderSettings({
   const showList = !narrow || view.kind === "list";
   const showDetail = !narrow || view.kind !== "list";
   const revision = data.file.revision;
-  const canEdit = !loading && refreshError === null && data.file.state === "managed" && revision !== null;
+  const canWrite = !loading && refreshError === null;
+  const canEdit = canWrite && data.file.state === "managed" && revision !== null;
+  const canOverwrite = canWrite && data.file.state === "drift" && revision !== null;
   const reservedIds = reservedProviderIds(data);
   const createReservedIds = new Set([...reservedIds, "builtin", ...catalogIds]);
   const existingIds = new Set(data.providers.map((provider) => provider.id));
@@ -337,6 +339,7 @@ export function ProviderSettings({
   );
 
   async function beginTakeover(): Promise<void> {
+    if (!canWrite) return;
     setActionError(null);
     try {
       const preview = await takeoverProviders({
@@ -350,6 +353,7 @@ export function ProviderSettings({
   }
 
   async function confirmTakeover(): Promise<void> {
+    if (!canWrite) return;
     setActionError(null);
     try {
       await takeoverProviders({
@@ -395,7 +399,7 @@ export function ProviderSettings({
     provider: ProviderConfig,
     nextSources: ProviderSources,
   ): Promise<SaveResult> {
-    if (revision === null) throw new Error("当前文件不可写");
+    if (!canEdit || revision === null) throw new Error("当前文件不可写");
     setNotice(null);
     try {
       const result = await withPendingWrite(() => createProvider(provider, revision, nextSources));
@@ -415,7 +419,7 @@ export function ProviderSettings({
     provider: ProviderConfig,
     nextSources: ProviderSources,
   ): Promise<SaveResult> {
-    if (subject?.kind !== "provider" || revision === null) {
+    if (!canEdit || subject?.kind !== "provider" || revision === null) {
       throw new Error("当前文件不可写");
     }
     const originalId = subject.provider.id;
@@ -435,7 +439,7 @@ export function ProviderSettings({
   }
 
   async function deleteSelectedProvider(): Promise<void> {
-    if (subject?.kind !== "provider" || revision === null) {
+    if (!canEdit || subject?.kind !== "provider" || revision === null) {
       throw new Error("当前文件不可写");
     }
     const id = subject.provider.id;
@@ -520,7 +524,7 @@ export function ProviderSettings({
 
   async function overwriteDrift(): Promise<void> {
     setActionError(null);
-    if (revision === null) {
+    if (!canOverwrite || revision === null) {
       setActionError("当前文件不可写");
       return;
     }
@@ -564,6 +568,7 @@ export function ProviderSettings({
   }
 
   async function restoreBackup(name: string): Promise<void> {
+    if (!canWrite) return;
     setActionError(null);
     try {
       await restoreProviderBackup(name);
@@ -610,10 +615,10 @@ export function ProviderSettings({
 
       <StateBanner
         data={data}
-        onCreate={onCreate ?? (() => void beginTakeover())}
-        onTakeover={onTakeover ?? (() => void beginTakeover())}
-        onReload={onReload ?? reload}
-        onOverwrite={onOverwrite ?? (() => void overwriteDrift())}
+        onCreate={canWrite ? onCreate ?? (() => void beginTakeover()) : undefined}
+        onTakeover={canWrite ? onTakeover ?? (() => void beginTakeover()) : undefined}
+        onReload={onReload ?? (canWrite ? reload : refreshOverview)}
+        onOverwrite={canOverwrite ? onOverwrite ?? (() => void overwriteDrift()) : undefined}
         onRestore={onRestore ?? (() => setShowBackups(true))}
       />
 
@@ -702,7 +707,7 @@ export function ProviderSettings({
                 draftSeed={newDraft?.view === view ? newDraft.draft : null}
                 reservedIds={createReservedIds}
                 existingIds={existingIds}
-                onSave={saveNewProvider}
+                onSave={canEdit ? saveNewProvider : undefined}
                 onCancel={cancelCreate}
                 onDraftChange={(draft) => setNewDraft({ view, draft })}
               />
@@ -748,7 +753,7 @@ export function ProviderSettings({
       {takeover === null ? null : (
         <TakeoverDialog
           preview={takeover}
-          onConfirm={confirmTakeover}
+          onConfirm={canWrite ? confirmTakeover : undefined}
           onCancel={() => setTakeover(null)}
         />
       )}
@@ -775,7 +780,7 @@ export function ProviderSettings({
             </div>
             <p className="mt-1 text-xs text-neutral-500">备份不会自动清理，需要时可手动还原。</p>
             <div className="mt-3">
-              <BackupList backups={data.backups} onRestore={restoreBackup} />
+              <BackupList backups={data.backups} onRestore={canWrite ? restoreBackup : undefined} />
             </div>
           </div>
         </div>

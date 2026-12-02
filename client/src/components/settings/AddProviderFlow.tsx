@@ -22,7 +22,7 @@ import { slugifyProviderName } from "./slug.js";
 export interface AddProviderFlowProps {
   reservedIds: ReadonlySet<string>;
   existingIds: ReadonlySet<string>;
-  onSave(provider: ProviderConfig, sources: ProviderSources): Promise<SaveResult | void>;
+  onSave?(provider: ProviderConfig, sources: ProviderSources): Promise<SaveResult | void>;
   onCancel(): void;
   /** 测试注入 */
   parseConnection?(text: string): { baseUrl?: string; apiKey?: string; api?: ProviderApi };
@@ -228,7 +228,7 @@ export function AddProviderFlowWithDraft({
   const modelsValid = selected.every((candidate) => candidate.valid);
   const busy = fetching || saving;
   const canFetch = url !== undefined && parseError === null && !busy;
-  const canSave = canFetch && idIssue === null && selected.length > 0 && modelsValid;
+  const canSave = onSave !== undefined && canFetch && idIssue === null && selected.length > 0 && modelsValid;
   const fetchError = fetchResult && "error" in fetchResult ? fetchResult.error : null;
   const warnings = fetchResult && "warnings" in fetchResult ? fetchResult.warnings : [];
   const showModelStage = fetchResult !== null || candidates.length > 0;
@@ -302,7 +302,7 @@ export function AddProviderFlowWithDraft({
 
   async function save(event: FormEvent): Promise<void> {
     event.preventDefault();
-    if (!canSave) return;
+    if (!canSave || onSave === undefined) return;
     setSaving(true);
     setSaveError(null);
     try {

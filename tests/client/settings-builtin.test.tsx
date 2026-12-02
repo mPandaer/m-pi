@@ -236,6 +236,78 @@ it("目录详情 404 且刷新失败时保持只读，直到重试拿到符合�
   expect(detail.getByRole("button", { name: "保存" })).toBeEnabled();
 });
 
+it("内置目录失效时阻止已打开的新建表单提交，重试后原草稿可保存", async () => {
+  const { promise, reject } = Promise.withResolvers<never>();
+  const refresh = Promise.withResolvers<ProvidersResponse>();
+  vi.spyOn(providerApi, "fetchBuiltinDetail").mockReturnValueOnce(promise);
+  vi.spyOn(providerApi, "fetchProviderModels").mockResolvedValueOnce({
+    models: [{ id: "chat", source: "provider" }], warnings: [],
+  });
+  const createProvider = vi.spyOn(providerApi, "createProvider");
+  const configured = overview([{ ...ZEN, configured: true }], [ZEN_OVERRIDE]);
+  const fresh = { ...configured, file: { ...FILE, revision: "sha256:fresh" } };
+  const loadOverview = openSettings(configured)
+    .mockResolvedValueOnce(configured)
+    .mockRejectedValueOnce(new Error("无法连接服务"))
+    .mockReturnValueOnce(refresh.promise);
+  const detail = await openBuiltin(ZEN.name);
+  expect(detail.getByRole("status")).toHaveTextContent("正在加载内置模型");
+  fireEvent.click(screen.getByRole("button", { name: "新建供应商" }));
+  const url = detail.getByLabelText("Base URL");
+  fireEvent.change(url, { target: { value: "https://relay.example/v1" } });
+  fireEvent.click(detail.getByRole("button", { name: "检测并获取模型" }));
+  const name = await detail.findByLabelText("名称");
+  fireEvent.change(name, { target: { value: "Relay Draft" } });
+  fireEvent.change(detail.getByLabelText("标识"), { target: { value: "relay-draft" } });
+  const save = detail.getByRole("button", { name: "保存" });
+  const form = save.closest("form")!;
+  expect(save).toBeEnabled();
+
+  reject(new providerApi.ApiError(404, "builtin-unknown-provider", "内置供应商不存在"));
+  await screen.findByText(/刷新供应商配置失败：无法连接服务/);
+  expect(detail.getByLabelText("名称")).toBe(name);
+  expect(name).toHaveValue("Relay Draft");
+  expect(save).toBeDisabled();
+  fireEvent.click(save);
+  fireEvent.submit(form);
+  expect(createProvider).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "重试刷新" }));
+  await waitFor(() => expect(loadOverview).toHaveBeenCalledTimes(3));
+  expect(save).toBeDisabled();
+  refresh.resolve(fresh);
+  await waitFor(() => expect(save).toBeEnabled());
+  expect(detail.getByLabelText("Base URL")).toBe(url);
+  expect(detail.getByLabelText("名称")).toBe(name);
+  fireEvent.click(save);
+  await screen.findByText(/已保存。新会话生效/);
+  expect(createProvider).toHaveBeenCalledExactlyOnceWith({
+    id: "relay-draft", kind: "custom", name: "Relay Draft", api: "openai-completions",
+    baseUrl: "https://relay.example/v1", models: [{ id: "chat" }],
+  }, fresh.file.revision, {});
+});
+
+it("概览过期时禁止 drift 覆盖，成功重试后恢复", async () => {
+  const { promise, reject } = Promise.withResolvers<never>();
+  vi.spyOn(providerApi, "fetchBuiltinDetail").mockReturnValueOnce(promise);
+  const overwriteProviders = vi.spyOn(providerApi, "overwriteProviders");
+  const configured = overview([{ ...ZEN, configured: true }], [ZEN_OVERRIDE]);
+  const drift = { ...configured, file: { ...FILE, state: "drift" } } satisfies ProvidersResponse;
+  openSettings(drift).mockResolvedValueOnce(drift).mockRejectedValueOnce(new Error("无法连接服务"));
+  await openBuiltin(ZEN.name);
+  const overwrite = screen.getByRole("button", { name: "覆盖" });
+  expect(overwrite).toBeEnabled();
+
+  reject(new providerApi.ApiError(404, "builtin-unknown-provider", "内置供应商不存在"));
+  await screen.findByText(/刷新供应商配置失败：无法连接服务/);
+  expect(overwrite).toBeDisabled();
+  fireEvent.click(overwrite);
+  expect(overwriteProviders).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "重试刷新" }));
+  await waitFor(() => expect(overwrite).toBeEnabled());
+});
+
 it("内置目录 API helper 使用独立的摘要和详情端点，并编码详情 ID", async () => {
   await providerApi.fetchBuiltinCatalog();
   await providerApi.fetchBuiltinDetail("id with space");
