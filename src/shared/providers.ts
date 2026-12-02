@@ -66,6 +66,8 @@ export interface FetchedModel {
   contextWindow?: number;
   maxTokens?: number;
   cost?: ModelCost;
+  chat?: boolean;
+  thinkingLevels?: string[];
   thinkingLevelMap?: Record<string, string | null>;
   source: SourceKind;
   sources?: Record<string, SourceKind>;

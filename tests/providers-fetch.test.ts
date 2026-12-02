@@ -5,7 +5,9 @@ import { expect, it, vi } from "vitest";
 import { HttpError } from "../src/server/http-errors.js";
 import {
   assertSafeProviderUrl,
+  buildModelsUrl,
   fetchModelsFromProvider,
+  parseModelRows,
   resolveApiKey,
 } from "../src/server/providers/fetch.js";
 import {
@@ -83,7 +85,8 @@ it("openai-completions 带 Bearer 并解析 data[].id", async () => {
     },
   );
 
-  expect(calls[0]?.url).toBe("http://127.0.0.1:8317/v1/models");
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.url).toBe("http://127.0.0.1:8317/v1/models?client_version=pi");
   expect(headersOf(calls[0]?.init).get("authorization")).toBe("Bearer k");
   expect(calls[0]?.init?.redirect).toBe("manual");
   expect(result.models.map((model) => model.id)).toEqual(["m1"]);
@@ -102,7 +105,7 @@ it("openai-responses 使用同一 models 端点与 Bearer", async () => {
       },
     },
   );
-  expect(requested).toBe("http://x/v1/models");
+  expect(requested).toBe("http://x/v1/models?client_version=pi");
   expect(result.models[0]?.id).toBe("resp-1");
 });
 
@@ -171,7 +174,7 @@ it("google-generative-ai 把 key 放查询串并解析 models[]", async () => {
   );
 
   expect(requested.pathname).toBe("/v1beta/models");
-  expect(requested.searchParams.get("key")).toBe("g-key");
+  expect([...requested.searchParams]).toEqual([["key", "g-key"]]);
   expect(result.models[0]).toMatchObject({
     id: "gemini-2.5-pro",
     name: "Gemini 2.5 Pro",
@@ -202,35 +205,35 @@ it("azure-openai-responses 使用 api-key 头并保留 baseUrl 查询串", async
 
   expect(requested.pathname).toBe("/openai/deployments/dep/models");
   expect(requested.searchParams.get("api-version")).toBe("2024-10-21");
+  expect(requested.searchParams.get("client_version")).toBe("pi");
   const headers = headersOf(init);
   expect(headers.get("api-key")).toBe("az-key");
   expect(headers.get("authorization")).toBeNull();
   expect(result.models[0]?.id).toBe("az-1");
 });
 
-it("没有 key 时发无认证请求，且不传 client_version", async () => {
-  let requested = new URL("http://unset");
-  let init: RequestInit | undefined;
-  await fetchModelsFromProvider(
+it("没有 key 时两次都不发认证头，两次清单都空则提示没有模型", async () => {
+  const seen: Array<string | null> = [];
+  const result = await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://127.0.0.1:8317/v1" },
     {
       catalog: EMPTY_CATALOG,
-      fetchImpl: async (input, requestInit) => {
-        requested = new URL(String(input));
-        init = requestInit;
+      fetchImpl: async (_input, init) => {
+        seen.push(headersOf(init).get("authorization"));
         return json({ data: [] });
       },
     },
   );
-  expect(requested.searchParams.has("client_version")).toBe(false);
-  expect(headersOf(init).get("authorization")).toBeNull();
+  expect(seen).toEqual([null, null]);
+  expect(result.models).toEqual([]);
+  expect(result.warnings).toContain("供应商没返回模型");
 });
 
 it("$VAR / ${VAR} 从服务环境解析；未设置时不发请求并给出警告", async () => {
   const seen: Array<string | null> = [];
   const fetcher = async (_input: string | URL | Request, init?: RequestInit) => {
     seen.push(headersOf(init).get("authorization"));
-    return json({ data: [] });
+    return json({ data: [{ id: "m1" }] });
   };
 
   await fetchModelsFromProvider(
@@ -576,7 +579,7 @@ it("POST /api/providers/fetch-models 从已保存供应商读连接信息", asyn
     const body = res.json() as { models: Array<{ id: string }>; warnings: string[] };
     expect(body.models.map((model) => model.id)).toEqual(["m1"]);
     expect(providerCalls).toHaveLength(1);
-    expect(providerCalls[0]?.url).toBe("http://127.0.0.1:8317/v1/models");
+    expect(providerCalls[0]?.url).toBe("http://127.0.0.1:8317/v1/models?client_version=pi");
 
     const missing = await ctx.app.inject({
       method: "POST",
@@ -589,4 +592,170 @@ it("POST /api/providers/fetch-models 从已保存供应商读连接信息", asyn
     fetchMock.mockRestore();
     await ctx.close();
   }
+});
+
+it("先请求富清单并解析 CLIProxyAPI 的 slug、窗口、输入模态和推理档位", async () => {
+  const requested: Array<{ url: URL; method: string | undefined }> = [];
+  const result = await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://x/v1?api-version=2024-10-21" },
+    {
+      catalog: EMPTY_CATALOG,
+      fetchImpl: async (input, init) => {
+        const url = new URL(String(input));
+        requested.push({ url, method: init?.method });
+        return url.searchParams.get("client_version") === "pi"
+          ? json({ models: [{
+            slug: "glm-5.3-flash",
+            display_name: "GLM 5.3 Flash",
+            context_window: 272000,
+            max_output_tokens: 16384,
+            input_modalities: ["text", "image"],
+            supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }],
+          }] })
+          : json({ data: [{ id: "glm-5.3-flash" }] });
+      },
+    },
+  );
+  expect(requested).toHaveLength(1);
+  expect(requested[0]?.method).toBe("GET");
+  expect(requested[0]?.url.pathname).toBe("/v1/models");
+  expect(requested[0]?.url.searchParams.get("client_version")).toBe("pi");
+  expect(requested[0]?.url.searchParams.get("api-version")).toBe("2024-10-21");
+  expect(result.models[0]).toMatchObject({
+    id: "glm-5.3-flash",
+    name: "GLM 5.3 Flash",
+    contextWindow: 272000,
+    maxTokens: 16384,
+    input: ["text", "image"],
+    reasoning: true,
+    thinkingLevels: ["low", "high"],
+    chat: true,
+    sources: { contextWindow: "provider", maxTokens: "provider", input: "provider", reasoning: "provider" },
+  });
+  expect(result.warnings).toEqual([]);
+});
+
+it("buildModelsUrl 的富清单参数只用于 OpenAI 和 Azure", () => {
+  const baseUrl = "https://example.com/v1?api-version=2024-10-21";
+  expect(buildModelsUrl("azure-openai-responses", baseUrl, null, { clientVersion: true }).search)
+    .toBe("?api-version=2024-10-21&client_version=pi");
+  expect(buildModelsUrl("openai-responses", baseUrl, null).search).toBe("?api-version=2024-10-21");
+  expect(buildModelsUrl("anthropic-messages", baseUrl, "k", { clientVersion: true }).search)
+    .toBe("?api-version=2024-10-21");
+  expect(buildModelsUrl("google-generative-ai", baseUrl, "k", { clientVersion: true }).search)
+    .toBe("?api-version=2024-10-21&key=k");
+});
+
+it.each([
+  { caseName: "空数组", rich: () => json({ data: [] }), reason: "供应商没返回模型" },
+  { caseName: "没有有效模型 id", rich: () => json({ data: [null, { id: 123 }] }), reason: "供应商没返回模型" },
+  { caseName: "形状未知", rich: () => json({ data: {} }), reason: "上游响应缺少 data 或 models 数组" },
+  { caseName: "不是 JSON", rich: () => new Response("nope"), reason: "上游响应不是合法 JSON" },
+  { caseName: "非 2xx", rich: () => json({}, { status: 400 }), reason: "上游返回 HTTP 400" },
+])("富清单回退到不带 client_version 的标准清单：$caseName", async ({ rich, reason }) => {
+  const requested: string[] = [];
+  const result = await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://x/v1?api-version=2024-10-21&client_version=other" },
+    {
+      catalog: EMPTY_CATALOG,
+      fetchImpl: async (input) => {
+        const url = new URL(String(input));
+        requested.push(url.href);
+        return url.searchParams.has("client_version") ? rich() : json({ data: [{ id: "plain" }] });
+      },
+    },
+  );
+  expect(requested).toEqual([
+    "http://x/v1/models?api-version=2024-10-21&client_version=pi",
+    "http://x/v1/models?api-version=2024-10-21",
+  ]);
+  expect(result.models.map((model) => model.id)).toEqual(["plain"]);
+  expect(result.warnings).toEqual([`完整清单不可用（${reason}），已改用标准 /models`]);
+});
+
+it("标准清单形状未知时返回空列表并说明缺少数组", async () => {
+  const fetchImpl = vi.fn(async () => json({ result: [] }));
+  const result = await fetchModelsFromProvider(
+    { api: "anthropic-messages", baseUrl: "http://x/v1" },
+    { catalog: EMPTY_CATALOG, fetchImpl },
+  );
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  expect(result).toEqual({ models: [], warnings: ["上游响应缺少 data 或 models 数组"] });
+});
+
+it("parseModelRows 解析 OpenRouter 的窗口、嵌套输入模态和按 token 报的字符串价格", () => {
+  expect(parseModelRows({ data: [{
+    id: "openrouter/example",
+    context_length: 4096,
+    top_provider: { max_completion_tokens: 2048 },
+    architecture: { input_modalities: ["text", "image"] },
+    pricing: { prompt: "0.000001", completion: "0.000002", input_cache_read: "0.00000025", image: "0.01" },
+  }] })).toEqual([{
+    id: "openrouter/example",
+    contextWindow: 4096,
+    maxTokens: 2048,
+    input: ["text", "image"],
+    cost: { input: 1, output: 2, cacheRead: 0.25, cacheWrite: 0 },
+    chat: true,
+  }]);
+});
+
+it("parseModelRows 保留 CLIProxyAPI 已按百万 token 报的价格", () => {
+  expect(parseModelRows({ models: [{
+    model: "relay-model",
+    pricing: { input: "1.25", output: 4, cache_read: "0.125", cache_write: 0.5 },
+  }] })[0]?.cost).toEqual({ input: 1.25, output: 4, cacheRead: 0.125, cacheWrite: 0.5 });
+});
+
+it("parseModelRows 标记 embedding、重排及只输出非文本的条目为非聊天", () => {
+  expect(parseModelRows({ data: [
+    { id: "text-embedding-3-large", type: "embedding" },
+    { id: "reranker", type: "model", kind: "rerank" },
+    { id: "image-only", output_modalities: ["image"] },
+    { id: "multimodal", output_modalities: ["image", "text"] },
+  ] })).toEqual([
+    { id: "text-embedding-3-large", chat: false },
+    { id: "reranker", chat: false },
+    { id: "image-only", chat: false },
+    { id: "multimodal", chat: true },
+  ]);
+});
+
+it("parseModelRows 跳过损坏的字段并使用可识别的别名", () => {
+  expect(parseModelRows({ models: [
+    null,
+    { name: "不是通用模型 id" },
+    {
+      id: "m1", slug: "次选 id", display_name: "", displayName: "模型一",
+      context_window: -2, max_context_window: 16000,
+      max_output_tokens: 0.5, max_completion_tokens: 1024,
+      input_modalities: ["audio"], modalities: { input: "image" },
+      reasoning: "invalid", capabilities: { reasoning: false }, supports_reasoning: true,
+      reasoning_levels: ["low", "unknown", "low", "max"],
+      pricing: { prompt: "Infinity", completion: "" },
+      cost: { output: 3, cacheRead: -1 },
+    },
+    { id: "m1", name: "重复" },
+    { id: "m2", name: "m2" },
+  ] })).toEqual([
+    {
+      id: "m1", name: "模型一", contextWindow: 16000, maxTokens: 1024,
+      input: ["image"], reasoning: false, thinkingLevels: ["low", "max"],
+      cost: { input: 0, output: 3, cacheRead: 0, cacheWrite: 0 }, chat: true,
+    },
+    { id: "m2", chat: true },
+  ]);
+});
+
+it("富清单和标准清单都返回 404 时仍抛出 HttpError 502", async () => {
+  const fetchImpl = vi.fn(async () => json({}, { status: 404 }));
+  const result = fetchModelsFromProvider(
+    { api: "openai-responses", baseUrl: "http://x/v1" },
+    { catalog: EMPTY_CATALOG, fetchImpl },
+  );
+  await expect(result).rejects.toBeInstanceOf(HttpError);
+  await expect(result).rejects.toMatchObject({
+    statusCode: 502, code: "upstream-error", message: "上游返回 HTTP 404",
+  });
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
 });
