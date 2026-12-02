@@ -196,11 +196,10 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
   async createSession(projectPath) {
     const { session } = await api<{ session: SessionSummary }>("POST", "/api/sessions", { projectPath });
-    await get().loadLists();
-    // 空会话在首次 prompt 前不落库，loadLists 不会包含它；先乐观加入列表，
-    // 否则新建后没有可渲染的会话，用户根本发不出第一条消息。
+    // 空会话在首次 prompt 前不落库，先乐观加入列表，让选中项在刷新时保留。
     get().addSession(session);
     get().selectSession(session.id);
+    await get().loadLists();
     return session;
   },
 

@@ -35,6 +35,34 @@ afterEach(() => {
   });
 });
 
+it("createSession 在列表刷新完成前选中新会话并写入 localStorage", async () => {
+  const previous = summary("s-old", "2026-12-01T00:00:00.000Z");
+  const created = summary("s-new", "2026-12-02T00:00:00.000Z");
+  useAppStore.setState({ sessions: [previous], initialSelectionResolved: true });
+  useAppStore.getState().selectSession(previous.id);
+
+  let finishRefresh!: () => void;
+  const refresh = new Promise<void>((resolve) => { finishRefresh = resolve; });
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/sessions" && init?.method === "POST") return Response.json({ session: created });
+    await refresh;
+    return Response.json(url === "/api/projects" ? { projects: [] } : { sessions: [previous] });
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  const creation = useAppStore.getState().createSession(created.projectPath);
+  try {
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/sessions", expect.objectContaining({ method: "GET" })));
+    expect(useAppStore.getState().selectedSessionId).toBe(created.id);
+    expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(created.id);
+  } finally {
+    finishRefresh();
+    await creation;
+  }
+  expect(useAppStore.getState().selectedSessionId).toBe(created.id);
+  expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(created.id);
+});
+
 it("服务端列表没有的本地新建会话在刷新后仍然保留", async () => {
   const saved = summary("s-saved", "2026-12-01T00:00:00.000Z");
   useAppStore.getState().addSession(summary("s-new", "2026-12-02T00:00:00.000Z"));

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { newSession } from "./helpers/workspace.js";
 
 const PASSWORD = "correct horse battery";
 const PROJECT_PATH = "/tmp/m-pi-e2e-project";
@@ -22,11 +23,6 @@ async function ensureProject(page: Page): Promise<void> {
     await form.getByRole("button", { name: "添加项目" }).click();
   }
   await expect(page.getByText(PROJECT_NAME, { exact: true })).toBeVisible();
-}
-
-async function newSession(page: Page): Promise<void> {
-  await page.getByRole("button", { name: `在 ${PROJECT_NAME} 中新建会话` }).click();
-  await expect(page.getByLabel("输入消息")).toBeVisible();
 }
 
 test("流式会话在后台更新，切回时无白屏", async ({ page }) => {

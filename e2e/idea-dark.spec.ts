@@ -120,7 +120,7 @@ test("桌面两栏独立按需显示滑块，长对话可回到底部", async ({
   await nav.press("Tab");
   await expect.poll(thumb).not.toMatch(/^rgba\(0, 0, 0, 0\)/);
   await nav.evaluate(el => { el.scrollTop = 0; });
-  const toggle = nav.getByRole("button", { name: projectName, exact: true });
+  const toggle = nav.getByRole("button", { name: new RegExp(`^${projectName}( \\d+ 个未读)?$`) });
   const icon = toggle.locator("svg.mpi-disclosure");
   await toggle.press("Enter");
   await expect(toggle).toHaveAttribute("aria-expanded", "false");

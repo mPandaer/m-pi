@@ -31,6 +31,15 @@ export async function ensureProject(page: Page): Promise<void> {
 }
 
 export async function newSession(page: Page, projectName = PROJECT_NAME): Promise<void> {
-  await page.getByRole("button", { name: `在 ${projectName} 中新建会话` }).click();
+  const createButton = page.getByRole("button", { name: `在 ${projectName} 中新建会话` });
+  await expect(createButton).toBeVisible();
+  const selectedSessionId = () => page.evaluate(() => localStorage.getItem("m-pi.selectedSessionId"));
+  const previousId = await selectedSessionId();
+  await createButton.click();
+  await expect.poll(async () => {
+    const id = await selectedSessionId();
+    return id !== null && id !== previousId;
+  }).toBe(true);
+  await expect(page.getByTestId("chat-scroll").getByText("开始新的对话", { exact: true })).toBeVisible();
   await expect(page.getByLabel("输入消息")).toBeVisible();
 }
