@@ -381,9 +381,12 @@ function stubService(overrides: Partial<ProviderService> = {}): ProviderService 
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   return {
     getOverview: async () => overview,
+    getBuiltinCatalog: async () => overview.builtinCatalog,
+    getBuiltinDetail: async () => null,
     getProvider: async () => null,
     getProviderNames: async () => new Map<string, string>(),
     takeover: async (): Promise<TakeoverPreview> => ({ file, dropped: [], overrides: [] }),

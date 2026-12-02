@@ -435,20 +435,17 @@ export interface BuiltinCatalogSummary {
   fromStore?: boolean;         // 这只来自 models-store.json 的较新目录
 }
 
-/** 完整模型清单只在打开内置分组/详情时拉。 */
+/** 完整模型清单只在打开内置供应商详情时拉。 */
 export interface BuiltinCatalogDetail {
   id: string;
-  models: Array<{ id: string; name?: string; api: ProviderApi; contextWindow?: number;
+  models: Array<{ id: string; name?: string; api: string; contextWindow?: number;
                   maxTokens?: number; input?: Array<"text" | "image">;
                   reasoning?: boolean; thinkingLevels?: string[]; cost?: ModelCost }>;
 }
 
-export interface BuiltinCatalogState {
-  available: true;
-  generatedAt: string;
-  storeCheckedAt?: string;
-  providers: BuiltinCatalogSummary[];
-} | { available: false; reason: string };
+export type BuiltinCatalogState =
+  | { available: true; generatedAt?: string; storeCheckedAt?: string; providers: BuiltinCatalogSummary[] }
+  | { available: false; reason: string };
 
 export interface ProvidersResponse {
   // …v1 字段
@@ -465,10 +462,10 @@ export interface ProvidersResponse {
 | PUT | `/api/providers/:id` | 内置条目只提交 `id`/`kind` 和要改的 `apiKey`/`baseUrl`/`name`，拒绝含 `models` 的完整配置；省略 `baseUrl`/`name` 保留原覆盖，传空字符串清除；已有其他字段原样保留（§9.4）；可省略已有 Key，清除 Key 请用「移除配置」 |
 | DELETE | `/api/providers/:id` | 内置条目删除即移除覆盖条目，语义同自定义删除（备份 + 回读） |
 | POST | `/api/providers/fetch-models` | 请求体加可选 `probeProtocols?: boolean`（§10.3 重试） |
-| GET | `/api/providers/builtin` | 完整内置目录（含每个供应商的模型清单、`available`） |
-| GET | `/api/providers/builtin/:id` | 单个内置供应商的模型清单（详情页用） |
+| GET | `/api/providers/builtin` | 同 `ProvidersResponse.builtinCatalog` 的目录摘要，供单独刷新 |
+| GET | `/api/providers/builtin/:id` | 单个内置供应商的模型清单（详情页用）；目录不可用或未找到 id 时返回 `404 builtin-unknown-provider` |
 
-`GET /api/providers` 每次保存/覆盖后都会重拉（`ProviderSettings.tsx` 现有行为），所以它**不能**带全量模型清单（一个 provider 数据文件几十 KB，约 44 个）；完整清单只走 `/api/providers/builtin*`，客户端在展开内置分组或打开内置详情时拉取并缓存。
+`GET /api/providers` 每次保存/覆盖后都会重拉（`ProviderSettings.tsx` 现有行为），所以它只附带内置目录摘要（一个 provider 数据文件几十 KB，约 44 个）；客户端打开内置供应商详情时按 id 拉取并缓存模型清单。
 
 错误码新增：`builtin-catalog-unavailable`、`builtin-unsupported-auth`、`builtin-unknown-provider`。
 

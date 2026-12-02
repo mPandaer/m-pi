@@ -6,6 +6,7 @@ import { SESSION_COOKIE, verifySessionToken } from "./auth.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import { HttpError, sendError } from "./http-errors.js";
+import { loadPiCatalog } from "./providers/pi-catalog.js";
 import { createModelProbe } from "./providers/probe.js";
 import { createProviderService, type ProviderService } from "./providers/service.js";
 import { registerAuthRoutes } from "./routes/auth.js";
@@ -121,6 +122,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     config: deps.config,
     manager: deps.manager,
     probe: createModelProbe(deps.config),
+    builtinCatalog: () => loadPiCatalog({
+      piAgentDir: deps.config.piAgentDir,
+      piInstallDir: deps.config.piInstallDir,
+      piPath: deps.config.piPath,
+    }),
   });
   // model-state 接口需要 providerService 补充供应商名称与托管标记。
   registerSessionRoutes(app, { ...deps, providerService });

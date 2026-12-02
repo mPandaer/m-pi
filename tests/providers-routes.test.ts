@@ -1,5 +1,10 @@
-import { expect, it, vi } from "vitest";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { HttpError } from "../src/server/http-errors.js";
+import type { PiCatalogLoad } from "../src/server/providers/pi-catalog.js";
+import * as providerProbes from "../src/server/providers/probe.js";
+import * as providerServices from "../src/server/providers/service.js";
 import type { ProviderService } from "../src/server/providers/service.js";
 import type {
   BackupInfo,
@@ -22,6 +27,7 @@ const emptyOverview: ProvidersResponse = {
   external: [],
   backups: [],
   sources: {},
+  builtinCatalog: { available: false, reason: "test" },
 };
 const preview: TakeoverPreview = { file: absentFile, dropped: [], overrides: [] };
 const saveResult: SaveResult = { file: absentFile, warnings: [], affectedSessions: [] };
@@ -43,6 +49,8 @@ const backup: BackupInfo = {
 function stubService(overrides: Partial<ProviderService> = {}): ProviderService {
   return {
     getOverview: async () => emptyOverview,
+    getBuiltinCatalog: async () => emptyOverview.builtinCatalog,
+    getBuiltinDetail: async () => null,
     getProvider: async () => null,
     getProviderNames: async () => new Map<string, string>(),
     takeover: async () => preview,
@@ -375,4 +383,162 @@ it("默认装配真实 provider 服务：备份端点为 200 空列表", async (
   expect(res.statusCode).toBe(200);
   expect(res.json()).toEqual([]);
   await ctx.close();
+});
+
+const piCatalog: PiCatalogLoad = {
+  available: true,
+  generatedAt: "2026-12-01T00:00:00.000Z",
+  storeCheckedAt: "2026-12-02T00:00:00.000Z",
+  providers: [
+    {
+      id: "opencode",
+      fromStore: false,
+      models: [{
+        id: "test-model",
+        name: "Test Model",
+        api: "openai-completions",
+        baseUrl: "https://example.test/v1",
+        contextWindow: 128_000,
+        maxTokens: 4096,
+        input: ["text", "image"],
+        reasoning: true,
+        thinkingLevels: ["high"],
+        thinkingLevelMap: { high: "xhigh" },
+        cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+      }],
+    },
+    { id: "opencode-go", fromStore: true, models: [{ id: "other-model", api: "openai-completions" }] },
+  ],
+  lookup: () => ({ values: {}, ambiguous: false, ambiguousFields: [] }),
+};
+
+function makeBuiltinContext(
+  builtinCatalog: () => PiCatalogLoad = () => piCatalog,
+  providers: Record<string, unknown> = { opencode: { apiKey: "$OPENCODE_API_KEY" } },
+) {
+  const createService = providerServices.createProviderService;
+  const serviceFactory = vi.spyOn(providerServices, "createProviderService").mockImplementation((options) =>
+    createService({
+      ...options,
+      builtinCatalog,
+      // 探针可见性按供应商判断，不要求模型 id 与目录相同。
+      probe: { probeAvailableModels: async () => new Set(["opencode-go/probe/model", "opencode/"]) },
+    }),
+  );
+  onTestFinished(() => serviceFactory.mockRestore());
+  const ctx = makeTestContext();
+  onTestFinished(() => ctx.close());
+  mkdirSync(ctx.config.piAgentDir, { recursive: true });
+  writeFileSync(join(ctx.config.piAgentDir, "models.json"), JSON.stringify({ providers }));
+  return ctx;
+}
+
+it("GET /api/providers 只嵌入内置目录摘要，不返回内置模型清单", async () => {
+  const ctx = makeBuiltinContext();
+  const cookie = await login(ctx.app);
+  const res = await ctx.app.inject({ url: "/api/providers", headers: { cookie } });
+  expect(res.statusCode).toBe(200);
+  const { builtinCatalog } = res.json();
+  expect(builtinCatalog).toMatchObject({
+    available: true,
+    generatedAt: "2026-12-01T00:00:00.000Z",
+    storeCheckedAt: "2026-12-02T00:00:00.000Z",
+    providers: [{ id: "opencode", modelCount: 1 }, { id: "opencode-go", modelCount: 1 }],
+  });
+  expect(JSON.stringify(builtinCatalog)).not.toContain('"models":[');
+  expect(res.body).not.toContain('"models":[{');
+});
+
+it("GET /api/providers/builtin 返回同一摘要；配置来自文件，可用性来自探针", async () => {
+  const ctx = makeBuiltinContext();
+  const cookie = await login(ctx.app);
+  const res = await ctx.app.inject({ url: "/api/providers/builtin", headers: { cookie } });
+  expect(res.statusCode).toBe(200);
+  expect(res.json().providers).toEqual([
+    { id: "opencode", name: "OpenCode Zen", auth: ["apiKey"], env: "OPENCODE_API_KEY",
+      configured: true, available: false, modelCount: 1, fromStore: false },
+    { id: "opencode-go", name: "OpenCode Go", auth: ["apiKey"], env: "OPENCODE_API_KEY",
+      configured: false, available: true, modelCount: 1, fromStore: true },
+  ]);
+  const overview = await ctx.app.inject({ url: "/api/providers", headers: { cookie } });
+  expect(res.json()).toEqual(overview.json().builtinCatalog);
+});
+
+it("GET /api/providers/builtin/opencode 仅返回该内置供应商的公开模型字段", async () => {
+  const ctx = makeBuiltinContext();
+  const cookie = await login(ctx.app);
+  const res = await ctx.app.inject({ url: "/api/providers/builtin/opencode", headers: { cookie } });
+  expect(res.statusCode).toBe(200);
+  expect(res.json()).toEqual({
+    id: "opencode",
+    models: [{
+      id: "test-model", name: "Test Model", api: "openai-completions", contextWindow: 128_000,
+      maxTokens: 4096, input: ["text", "image"], reasoning: true, thinkingLevels: ["high"],
+      cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+    }],
+  });
+});
+
+it("GET /api/providers/builtin/:id 的未知供应商返回 builtin-unknown-provider", async () => {
+  const ctx = makeBuiltinContext();
+  const cookie = await login(ctx.app);
+  const res = await ctx.app.inject({ url: "/api/providers/builtin/nope", headers: { cookie } });
+  expect(res.statusCode).toBe(404);
+  expect(res.json().error.code).toBe("builtin-unknown-provider");
+});
+
+it("内置目录不可用时透传原因，不影响自定义供应商，未知内置 id 仍返回 404", async () => {
+  const unavailable = { available: false, reason: "no-install" } as const;
+  const ctx = makeBuiltinContext(() => unavailable, {
+    relay: { api: "openai-completions", baseUrl: "http://x/v1", models: [{ id: "m1" }] },
+  });
+  const cookie = await login(ctx.app);
+  const headers = { cookie };
+  const overview = await ctx.app.inject({ url: "/api/providers", headers });
+  expect(overview.statusCode).toBe(200);
+  expect(overview.json()).toMatchObject({
+    builtinCatalog: unavailable,
+    providers: [{ id: "relay", kind: "custom", models: [{ id: "m1" }] }],
+  });
+  const catalog = await ctx.app.inject({ url: "/api/providers/builtin", headers });
+  expect(catalog.statusCode).toBe(200);
+  expect(catalog.json()).toEqual(unavailable);
+  const missing = await ctx.app.inject({ url: "/api/providers/builtin/nope", headers });
+  expect(missing.statusCode).toBe(404);
+  expect(missing.json().error.code).toBe("builtin-unknown-provider");
+});
+
+it("默认服务从 piInstallDir 读取目录，目录文件丢失后概览仍返回 200", async () => {
+  const probeFactory = vi.spyOn(providerProbes, "createModelProbe").mockReturnValue({
+    probeAvailableModels: async () => new Set(),
+  });
+  onTestFinished(() => probeFactory.mockRestore());
+  const ctx = makeTestContext();
+  onTestFinished(() => ctx.close());
+  ctx.config.piPath = join(ctx.dir, "missing-pi");
+  ctx.config.piInstallDir = join(ctx.dir, "pi-install");
+  const dataDir = join(ctx.config.piInstallDir, "dist/providers/data");
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(dataDir, ".manifest.json"), JSON.stringify({ schemaVersion: 7 }));
+  const providerPath = join(dataDir, "opencode.json");
+  writeFileSync(providerPath, JSON.stringify({
+    "openai-completions": { "chat:m1": { id: "m1", contextWindow: 128_000 } },
+  }));
+
+  const headers = { cookie: await login(ctx.app) };
+  const detail = await ctx.app.inject({ url: "/api/providers/builtin/opencode", headers });
+  expect(detail.statusCode).toBe(200);
+  expect(detail.json().models).toEqual([{ id: "m1", api: "openai-completions", contextWindow: 128_000 }]);
+
+  rmSync(dataDir, { recursive: true });
+  const overview = await ctx.app.inject({ url: "/api/providers", headers });
+  expect(overview.statusCode).toBe(200);
+  expect(overview.json().builtinCatalog).toEqual({ available: false, reason: expect.any(String) });
+});
+
+it.each(["/api/providers/builtin", "/api/providers/builtin/opencode"])("%s 未登录返回 401", async (url) => {
+  const ctx = makeBuiltinContext();
+  const res = await ctx.app.inject({ url });
+  expect(res.statusCode).toBe(401);
+  expect(res.json().error.code).toBe("unauthorized");
 });

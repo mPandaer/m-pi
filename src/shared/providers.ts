@@ -120,6 +120,37 @@ export interface BackupInfo {
   modelCount: number | null;
 }
 
+export interface BuiltinCatalogSummary {
+  id: string;
+  name: string;
+  auth: Array<"apiKey" | "subscription">;
+  env?: string;
+  requires?: string[];
+  configured: boolean;
+  available: boolean;
+  modelCount: number;
+  fromStore?: boolean;
+}
+
+export interface BuiltinCatalogDetail {
+  id: string;
+  models: Array<{
+    id: string;
+    name?: string;
+    api: string;
+    contextWindow?: number;
+    maxTokens?: number;
+    input?: Array<"text" | "image">;
+    reasoning?: boolean;
+    thinkingLevels?: string[];
+    cost?: ModelCost;
+  }>;
+}
+
+export type BuiltinCatalogState =
+  | { available: true; generatedAt?: string; storeCheckedAt?: string; providers: BuiltinCatalogSummary[] }
+  | { available: false; reason: string };
+
 export interface ProvidersResponse {
   file: ProviderFileInfo;
   providers: ProviderConfig[];
@@ -128,6 +159,8 @@ export interface ProvidersResponse {
   /** 从 state 文件读，供重开页面后显示来源徽章。 */
   sources: ProviderSources;
   warnings?: string[];
+  /** 只含摘要；模型清单由详情端点返回。 */
+  builtinCatalog: BuiltinCatalogState;
 }
 
 export interface TakeoverPreview {

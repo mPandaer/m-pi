@@ -640,9 +640,12 @@ it("POST /api/providers/fetch-models 从已保存供应商读连接信息", asyn
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   const stub: ProviderService = {
     getOverview: async () => emptyOverview,
+    getBuiltinCatalog: async () => emptyOverview.builtinCatalog,
+    getBuiltinDetail: async () => null,
     getProvider: async (id) => (id === "relay" ? provider : null),
     getProviderNames: async () => new Map(),
     takeover: async (): Promise<TakeoverPreview> => ({ file, dropped: [], overrides: [] }),

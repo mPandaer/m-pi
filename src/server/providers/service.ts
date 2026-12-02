@@ -3,6 +3,8 @@ import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type {
   BackupInfo,
+  BuiltinCatalogDetail,
+  BuiltinCatalogState,
   BuiltinProviderWrite,
   ExternalProvider,
   ProviderConfig,
@@ -81,6 +83,8 @@ export interface TakeoverInput {
 
 export interface ProviderService {
   getOverview(): Promise<ProvidersResponse>;
+  getBuiltinCatalog(): Promise<BuiltinCatalogState>;
+  getBuiltinDetail(id: string): Promise<BuiltinCatalogDetail | null>;
   getProvider(id: string): Promise<ProviderConfig | null>;
   getProviderNames(): Promise<Map<string, string>>;
   takeover(input?: TakeoverInput): Promise<TakeoverPreview>;
@@ -193,6 +197,38 @@ async function loadAvailable(probe: ProviderProbe): Promise<AvailableModels> {
   } catch {
     return { available: null, warning: PROBE_WARNING };
   }
+}
+
+function visibleProviderIds(available: Set<string> | null): Set<string> {
+  const ids = new Set<string>();
+  for (const model of available ?? []) {
+    const slash = model.indexOf("/");
+    if (slash > 0 && slash < model.length - 1) ids.add(model.slice(0, slash));
+  }
+  return ids;
+}
+
+function summarizeBuiltinCatalog(
+  catalog: PiCatalogLoad,
+  fileProviderIds: ReadonlySet<string>,
+  available: Set<string> | null,
+): BuiltinCatalogState {
+  if (!catalog.available) return { available: false, reason: catalog.reason };
+  const visibleIds = visibleProviderIds(available);
+  return {
+    available: true,
+    generatedAt: catalog.generatedAt,
+    storeCheckedAt: catalog.storeCheckedAt,
+    providers: catalog.providers.map(({ id, fromStore, models }) => {
+      const { name, auth, env, requires } = builtinMeta(id);
+      return {
+        id, name, auth, env, requires, fromStore,
+        configured: fileProviderIds.has(id),
+        available: visibleIds.has(id),
+        modelCount: models.length,
+      };
+    }),
+  };
 }
 
 function externalProviders(
@@ -396,17 +432,13 @@ async function verifyReadback(
     available = null;
   }
 
-  const visibleProviderIds = new Set<string>();
-  for (const model of available ?? []) {
-    const slash = model.indexOf("/");
-    if (slash > 0 && slash < model.length - 1) visibleProviderIds.add(model.slice(0, slash));
-  }
+  const visibleIds = visibleProviderIds(available);
   const failures: string[] = [];
   const unresolved: string[] = [];
   const missing: string[] = [];
   for (const provider of written) {
     const providerMissing = provider.builtin
-      ? (visibleProviderIds.has(provider.id) ? [] : ["*"])
+      ? (visibleIds.has(provider.id) ? [] : ["*"])
       : provider.models.filter(
         (modelId) => available === null || !available.has(`${provider.id}/${modelId}`),
       );
@@ -448,29 +480,53 @@ export function createProviderService(options: ProviderServiceOptions): Provider
   /** 同一供应商同一时间只允许一个连通性测试。 */
   const inFlightTests = new Set<string>();
 
-  function loadBuiltinProviders(): ReadonlyMap<string, PiCatalogProvider> | undefined {
-    const catalog = options.builtinCatalog?.();
-    return catalog?.available ? new Map(catalog.providers.map((provider) => [provider.id, provider])) : undefined;
+  function loadBuiltinCatalog(): PiCatalogLoad {
+    return options.builtinCatalog?.() ?? { available: false, reason: "未配置 pi 内置目录读取器" };
+  }
+
+  function loadBuiltinProviders(catalog = loadBuiltinCatalog()): ReadonlyMap<string, PiCatalogProvider> | undefined {
+    return catalog.available ? new Map(catalog.providers.map((provider) => [provider.id, provider])) : undefined;
   }
 
   function readKinds(): Record<string, ProviderKind> {
     return getProviderKinds(readStateFile(statePath));
   }
 
+  async function getBuiltinCatalog(): Promise<BuiltinCatalogState> {
+    const catalog = loadBuiltinCatalog();
+    if (!catalog.available) return catalog;
+    const current = readCurrentFile(file, statePath);
+    const { available } = await loadAvailable(probe);
+    return summarizeBuiltinCatalog(catalog, new Set(Object.keys(providerEntries(current.contents?.parsed))), available);
+  }
+
+  async function getBuiltinDetail(id: string): Promise<BuiltinCatalogDetail | null> {
+    const catalog = loadBuiltinCatalog();
+    if (!catalog.available) return null;
+    const provider = catalog.providers.find((provider) => provider.id === id);
+    if (provider === undefined) return null;
+    return {
+      id,
+      models: provider.models.map(({ id, name, api, contextWindow, maxTokens, input, reasoning, thinkingLevels, cost }) => ({
+        id, name, api, contextWindow, maxTokens, input, reasoning, thinkingLevels, cost,
+      })),
+    };
+  }
+
   async function getOverview(): Promise<ProvidersResponse> {
     const current = readCurrentFile(file, statePath);
     const { available, warning } = await loadAvailable(probe);
+    const catalog = loadBuiltinCatalog();
+    const parsed = current.contents?.parsed;
+    const fileProviderIds = new Set(Object.keys(providerEntries(parsed)));
 
     let providers: ProviderConfig[] = [];
-    let fileProviderIds: ReadonlySet<string> = new Set<string>();
-    const parsed = current.contents?.parsed;
     if (parsed !== undefined && isRecord(parsed) && isRecord(parsed.providers)) {
       const managed = current.info.state === "managed" || current.info.state === "drift";
-      fileProviderIds = new Set(Object.keys(parsed.providers));
       providers = normalizeModelsFile(parsed, {
         managed,
         kinds: readKinds(),
-        builtinProviders: loadBuiltinProviders(),
+        builtinProviders: loadBuiltinProviders(catalog),
       }).providers;
     }
 
@@ -489,6 +545,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       external,
       backups: listBackupFiles(backupDir),
       sources,
+      builtinCatalog: summarizeBuiltinCatalog(catalog, fileProviderIds, available),
     };
     if (warning !== undefined) response.warnings = [warning];
     return response;
@@ -1205,6 +1262,8 @@ export function createProviderService(options: ProviderServiceOptions): Provider
 
   return {
     getOverview,
+    getBuiltinCatalog,
+    getBuiltinDetail,
     getProvider,
     getProviderNames,
     takeover,

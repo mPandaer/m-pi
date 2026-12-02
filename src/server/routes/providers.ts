@@ -205,6 +205,16 @@ export function registerProviderRoutes(app: FastifyInstance, deps: ProviderRoute
     return service.listBackups();
   });
 
+  app.get("/api/providers/builtin", async () => {
+    return service.getBuiltinCatalog();
+  });
+
+  app.get("/api/providers/builtin/:id", async (request) => {
+    const detail = await service.getBuiltinDetail(providerId(request.params));
+    if (detail === null) throw new HttpError(404, "builtin-unknown-provider", "内置供应商不存在");
+    return detail;
+  });
+
   app.post("/api/providers/fetch-models", async (request) => {
     const input = parseFetchModelsRequest(readBody(request.body));
     const resolved = await resolveFetchModelsRequest(input, service);

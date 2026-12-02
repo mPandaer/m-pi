@@ -218,6 +218,7 @@ it("unmanaged 接管先 dry-run，确认后再次写入", async () => {
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   const preview: TakeoverPreview = {
     file: unmanaged.file,
@@ -267,6 +268,7 @@ it("drift 覆盖提交完整供应商列表与 revision", async () => {
     external: [],
     backups: [],
     sources: { relay: { m1: { contextWindow: "models-dev" } } },
+    builtinCatalog: { available: false, reason: "test" },
   };
   const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
     jsonResponse({
@@ -301,6 +303,7 @@ it("解锁后改标识：保存新标识并选中改名后的供应商", async (
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   const renamedProvider: ProviderConfig = {
     ...initialProvider(),
@@ -529,6 +532,7 @@ it("保存后显示警告与受影响会话", async () => {
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input.url;
@@ -561,6 +565,7 @@ it("保存遇到 409 drift 时显示恢复条并保留草稿", async () => {
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   const drift: ProvidersResponse = {
     ...managed,
@@ -621,6 +626,7 @@ it("新建供应商遇到 drift 时保留草稿并可由「覆盖」提交", asy
     external: [],
     backups: [],
     sources: {},
+    builtinCatalog: { available: false, reason: "test" },
   };
   const drift: ProvidersResponse = {
     ...managed,
