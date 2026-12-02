@@ -10,8 +10,8 @@ const isWorkflowJob = ({ mode, parentWorkflowRunId }) => mode === "workflow" || 
 const jobModes = new Set(["single", "chain", "parallel", "workflow"]);
 const terminalJobStates = new Set(["complete", "failed", "partial", "paused", "stopped", "rejected"]);
 
-export function createSubagentRoster(options = {}) {
-  const now = options.now ?? Date.now;
+export function createSubagentRoster() {
+  let arrival = 0;
   const entries = new Map();
   const jobs = new Map();
   // null 表示该次运行已结束：pi-subagents 可能随后从 events.jsonl 再转发 started。
@@ -24,7 +24,7 @@ export function createSubagentRoster(options = {}) {
     const sameRun = previous?.childRunId === undefined || previous.childRunId === childRunId;
     entries.set(id, {
       info: { id, agent: agent.slice(0, MAX_NAME_LENGTH), ...(label == null ? {} : { label }) },
-      startedAt: (sameRun ? previous?.startedAt : undefined) ?? uncorrelated?.startedAt ?? now(),
+      arrival: (sameRun ? previous?.arrival : undefined) ?? uncorrelated?.arrival ?? ++arrival,
       childRunId,
     });
   }
@@ -105,13 +105,13 @@ export function createSubagentRoster(options = {}) {
     if (!isOptionalString(parentWorkflowRunId) || !Array.isArray(steps) ||
       !steps.every((step) => isNonEmptyString(step?.agent) && typeof step.status === "string" && isOptionalString(step.label))) return false;
 
-    const startedAtById = new Map(previous.map(({ info, startedAt }) => [info.id, startedAt]));
+    const arrivalById = new Map(previous.map(({ info, arrival }) => [info.id, arrival]));
     const projected = new Map();
     const add = (entryId, agent, label) => {
       if (!isId(entryId) || projected.has(entryId)) return;
       projected.set(entryId, {
         info: { id: entryId, agent: agent.slice(0, MAX_NAME_LENGTH), ...(label == null ? {} : { label }) },
-        startedAt: startedAtById.get(entryId) ?? now(),
+        arrival: arrivalById.get(entryId) ?? ++arrival,
       });
     };
     steps.forEach(({ agent, status, label }, index) => {
@@ -145,7 +145,7 @@ export function createSubagentRoster(options = {}) {
       for (const [id, job] of jobs) yield [id, job.asyncDir];
     },
     list: () => [...entries.values(), ...[...jobs.values()].flatMap((job) => job.entries)]
-      .sort((a, b) => a.startedAt - b.startedAt)
+      .sort((a, b) => a.arrival - b.arrival)
       .slice(-MAX_AGENTS)
       .map(({ info }) => ({ ...info })),
     clear() {

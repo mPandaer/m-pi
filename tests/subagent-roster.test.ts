@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { chipTexts } from "../client/src/lib/subagent-chips.js";
 import { createSubagentRoster } from "../extensions/subagent-roster.js";
 
@@ -90,8 +90,7 @@ it("child-status 名字依次取非空白的 agent、label、childId，截断到
 });
 
 it("超过 20 条丢最旧，重复 started 不改变先后", () => {
-  let now = 0;
-  const roster = createSubagentRoster({ now: () => now++ });
+  const roster = createSubagentRoster();
   const agent = "explorer".repeat(6);
   const entries = Array.from({ length: 25 }, (_, i) => ({ id: `r${i}`, agent, status: "started" }));
   entries.forEach(roster.applyLifecycle);
@@ -138,8 +137,7 @@ it("chain 只显示当前运行步", () => {
 });
 
 it("parallel 整组显示，与前台共用上限，重复读取不把旧步骤移到最新", () => {
-  let now = 0;
-  const roster = createSubagentRoster({ now: () => now++ });
+  const roster = createSubagentRoster();
   const longName = "reviewer".repeat(6);
   const status = { mode: "parallel", state: "running", steps: [runningStep, { ...runningStep, agent: longName }] };
   roster.beginJob({ id: "job", asyncDir: "/tmp/job" });
@@ -153,6 +151,36 @@ it("parallel 整组显示，与前台共用上限，重复读取不把旧步骤�
     { id: "job:1", agent: longName.slice(0, 40) },
     ...lifecycle.map(({ id, agent }) => ({ id, agent })),
   ]);
+});
+
+it.each([100, 50])("后台步骤虽启动较早，较晚到达仍保留在末尾（插入时钟 %s）", (laterTime) => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+  try {
+    const roster = createSubagentRoster();
+    const foreground = Array.from({ length: 20 }, (_, i) => ({ id: `fg${i}`, agent: "explorer" }));
+    for (const agent of foreground) roster.applyLifecycle({ ...agent, status: "started" });
+    clock.mockReturnValue(laterTime);
+    roster.beginJob({ id: "job", asyncDir: "/tmp/job" });
+    roster.refreshJob("job", { mode: "single", state: "running", steps: [{ ...runningStep, startedAt: 25 }] });
+    expect(roster.list()).toEqual([...foreground.slice(1), { id: "job:0", agent: "explorer" }]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("同一毫秒中后台、工作流与前台条目仍按到达顺序排列", () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+  try {
+    const roster = createSubagentRoster();
+    roster.applyLifecycle({ id: "fg1", agent: "planner", status: "started" });
+    roster.beginJob({ id: "job", asyncDir: "/tmp/job" });
+    roster.refreshJob("job", { mode: "single", state: "running", steps: [runningStep] });
+    roster.applyChildStatus({ runId: "workflow", childId: "review", workflowKey: "review", agent: "reviewer", status: "started" });
+    roster.applyLifecycle({ id: "fg2", agent: "builder", status: "started" });
+    expect(roster.list().map(({ id }) => id)).toEqual(["fg1", "job:0", "workflow:review", "fg2"]);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it("普通并行作业的 stopping 和 stopped 不重复或补报步骤", () => {
@@ -169,8 +197,7 @@ it("普通并行作业的 stopping 和 stopped 不重复或补报步骤", () => 
 });
 
 it("嵌套委托与普通步骤共用上限，重复嵌套 id 不占额外名额", () => {
-  let now = 0;
-  const roster = createSubagentRoster({ now: () => now++ });
+  const roster = createSubagentRoster();
   const children = Array.from({ length: 20 }, (_, i) => ({ id: `child-${i}`, agent: "explorer", state: "running" }));
   const status = { mode: "single", state: "running", steps: [runningStep], nestedChildren: [...children, children[0]] };
   roster.beginJob({ id: "job", asyncDir: "/tmp/job" });

@@ -48,7 +48,7 @@
 | 工作流子代理 | 带 `workflowKey` 的 `subagent:child-status` | 异步工作流的每个步骤 | 优先非空白的 `agent`，其次 `label`、`childId`；`label` 单独保留 |
 | 后台作业 | `async-started`、`async-complete`、`jobs-changed` | `async: true` 的 single/chain/parallel | 作业 `status.json` 里 `status: "running"` 的步骤 |
 
-- 记录形状 `{ id, agent, label?, startedAt }`；`id` 分别是 lifecycle 的 `id`、`${runId}:${workflowKey}`、`${jobId}:${stepIndex}`。
+- 展示记录为 `{ id, agent, label? }`；`id` 分别是 lifecycle 的 `id`、`${runId}:${workflowKey}`、`${jobId}:${stepIndex}`。各来源共用会话名单内单调递增的到达序号；首次加入分配，重复公告、同一委托的来源归并和状态重读保留原序号。排序和超限时丢弃最早条目都只用序号，不用时钟。
 - 工作流子代理只按 `child-status` 记录：`started`/`stopping` 视为运行中，`stopped` 移除。带 `parentWorkflowRunId` 或 `mode: "workflow"` 的作业不再从 `status.json` 派生 chip，避免与工作流子代理重复计数。
 - 后台作业：`async-started` 记下 `id`、`asyncDir`、`mode`、`agent`；`jobs-changed`（250ms 合并）与作业运行期间每秒最多一次时重读 `status.json`，把 `steps[]` 中 `status: "running"` 的条目转成 chip（chain 因此只显示当前步，parallel 显示整组）。`async-complete`、作业进入终态或进程关闭时整条移除。
 - 后台作业的 `nestedChildren`（及各层 `children`）来自同一份 `status.json`，递归展平；只显示有 `id` 和 `agent`、且 `state` 为 `running` 的委托。用 `${jobId}:nested:${id}` 去重，与普通步骤共用名单上限，作业结束时一同清空；不另读产物补全缺失的嵌套信息。
