@@ -712,3 +712,23 @@ Expected: 成功产出 `dist/`
 git add AGENTS.md docs/superpowers/specs/2026-12-02-m-pi-mobile-shell-and-session-selection-design.md
 git commit -m "docs: 记录移动端固定壳与两个选择修复"
 ```
+
+---
+
+### Task 9: 新建会话立即选中（回归修复）
+
+**Context:** Task 8 的全量 e2e 在 13 个既有用例上失败：首次加载默认选中后，登录即已打开一个会话，`newSession()` 只等输入框可见就返回（旧会话的输入框一直可见），后续 prompt 发进了旧会话；同时 `createSession` 先 `await loadLists()` 再 `selectSession`，这段时间界面仍停在旧会话。
+
+**Files:**
+- Modify: `client/src/store/app.ts`（`createSession` 的选中时序）
+- Modify: `e2e/helpers/workspace.ts`（`newSession` 等新会话真正被选中）
+- Test: `tests/client/app-store.test.ts`、既有 e2e
+
+**Interfaces:**
+- Consumes: `optimisticIds` / `addSession` / `selectSession`（Task 4/5）。
+- Produces: `newSession(page)` 返回时，新会话已选中且聊天区显示空会话占位。
+
+- [ ] **Step 1: 单测（先红）** —— `createSession` 在 `loadLists` 尚未 resolve 时就已经把新会话设为选中，并写入 localStorage。
+- [ ] **Step 2: 实现** —— `createSession`：POST 成功后先 `addSession` + `selectSession`，再 `await loadLists()`；`loadLists` 的合并与选中逻辑不变。
+- [ ] **Step 3: e2e helper** —— `newSession()` 记录点击前的 `localStorage["m-pi.selectedSessionId"]`，点击后轮询到选择变成新值、且聊天区出现「开始新的对话」，再返回。
+- [ ] **Step 4: 验证** —— `NODE_ENV=production npm run build:client && npx playwright test e2e/commands.spec.ts e2e/idea-dark.spec.ts e2e/protocol.spec.ts e2e/protocol-throttle.spec.ts`；全绿后重跑 Task 8 的完整矩阵。
