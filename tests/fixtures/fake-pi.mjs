@@ -179,7 +179,23 @@ if (socket) {
       return {};
     }
   };
-  socket.write(JSON.stringify({ version: 1, status: sample().status ?? "idle" }) + "\n");
+  const frame = (status, agents, id) => JSON.stringify({ version: 1, id, status, agents: Array.isArray(agents) ? agents : [] });
+  const sampleFrame = () => {
+    const { status, agents } = sample();
+    return frame(status ?? "idle", agents);
+  };
+  let lastFrame = sampleFrame();
+  socket.write(lastFrame + "\n");
+  if (scenario.livenessIntervalMs > 0) {
+    const timer = setInterval(() => {
+      const nextFrame = sampleFrame();
+      if (nextFrame === lastFrame || socket.destroyed) return;
+      lastFrame = nextFrame;
+      socket.write(nextFrame + "\n");
+    }, scenario.livenessIntervalMs);
+    timer.unref();
+    socket.once("close", () => clearInterval(timer));
+  }
   let input = "";
   socket.setEncoding("utf8").on("data", (chunk) => {
     input += chunk;
@@ -187,10 +203,10 @@ if (socket) {
     input = lines.pop();
     for (const line of lines) {
       const { id } = JSON.parse(line);
-      const { status = "idle", reply = status, delay = 0 } = sample();
+      const { status = "idle", agents, reply = status, delay = 0 } = sample();
       if (scenario.livenessCallsFile) appendFileSync(scenario.livenessCallsFile, "probe\n");
       if (reply === "missing") continue;
-      const respond = () => socket.write(JSON.stringify({ version: 1, id, status: reply }) + "\n");
+      const respond = () => socket.write(frame(reply, agents, id) + "\n");
       if (delay > 0) setTimeout(respond, delay);
       else respond();
     }

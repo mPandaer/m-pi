@@ -630,12 +630,12 @@ it("空闲超时的会话即使未超过上限也会关闭，运行中的不关"
   }
 });
 
-function backgroundContext(managerOptions: Record<string, unknown> = {}) {
+function backgroundContext(managerOptions: Record<string, unknown> = {}, livenessIntervalMs = 0) {
   const fixtureDir = mkdtempSync(join(tmpdir(), "m-pi-liveness-"));
   const livenessFile = join(fixtureDir, "state.json");
   const livenessCallsFile = join(fixtureDir, "calls.log");
   const ctx = context({
-    scenario: { livenessFile, livenessCallsFile, state: { sessionFile: join(fixtureDir, "s.jsonl") } },
+    scenario: { livenessFile, livenessCallsFile, livenessIntervalMs, state: { sessionFile: join(fixtureDir, "s.jsonl") } },
     managerOptions: { sweepIntervalMs: 0, ...managerOptions },
   });
   return {
@@ -650,6 +650,42 @@ function backgroundContext(managerOptions: Record<string, unknown> = {}) {
     },
   };
 }
+
+it("名单随 state.patch 推送，进程退出后清空", async () => {
+  const ctx = backgroundContext({}, 50);
+  const patches: Partial<SessionState>[] = [];
+  const unsubscribe = ctx.manager.subscribe((event) => {
+    if (event.type !== "ops") return;
+    for (const op of event.ops) {
+      if (op.op === "state.patch") patches.push(op.state);
+    }
+  });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const agents = [{ id: "a1", agent: "explorer" }, { id: "a2", agent: "reviewer" }];
+    ctx.setWork({ [id]: { status: "idle", agents } });
+    await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual(agents));
+    expect(patches.at(-1)?.subagents).toEqual(agents);
+
+    ctx.setWork({ [id]: { status: "idle", agents: [] } });
+    await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual([]));
+    expect(patches.at(-1)?.subagents).toEqual([]);
+
+    // 持久化会话，并让进程在名单非空时退出，验证关闭本身可以清空名单。
+    await ctx.manager.prompt(id, "保留会话");
+    ctx.setWork({ [id]: { status: "idle", agents } });
+    await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual(agents));
+    await ctx.manager.closeSession(id);
+    expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual([]);
+    expect(patches.at(-1)?.subagents).toEqual([]);
+
+    ctx.setWork({});
+    expect((await ctx.manager.open(id)).state.subagents).toEqual([]);
+  } finally {
+    unsubscribe();
+    await ctx.cleanup();
+  }
+});
 
 it("后台工作结束后重新累计空闲时间", async () => {
   let now = NOW;

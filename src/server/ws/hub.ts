@@ -48,7 +48,7 @@ interface ConnectionState {
   invalidations: Map<number, Invalidation>;
   nextInvalidation: number;
   lastSummaryAt: Map<string, number>;
-  latestSummary: Map<string, Omit<SessionState, "contextUsage">>;
+  latestSummary: Map<string, Omit<SessionState, "contextUsage" | "subagents">>;
   summaryTimer?: ReturnType<typeof setTimeout>;
   flushTimer?: ReturnType<typeof setInterval>;
   outbound: OutboundQueue;
@@ -180,8 +180,8 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
 
   /** 侧栏摘要最多 10Hz：首个事件立即发，余下的在一个 100ms 窗口里合并。 */
   function sendSummary(state: ConnectionState, sessionId: string, sessionState: SessionState): void {
-    // 上下文占用只属于会话视图，不进 10Hz 的侧栏摘要，避免每次摘要多传一份统计。
-    const { contextUsage: _contextUsage, ...summary } = sessionState;
+    // 上下文占用与子代理名单只属于会话视图，不进侧栏摘要。
+    const { contextUsage: _contextUsage, subagents: _subagents, ...summary } = sessionState;
     state.latestSummary.set(sessionId, summary);
     const now = Date.now();
     const last = state.lastSummaryAt.get(sessionId) ?? 0;

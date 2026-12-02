@@ -65,5 +65,5 @@ test.each<Fd3>(["missing", "file", "pipe"])("假 pi 的 FD 3 为 %s 时仍响应
   expect(result.status, result.stderr).toBe(0);
   expect(result.stderr).toBe("");
   expect(JSON.parse(result.stdout)).toMatchObject({ id: 1, type: "response", command: "get_state", success: true });
-  if (fd3 === "pipe") expect(JSON.parse(result.output[3])).toEqual(idleFrame);
+  if (fd3 === "pipe") expect(JSON.parse(result.output[3])).toEqual({ version: 1, status: "idle", agents: [] });
 });
