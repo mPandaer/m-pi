@@ -7,8 +7,8 @@ const isNonEmptyString = (value) => typeof value === "string" && value.length > 
 const isId = (value) => isNonEmptyString(value) && value.length <= MAX_ID_LENGTH;
 const isOptionalString = (value) => value == null || typeof value === "string";
 const isWorkflowJob = ({ mode, parentWorkflowRunId }) => mode === "workflow" || isNonEmptyString(parentWorkflowRunId);
-const backgroundJobModes = new Set(["single", "chain", "parallel"]);
-const terminalJobStates = new Set(["complete", "completed", "failed", "partial", "paused", "stopped", "rejected"]);
+const jobModes = new Set(["single", "chain", "parallel", "workflow"]);
+const terminalJobStates = new Set(["complete", "failed", "partial", "paused", "stopped", "rejected"]);
 
 export function createSubagentRoster(options = {}) {
   const now = options.now ?? Date.now;
@@ -94,12 +94,13 @@ export function createSubagentRoster(options = {}) {
     job.entries = [];
     if (payload === null || typeof payload !== "object") return false;
     const { mode, state, steps, parentWorkflowRunId } = payload;
-    if (isWorkflowJob(payload) || terminalJobStates.has(state)) {
+    const terminal = terminalJobStates.has(state);
+    if (!jobModes.has(mode) || (state !== "running" && state !== "queued" && !terminal)) return false;
+    if (isWorkflowJob(payload) || terminal) {
       endJob(id);
       return;
     }
-    if ((mode !== undefined && !backgroundJobModes.has(mode)) || !isOptionalString(parentWorkflowRunId) ||
-      (state !== undefined && state !== "running" && state !== "queued") || !Array.isArray(steps) ||
+    if (!isOptionalString(parentWorkflowRunId) || !Array.isArray(steps) ||
       !steps.every((step) => isNonEmptyString(step?.agent) && typeof step.status === "string" && isOptionalString(step.label))) return false;
 
     const startedAtById = new Map(previous.map(({ info, startedAt }) => [info.id, startedAt]));

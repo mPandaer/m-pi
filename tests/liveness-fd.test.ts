@@ -183,6 +183,36 @@ test("helper 从 status.json 上报后台作业，损坏时清空，async-comple
   ]);
 });
 
+test.each(["state", "mode"])("helper 清除缺少 %s 的 status.json 条目并只记一行 stderr", (missingField) => {
+  const result = runPi(["--input-type=module", "-e", helperScript + `
+    import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+    import { tmpdir } from "node:os";
+    import { join } from "node:path";
+    import { setTimeout as delay } from "node:timers/promises";
+    await new Promise(setImmediate);
+    const asyncDir = mkdtempSync(join(tmpdir(), "m-pi-job-"));
+    const statusFile = join(asyncDir, "status.json");
+    const status = { mode: "chain", state: "running", steps: [{ agent: "explorer", status: "running" }] };
+    try {
+      writeFileSync(statusFile, JSON.stringify(status));
+      emit("subagent:async-started", { id: "job", asyncDir, mode: "chain", agent: "explorer" });
+      delete status[${JSON.stringify(missingField)}];
+      writeFileSync(statusFile, JSON.stringify(status));
+      emit("subagent:jobs-changed", { version: 1 });
+      await delay(1150);
+      handlers.get("session_shutdown")();
+    } finally {
+      rmSync(asyncDir, { recursive: true, force: true });
+    }
+  `], "pipe");
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  const frames = result.output[3].trim().split("\n").map((line) => JSON.parse(line));
+  expect(frames[1]).toEqual({ ...idleFrame, status: "busy", agents: [{ id: "job:0", agent: "explorer" }] });
+  expect(frames.at(-2)).toEqual(idleFrame);
+  expect(result.stderr.trim()).toBe("[m-pi] 无效的后台作业 status.json（job）");
+});
+
 test("helper 的探针回复和异步忙碌提示携带同一份名单", async () => {
   const child = spawn(process.execPath, ["--input-type=module", "-e", helperScript + `
     await new Promise(setImmediate);

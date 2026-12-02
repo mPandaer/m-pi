@@ -115,10 +115,11 @@ it("single 作业按 running 步骤产生 chip", () => {
 it("chain 只显示当前运行步", () => {
   const roster = createSubagentRoster();
   roster.beginJob({ id: "job", asyncDir: "/tmp/job" });
-  roster.refreshJob("job", { mode: "chain", steps: [runningStep, { agent: "reviewer", status: "pending" }] });
+  roster.refreshJob("job", { mode: "chain", state: "running", steps: [runningStep, { agent: "reviewer", status: "pending" }] });
   expect(roster.list()).toEqual([{ id: "job:0", agent: "explorer" }]);
   roster.refreshJob("job", {
     mode: "chain",
+    state: "running",
     steps: [{ ...runningStep, status: "completed" }, { agent: "reviewer", status: "running", label: "复查" }],
   });
   expect(roster.list()).toEqual([{ id: "job:1", agent: "reviewer", label: "复查" }]);
@@ -128,7 +129,7 @@ it("parallel 整组显示，与前台共用上限，重复读取不把旧步骤�
   let now = 0;
   const roster = createSubagentRoster({ now: () => now++ });
   const longName = "reviewer".repeat(6);
-  const status = { mode: "parallel", steps: [runningStep, { ...runningStep, agent: longName }] };
+  const status = { mode: "parallel", state: "running", steps: [runningStep, { ...runningStep, agent: longName }] };
   roster.beginJob({ id: "job", asyncDir: "/tmp/job" });
   roster.refreshJob("job", status);
   expect(roster.list()).toEqual([{ id: "job:0", agent: "explorer" }, { id: "job:1", agent: longName.slice(0, 40) }]);
@@ -142,20 +143,38 @@ it("parallel 整组显示，与前台共用上限，重复读取不把旧步骤�
   ]);
 });
 
-it.each([
-  { state: "completed", steps: [runningStep] },
-  { state: "complete", steps: [runningStep] },
-  { steps: [runningStep, { agent: 42, status: "running" }] },
-  null,
-])("终态或损坏的 status 清掉该作业的 chip：%j", (payload) => {
+it.each(["complete", "failed", "partial", "paused", "stopped", "rejected"])("终态 %s 结束作业", (state) => {
   const roster = createSubagentRoster();
+  const status = { mode: "single", state: "running", steps: [runningStep] };
+  roster.beginJob({ id: "job", asyncDir: "/tmp/job" });
+  roster.refreshJob("job", status);
+  expect(roster.list()).toHaveLength(1);
+  expect(roster.refreshJob("job", { ...status, state })).not.toBe(false);
+  roster.refreshJob("job", status);
+  expect(roster.list()).toEqual([]);
+});
+
+it.each([
+  { mode: "chain", steps: [runningStep] },
+  { state: "running", steps: [runningStep] },
+  { mode: "workflow", steps: [runningStep] },
+  { state: "complete", steps: [runningStep] },
+  { mode: "unknown", state: "running", steps: [runningStep] },
+  { mode: "chain", state: "completed", steps: [runningStep] },
+  { mode: "chain", state: "running", steps: [runningStep, { agent: 42, status: "running" }] },
+  null,
+])("无法识别的 status 只清掉该作业的 chip：%j", (payload) => {
+  const roster = createSubagentRoster();
+  const status = { mode: "chain", state: "running", steps: [runningStep] };
   for (const id of ["job", "other"]) {
     roster.beginJob({ id, asyncDir: `/tmp/${id}` });
-    roster.refreshJob(id, { mode: "single", state: "running", steps: [runningStep] });
+    roster.refreshJob(id, status);
   }
   expect(roster.list()).toHaveLength(2);
-  roster.refreshJob("job", payload);
+  expect(roster.refreshJob("job", payload)).toBe(false);
   expect(roster.list()).toEqual([{ id: "other:0", agent: "explorer" }]);
+  roster.refreshJob("job", status);
+  expect(roster.list()).toHaveLength(2);
 });
 
 it.each([{ mode: "workflow" }, { mode: "single", parentWorkflowRunId: "workflow-1" }])("工作流作业不从 status 产生 chip：%j", (workflow) => {
