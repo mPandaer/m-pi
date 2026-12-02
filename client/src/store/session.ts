@@ -765,7 +765,10 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         if (!getSocket().send({ type: "closeSession", sessionId })) return false;
         const app = useAppStore.getState();
         // sessionsChanged 不带会话 id，不能确认这次关闭；保留标记，直到有确切证据。
-        if (app.optimisticIds.includes(sessionId)) app.invalidateListReads();
+        if (app.optimisticIds.includes(sessionId)) {
+          app.invalidateListReads();
+          void refreshLists();
+        }
         return true;
       },
 

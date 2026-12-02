@@ -132,35 +132,42 @@ it("服务端出现同 id 后摘掉乐观标记", async () => {
   expect(useAppStore.getState().optimisticIds).toEqual([]);
 });
 
-it("关闭请求使早于关闭的列表响应失效，即使后续刷新尚未完成", async () => {
+it("关闭请求被拒绝时，旧列表不能写回，但替代刷新可以读取已落库会话", async () => {
   const local = summary("s-new", "2026-12-02T00:00:00.000Z");
   const saved = { ...local, sessionFile: "/p/a/s-new.jsonl", title: "服务端标题" };
   useAppStore.getState().addSession(local);
   useAppStore.getState().selectSession(local.id);
 
   let finishOldRead!: () => void;
+  let finishReplacement!: () => void;
   const oldProjects = new Promise<void>((resolve) => { finishOldRead = resolve; });
-  let persist = false;
+  const replacementProjects = new Promise<void>((resolve) => { finishReplacement = resolve; });
+  let projectReads = 0;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    if (url === "/api/sessions") return Response.json({ sessions: persist ? [saved] : [] });
-    if (!persist) await oldProjects;
+    if (url === "/api/sessions") return Response.json({ sessions: [saved] });
+    await (projectReads++ === 0 ? oldProjects : replacementProjects);
     return Response.json({ projects: [] });
   }));
   const oldRead = useAppStore.getState().loadLists();
   const send = vi.fn(() => true);
   const store = createSessionStore({ createSocket: () => ({ send, connect: vi.fn(), close: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn() }) });
-  expect(store.getState().closeSession(local.id)).toBe(true);
-  expect(send).toHaveBeenCalledWith({ type: "closeSession", sessionId: local.id });
-  persist = true;
-  finishOldRead();
-  await oldRead;
-  expect(useAppStore.getState().initialSelectionResolved).toBe(false);
-  expect(useAppStore.getState().optimisticIds).toEqual([local.id]);
-  expect(useAppStore.getState().sessions).toEqual([local]);
-  expect(useAppStore.getState().selectedSessionId).toBe(local.id);
-  expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(local.id);
+  try {
+    expect(store.getState().closeSession(local.id)).toBe(true);
+    expect(send).toHaveBeenCalledWith({ type: "closeSession", sessionId: local.id });
+    store.getState().handleMessage({ type: "error", code: "internal", sessionId: local.id, message: "pi 进程未能退出" });
+    expect(store.getState().error).toBe("pi 进程未能退出");
 
-  store.getState().handleMessage({ type: "sessionsChanged" });
+    finishOldRead();
+    await oldRead;
+    expect(useAppStore.getState().initialSelectionResolved).toBe(false);
+    expect(useAppStore.getState().optimisticIds).toEqual([local.id]);
+    expect(useAppStore.getState().sessions).toEqual([local]);
+    expect(useAppStore.getState().selectedSessionId).toBe(local.id);
+    expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(local.id);
+  } finally {
+    finishOldRead();
+    finishReplacement();
+  }
   await vi.waitFor(() => expect(useAppStore.getState().sessions).toEqual([saved]));
   expect(useAppStore.getState().optimisticIds).toEqual([]);
   expect(useAppStore.getState().selectedSessionId).toBe(local.id);
@@ -183,20 +190,40 @@ it.each(["internal", "session-not-found"] as const)("关闭或打开失败（%s�
   expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(draft.id);
 });
 
-it.each([204, 404])("DELETE 返回 %i 时直接移除该行和选择，不等待刷新", async (status) => {
+it.each([204, 404])("DELETE 返回 %i 时立即移除该行和选择，刷新失败也不应用旧列表", async (status) => {
   const session = summary("s-test", "2026-12-02T00:00:00.000Z");
   const deleteResponse = status === 204
     ? new Response(null, { status })
     : Response.json({ error: { code: "not-found", message: "会话不存在" } }, { status });
+  const saved = { ...session, sessionFile: "/p/a/s-test.jsonl" };
   if (status === 404) useAppStore.getState().addSession(session);
-  else useAppStore.setState({ sessions: [session] });
+  else useAppStore.setState({ sessions: [saved] });
   useAppStore.getState().selectSession(session.id);
-  const fetch = stubLists([], deleteResponse);
 
-  await expect(useAppStore.getState().removeSession(session.id)).resolves.toBeUndefined();
-  expect(fetch).toHaveBeenCalledTimes(1);
-  expect(useAppStore.getState().optimisticIds).toEqual([]);
+  let finishOldRead!: (response: Response) => void;
+  const oldSessions = new Promise<Response>((resolve) => { finishOldRead = resolve; });
+  let sessionReads = 0;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") return deleteResponse;
+    if (url === "/api/projects") return Response.json({ projects: [] });
+    if (sessionReads++ === 0) return oldSessions;
+    return Response.json({ error: { code: "internal" } }, { status: 500 });
+  }));
+  const oldRead = useAppStore.getState().loadLists();
+  try {
+    await expect(useAppStore.getState().removeSession(session.id)).resolves.toBeUndefined();
+    expect(useAppStore.getState().optimisticIds).toEqual([]);
+    expect(useAppStore.getState().sessions).toEqual([]);
+    expect(useAppStore.getState().selectedSessionId).toBeNull();
+    expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBeNull();
+
+    await expect(useAppStore.getState().loadLists()).rejects.toMatchObject({ status: 500 });
+  } finally {
+    finishOldRead(Response.json({ sessions: status === 204 ? [saved] : [] }));
+    await oldRead;
+  }
   expect(useAppStore.getState().sessions).toEqual([]);
+  expect(useAppStore.getState().initialSelectionResolved).toBe(false);
   expect(useAppStore.getState().selectedSessionId).toBeNull();
   expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBeNull();
 });

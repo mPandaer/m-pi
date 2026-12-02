@@ -3,6 +3,7 @@ import { ApiError, api } from "../lib/api.js";
 import type { Project, SessionSummary } from "@shared/types.js";
 
 const SELECTED_SESSION_KEY = "m-pi.selectedSessionId";
+const CREATE_SESSION_TIMEOUT_MS = 15_000;
 
 let listRequestGeneration = 0;
 let appliedListGeneration = 0;
@@ -214,13 +215,19 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   async createSession(projectPath) {
     if (get().creatingSession) throw new Error("正在新建会话");
     set({ creatingSession: true });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), CREATE_SESSION_TIMEOUT_MS);
     let session: SessionSummary;
     try {
-      ({ session } = await api<{ session: SessionSummary }>("POST", "/api/sessions", { projectPath }));
+      ({ session } = await api<{ session: SessionSummary }>("POST", "/api/sessions", { projectPath }, controller.signal));
       // 空会话在首次 prompt 前不落库，先乐观加入列表，让选中项在刷新时保留。
       get().addSession(session);
       get().selectSession(session.id);
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error("新建会话超时");
+      throw error;
     } finally {
+      clearTimeout(timeout);
       set({ creatingSession: false });
     }
     try {
@@ -244,6 +251,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       if (!(error instanceof ApiError && error.status === 404 && error.code === "not-found"
         && get().optimisticIds.includes(id))) throw error;
     }
+    get().invalidateListReads();
     set(removeConfirmedSessionRows(get(), new Set([id])));
   },
 }));

@@ -314,6 +314,59 @@ it.each([201, 500])("新建会话 POST 等待时不能向旧会话发送消息�
   }
 });
 
+it("新建会话 POST 超时才解除重连后仍保留的发送限制", async () => {
+  vi.useFakeTimers();
+  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: SESSION.id });
+  let signal: AbortSignal | null | undefined;
+  let rejectPost!: (error: unknown) => void;
+  const post = new Promise<Response>((_, reject) => { rejectPost = reject; });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (url !== "/api/sessions" || init?.method !== "POST") return Response.json({ models: [] });
+    signal = init.signal;
+    signal?.addEventListener("abort", () => rejectPost(signal?.reason), { once: true });
+    return post;
+  });
+  try {
+    render(<AppShell />);
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => {
+      socket.emitOpen();
+      setVisibleView(makeSnapshot());
+    });
+    const input = screen.getByRole("textbox", { name: "输入消息" });
+    const send = screen.getByRole("button", { name: "发送" });
+    fireEvent.change(input, { target: { value: "旧会话的草稿" } });
+    expect(send).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "在 a 中新建会话" }));
+    expect(send).toBeDisabled();
+
+    act(() => socket.onclose?.());
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const reconnected = FakeWebSocket.instances[1]!;
+    act(() => {
+      reconnected.emitOpen();
+      reconnected.onmessage?.({ data: JSON.stringify({ type: "subscribed", sessionId: SESSION.id, revision: 1 }) });
+    });
+    expect(useSessionStore.getState().views.get(SESSION.id)?.status).toBe("synced");
+    expect(useAppStore.getState().creatingSession).toBe(true);
+    expect(send).toBeDisabled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(19_500); });
+    expect(useAppStore.getState().creatingSession).toBe(false);
+    expect(signal?.aborted).toBe(true);
+    expect(screen.getByRole("alert")).toHaveTextContent("新建会话超时");
+    expect(input).toHaveValue("旧会话的草稿");
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    expect(reconnected.sent.map((message) => JSON.parse(message))).toContainEqual(
+      expect.objectContaining({ type: "prompt", sessionId: SESSION.id, text: "旧会话的草稿" }),
+    );
+  } finally {
+    await act(async () => rejectPost(new Error("测试结束")));
+    vi.useRealTimers();
+  }
+});
+
 it.each(["header", "sidebar"])("%s 关闭进程等待结果期间保留乐观行和选择", async (source) => {
   useAppStore.setState({ projects: [PROJECT] });
   useAppStore.getState().addSession({ ...SESSION, sessionFile: null });
