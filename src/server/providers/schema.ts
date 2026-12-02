@@ -434,10 +434,21 @@ export function slugifyProviderName(name: string): string {
     .slice(0, PROVIDER_ID_MAX_LENGTH);
 }
 
+/** 自定义标识不能占用已登记或由 pi 内置目录确认的标识。 */
+export function isBuiltinIdForCustomValidation(
+  id: string,
+  kinds: Readonly<Record<string, ProviderKind>> | undefined,
+  builtinProviders: ReadonlyMap<string, PiCatalogProvider> | undefined,
+): boolean {
+  return (kinds !== undefined && Object.hasOwn(kinds, id) && kinds[id] === "builtin")
+    || Object.hasOwn(BUILTIN_META, id) || builtinProviders?.has(id) === true;
+}
+
 export interface ValidateProviderOptions {
   reservedIds: ReadonlySet<string>;
   existingIds: ReadonlySet<string>;
   currentId?: string;
+  kinds?: Readonly<Record<string, ProviderKind>>;
   builtinProviders?: ReadonlyMap<string, PiCatalogProvider>;
   /** 更新时忽略请求的目录字段；只使用原文件上的值。 */
   updatingBuiltin?: boolean;
@@ -518,7 +529,7 @@ function validateProviderId(
     return;
   }
   if (provider.kind !== "builtin") {
-    if (Object.hasOwn(BUILTIN_META, id) || options.builtinProviders?.has(id)) {
+    if (isBuiltinIdForCustomValidation(id, options.kinds, options.builtinProviders)) {
       error("id", "该标识属于 pi 内置供应商，请用「添加内置供应商」");
       return;
     }

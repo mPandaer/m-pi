@@ -1179,11 +1179,78 @@ it("还原失败仅在原文件确实不存在时删除尝试写入的文件", a
   expect(existsSync(file)).toBe(false);
 });
 
-it("接管归一化后消失的内置条目按整条移除处理", async () => {
-  const service = makeService({ fileText: JSON.stringify({ providers: { opencode: null } }),
-    builtinCatalog: () => opencodeCatalog() });
+it("接管及试运行都拒绝格式无效的内置条目而不改动文件", async () => {
+  const original = JSON.stringify({ providers: { opencode: null } });
+  const service = makeService({ fileText: original, builtinCatalog: () => opencodeCatalog() });
+  for (const dryRun of [true, false]) {
+    await expect(service.takeover({ dryRun })).rejects.toMatchObject({
+      statusCode: 422, code: "file-invalid", message: expect.stringContaining("opencode"),
+    });
+  }
+  expect(readFileSync(file, "utf8")).toBe(original);
+  expect(existsSync(providersStatePath(config))).toBe(false);
+  expect(await service.listBackups()).toEqual([]);
+});
+
+it.each([[null], [[]]])("还原拒绝备份中的非对象内置条目 %j，不改动文件或状态", async (entry) => {
+  const candidate = JSON.stringify({ providers: { opencode: entry } });
+  const current = JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: { baseUrl: "https://proxy.example/v1" } } });
+  const service = makeService({ fileText: candidate, builtinCatalog: () => opencodeCatalog() });
+  const backup = backupCurrentFile();
+  writeFileSync(file, current);
+  const path = providersStatePath(config);
+  const state = readStateFile(path);
+  setFileRecord(state, file, { lastWrittenHash: hashText(current), lastWrittenAt: "2026-12-02T00:00:00Z" });
+  writeStateFileAtomic(path, state);
+  const before = readFileSync(path);
+  await expect(service.restore(backup)).rejects.toMatchObject({
+    statusCode: 422, code: "file-invalid", message: expect.stringContaining("opencode"),
+  });
+  expect(readFileSync(file, "utf8")).toBe(current);
+  expect(readFileSync(path)).toEqual(before);
+  expect((await service.listBackups()).map(({ name }) => name)).toEqual([backup]);
+});
+
+it("还原使用有效备份修复格式无效的内置条目并返回新文件指纹", async () => {
+  const candidate = JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: { baseUrl: "https://proxy.example/v1" } } });
+  const service = makeService({ fileText: candidate, builtinCatalog: () => opencodeCatalog(), probe: opencodeProbe });
+  const backup = backupCurrentFile();
+  writeFileSync(file, JSON.stringify({ providers: { opencode: null } }));
+  const overview = await service.restore(backup);
+  const restored = readFileSync(file, "utf8");
+  expect(restored).toBe(candidate);
+  expect(overview.file).toMatchObject({ state: "managed", revision: hashText(restored) });
+});
+
+it.each(["目录", "状态"])("自定义创建与%s独有的内置 id 重名时仍提示添加内置供应商", async (source) => {
+  const id = "external-builtin";
+  const service = makeService({
+    fileText: JSON.stringify({ "$m-pi": { managed: true }, providers: { [id]: { apiKey: "$K" } } }),
+    builtinCatalog: () => {
+      if (source === "状态") return { available: false, reason: "未安装" };
+      const catalog = opencodeCatalog();
+      if (catalog.available) catalog.providers.push({ id, fromStore: true, models: [] });
+      return catalog;
+    },
+  });
+  if (source === "状态") {
+    const path = providersStatePath(config);
+    writeStateFileAtomic(path, { ...readStateFile(path), kinds: { [id]: "builtin" } });
+  }
+  const before = readFileSync(file, "utf8");
+  await expect(service.create({ ...myrelayProvider, id }, hashText(before))).rejects.toMatchObject({
+    statusCode: 400, code: "validation-failed", details: expect.arrayContaining([
+      { level: "error", path: "id", message: "该标识属于 pi 内置供应商，请用「添加内置供应商」" },
+    ]),
+  });
+  expect(readFileSync(file, "utf8")).toBe(before);
+  expect(await service.listBackups()).toEqual([]);
+});
+
+it("目录不可用时接管仍按 V1 丢弃仅由旧保留清单识别的条目", async () => {
+  const service = makeService({ fileText: JSON.stringify({ providers: { anthropic: null } }) });
   const preview = await service.takeover({ dryRun: true });
-  expect(preview.dropped).toContain("providers.opencode");
+  expect(preview.overrides).toEqual(["anthropic"]);
   await service.takeover({ revision: preview.file.revision });
   expect(JSON.parse(readFileSync(file, "utf8")).providers).toEqual({});
 });

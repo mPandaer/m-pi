@@ -37,6 +37,7 @@ import {
   CORE_PROVIDER_IDS,
   DEFAULT_MODELS_SCHEMA_URL,
   ModelsFileError,
+  isBuiltinIdForCustomValidation,
   normalizeModelsFile,
   resolveProviderKind,
   serializeModelsFile,
@@ -589,9 +590,10 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       if (!isRecord(parsed) || !isRecord(parsed.providers)) {
         throw new HttpError(422, "file-invalid", "models.json 不是有效的配置对象");
       }
-      const { available } = await loadAvailable(probe);
       const previousKinds = readKinds();
       const builtinProviders = loadBuiltinProviders();
+      assertBuiltinEntriesAreObjects(parsed.providers, previousKinds, builtinProviders);
+      const { available } = await loadAvailable(probe);
       const normalized = normalizeModelsFile(parsed, {
         managed: false,
         reservedIds: reservedIds(available, new Set(Object.keys(parsed.providers))),
@@ -800,12 +802,14 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     providerIds: ReadonlySet<string>,
     builtinProviders: WriteSnapshot["builtinProviders"],
     updatingBuiltin = false,
+    kinds?: Readonly<Record<string, ProviderKind>>,
   ): void {
     const issues: ValidationIssue[] = [];
     for (const provider of nextProviders) {
       issues.push(...validateProviderConfig(provider, {
         reservedIds: CORE_PROVIDER_IDS,
         existingIds: providerIds,
+        kinds,
         builtinProviders,
         updatingBuiltin,
         // 每个 provider 以自身 id 为当前编辑对象，避免把未改动的条目判成重名。
@@ -848,6 +852,28 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     throw driftError();
   }
 
+  function hasBuiltinRestoreMetadata(
+    id: string,
+    kinds: Readonly<Record<string, ProviderKind>>,
+  ): boolean {
+    // 备份可能复活不再记录在 kinds 中的内置；元数据兜底仅用于还原守卫。
+    return !Object.hasOwn(kinds, id) && Object.hasOwn(BUILTIN_META, id);
+  }
+
+  function assertBuiltinEntriesAreObjects(
+    candidate: RawProviders,
+    kinds: Readonly<Record<string, ProviderKind>>,
+    builtinProviders: WriteSnapshot["builtinProviders"],
+    restoring = false,
+  ): void {
+    for (const [id, entry] of Object.entries(candidate)) {
+      if (!isRecord(entry) && (resolveProviderKind(id, kinds, builtinProviders) === "builtin"
+        || (restoring && hasBuiltinRestoreMetadata(id, kinds)))) {
+        throw new HttpError(422, "file-invalid", `内置供应商 ${id} 的配置必须是对象`);
+      }
+    }
+  }
+
   /** 统一拦截内置增删改：比较文件条目（含透传字段），而不是概览补齐值。 */
   function gateBuiltinChanges(
     original: RawProviders,
@@ -863,8 +889,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       if (isDeepStrictEqual(before, after)) continue;
       const builtin = (before !== undefined && resolveProviderKind(id, kinds, builtinProviders) === "builtin")
         || (after !== undefined && resolveProviderKind(id, options.nextKinds ?? kinds, builtinProviders) === "builtin")
-        // 备份可复活不再记录在 kinds 中的内置，元数据仅用于还原守卫。
-        || (options.raw === "restore" && !Object.hasOwn(kinds, id) && Object.hasOwn(BUILTIN_META, id));
+        || (options.raw === "restore" && hasBuiltinRestoreMetadata(id, kinds));
       if (!builtin) continue;
       if (builtinProviders === undefined) {
         throw new HttpError(409, "builtin-catalog-unavailable", "pi 内置目录不可用，暂时只读");
@@ -994,8 +1019,8 @@ export function createProviderService(options: ProviderServiceOptions): Provider
     return serialized(async () => {
       const snapshot = readManagedSnapshot(revision);
       const clean = stripSources(provider);
-      if (clean.kind !== "builtin" && Object.hasOwn(BUILTIN_META, clean.id)) {
-        validateAll([clean], snapshot.providerIds, snapshot.builtinProviders);
+      if (clean.kind !== "builtin" && isBuiltinIdForCustomValidation(clean.id, snapshot.kinds, snapshot.builtinProviders)) {
+        validateAll([clean], snapshot.providerIds, snapshot.builtinProviders, false, snapshot.kinds);
       }
       if (snapshot.providerIds.has(clean.id)) {
         throw new HttpError(409, "conflict", "供应商已存在");
@@ -1156,6 +1181,7 @@ export function createProviderService(options: ProviderServiceOptions): Provider
       const parsed = parseBackupText(restoredText);
       const next = providerEntries(parsed);
       const builtinProviders = loadBuiltinProviders();
+      assertBuiltinEntriesAreObjects(next, previousKinds, builtinProviders, true);
       const changed = gateBuiltinChanges(original, next, previousKinds, builtinProviders, { raw: "restore" });
       const kinds: Record<string, ProviderKind> = Object.assign(Object.create(null), previousKinds);
       for (const id of Object.keys(next)) {
