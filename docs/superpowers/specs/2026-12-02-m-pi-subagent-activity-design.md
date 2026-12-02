@@ -11,7 +11,7 @@
 ## 非目标
 
 - 不做全局（跨会话、侧栏、项目）的子代理计数，只在当前打开的会话里显示。
-- 不解析子代理的对话内容，不做嵌套子代理树；嵌套委托按普通名字出现在列表里。
+- 不解析子代理的对话内容，不做嵌套子代理树；嵌套委托如果出现在名单里，按普通名字展示，不分层。
 - 不保留“刚刚结束”的历史；子代理结束就从列表移除。
 - 不在提示上提供停止、跳转、查看详情的入口。
 
@@ -51,7 +51,7 @@
 - 展示记录为 `{ id, agent, label? }`；`id` 分别是 lifecycle 的 `id`、`${runId}:${workflowKey}`、`${jobId}:${stepIndex}`。各来源共用会话名单内单调递增的到达序号；首次加入分配，重复公告、同一委托的来源归并和状态重读保留原序号。排序和超限时丢弃最早条目都只用序号，不用时钟。
 - 工作流子代理只按 `child-status` 记录：`started`/`stopping` 视为运行中，`stopped` 移除。带 `parentWorkflowRunId` 或 `mode: "workflow"` 的作业不再从 `status.json` 派生 chip，避免与工作流子代理重复计数。
 - 后台作业：`async-started` 记下 `id`、`asyncDir`、`mode`、`agent`；`jobs-changed`（250ms 合并）与作业运行期间每秒最多一次时重读 `status.json`，把 `steps[]` 中 `status: "running"` 的条目转成 chip（chain 因此只显示当前步，parallel 显示整组）。`async-complete`、作业进入终态或进程关闭时整条移除。
-- 后台作业的 `nestedChildren`（及各层 `children`）来自同一份 `status.json`，递归展平；只显示有 `id` 和 `agent`、且 `state` 为 `running` 的委托。用 `${jobId}:nested:${id}` 去重，与普通步骤共用名单上限，作业结束时一同清空；不另读产物补全缺失的嵌套信息。
+- 后台作业若在 `status.json` 里带 `nestedChildren`（及各层 `children`），递归展平；只显示有 `id` 和 `agent`、且 `state` 为 `running` 的委托，用 `${jobId}:nested:${id}` 去重，与普通步骤共用名单上限，作业结束时一同清空。**这一段目前是前向兼容**：pi-subagents 0.90.0 的运行器把嵌套记录写进独立的 nested-run 事件注册表，由它自己的投影函数合并，并不写进作业的 `status.json`，所以当前实际只能看到作业自身的顶层步骤（见“已知限制”）。
 - 读取失败、必要的作业字段缺失或格式不认识：该作业不产生 chip，只写 stderr，不影响会话。
 - 名单上限 20 条（超出丢最旧），名字截断 40 字符；事件处理包在 `try/catch` 里；不得启动模型轮次、不得写会话文件。
 - 订阅句柄与现有 `subagent:async-started` 一起在 `session_start` 建立、`session_shutdown` 释放，`/reload` 后重新绑定（沿用现有 `release` 模式）。`pi-subagents` 未安装或版本更老时名单保持为空。
@@ -115,6 +115,8 @@
 | 旧服务端 / 旧 helper | 各自忽略或缺失字段，不影响对话与现有保活 |
 
 已知限制：子代理名单不落盘，`/reload`（或进程重启）后无法重建名单。pi-subagents 明确说明事件不重放；重建需要扫描它位于系统临时目录、作用域由环境变量决定的作业目录。当前列为可选的后续增补，不在本次范围。
+
+已知限制：后台子代理内部再派生的委托（嵌套一层以上）不计入名单。它在 pi-subagents 0.90.0 里只有独立的 nested-run 事件注册表可用，作业的 `status.json` 不含嵌套名单；要覆盖就得复刻上游的投影逻辑或解析事件注册表，这与“只读 `status.json` 展示字段”的约束冲突。因此当前名单覆盖：前台委派、工作流子代理、后台作业自身的步骤；嵌套委托再深一层时少计，但不误报。若上游把嵌套名单写进 `status.json`，本文档预置的展平逻辑会自动生效。
 
 ## 测试与验收
 
