@@ -687,6 +687,32 @@ it("名单随 state.patch 推送，进程退出后清空", async () => {
   }
 });
 
+it("延迟保活探针回复不回退定时帧已更新的子代理名单", async () => {
+  const ctx = backgroundContext({ maxOpenProcesses: 0 }, 50);
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    const before = [{ id: "a1", agent: "explorer" }];
+    const after = [{ id: "a2", agent: "reviewer" }];
+    ctx.setWork({ [id]: { status: "busy", agents: before, delay: 350 } });
+    await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual(before));
+
+    let probeFinished = false;
+    const sweep = ctx.manager.sweepIdleSessions().finally(() => { probeFinished = true; });
+    try {
+      await vi.waitFor(() => expect(ctx.probed()).toBe("probe\n"), { interval: 10 });
+      ctx.setWork({ [id]: { status: "busy", agents: after } });
+      await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual(after), { interval: 10 });
+      // 名单必须先由定时帧更新，而不是由延迟回复更新。
+      expect(probeFinished).toBe(false);
+    } finally {
+      await sweep;
+    }
+    expect(ctx.manager.getSnapshot(id)!.state.subagents).toEqual(after);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
 it("后台工作结束后重新累计空闲时间", async () => {
   let now = NOW;
   const ctx = backgroundContext({ now: () => now, idleCloseMs: 100 });
