@@ -95,7 +95,7 @@ export function createSubagentRoster(options = {}) {
     const previous = job.entries;
     job.entries = [];
     if (payload === null || typeof payload !== "object") return false;
-    const { mode, state, steps, parentWorkflowRunId } = payload;
+    const { mode, state, steps, parentWorkflowRunId, nestedChildren } = payload;
     const terminal = terminalJobStates.has(state);
     if (!jobModes.has(mode) || (state !== "running" && state !== "queued" && !terminal)) return false;
     if (isWorkflowJob(payload) || terminal) {
@@ -106,14 +106,28 @@ export function createSubagentRoster(options = {}) {
       !steps.every((step) => isNonEmptyString(step?.agent) && typeof step.status === "string" && isOptionalString(step.label))) return false;
 
     const startedAtById = new Map(previous.map(({ info, startedAt }) => [info.id, startedAt]));
-    steps.forEach(({ agent, status, label }, index) => {
-      const stepId = `${id}:${index}`;
-      if (status !== "running" || !isId(stepId)) return;
-      job.entries.push({
-        info: { id: stepId, agent: agent.slice(0, MAX_NAME_LENGTH), ...(label == null ? {} : { label }) },
-        startedAt: startedAtById.get(stepId) ?? now(),
+    const projected = new Map();
+    const add = (entryId, agent, label) => {
+      if (!isId(entryId) || projected.has(entryId)) return;
+      projected.set(entryId, {
+        info: { id: entryId, agent: agent.slice(0, MAX_NAME_LENGTH), ...(label == null ? {} : { label }) },
+        startedAt: startedAtById.get(entryId) ?? now(),
       });
+    };
+    steps.forEach(({ agent, status, label }, index) => {
+      if (status === "running") add(`${id}:${index}`, agent, label);
     });
+    function addNested(children) {
+      if (!Array.isArray(children)) return;
+      for (const child of children) {
+        if (child?.state === "running" && isId(child.id) && isNonEmptyString(child.agent)) {
+          add(`${id}:nested:${child.id}`, child.agent);
+        }
+        addNested(child?.children);
+      }
+    }
+    addNested(nestedChildren);
+    job.entries = [...projected.values()];
   }
 
   function endJob(id) {

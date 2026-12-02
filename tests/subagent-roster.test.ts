@@ -168,6 +168,21 @@ it("普通并行作业的 stopping 和 stopped 不重复或补报步骤", () => 
   }
 });
 
+it("嵌套委托与普通步骤共用上限，重复嵌套 id 不占额外名额", () => {
+  let now = 0;
+  const roster = createSubagentRoster({ now: () => now++ });
+  const children = Array.from({ length: 20 }, (_, i) => ({ id: `child-${i}`, agent: "explorer", state: "running" }));
+  const status = { mode: "single", state: "running", steps: [runningStep], nestedChildren: [...children, children[0]] };
+  roster.beginJob({ id: "job", asyncDir: "/tmp/job" });
+  roster.refreshJob("job", status);
+  const expected = children.map(({ id, agent }) => ({ id: `job:nested:${id}`, agent }));
+  expect(roster.list()).toEqual(expected);
+  roster.refreshJob("job", status);
+  expect(roster.list()).toEqual(expected);
+  roster.refreshJob("job", { ...status, state: "complete" });
+  expect(roster.list()).toEqual([]);
+});
+
 it.each(["complete", "failed", "partial", "paused", "stopped", "rejected"])("终态 %s 结束作业", (state) => {
   const roster = createSubagentRoster();
   const status = { mode: "single", state: "running", steps: [runningStep] };

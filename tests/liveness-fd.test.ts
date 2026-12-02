@@ -183,6 +183,39 @@ test("helper 从 status.json 上报后台作业，损坏时清空，async-comple
   ]);
 });
 
+test("helper 将 status.json 中运行的嵌套委托展平并随作业完成清空", () => {
+  const result = runPi(["--input-type=module", "-e", helperScript + `
+    import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+    import { tmpdir } from "node:os";
+    import { join } from "node:path";
+    await new Promise(setImmediate);
+    const asyncDir = mkdtempSync(join(tmpdir(), "m-pi-job-"));
+    try {
+      writeFileSync(join(asyncDir, "status.json"), JSON.stringify({
+        mode: "single", state: "running", steps: [{ agent: "parent", status: "running" }],
+        nestedChildren: [
+          { id: "child", agent: "reviewer", state: "running", depth: 1, children: [
+            { id: "grandchild", agent: "explorer", state: "running", depth: 2 },
+          ] },
+          { id: "finished", agent: "builder", state: "complete", depth: 1 },
+        ],
+      }));
+      emit("subagent:async-started", { id: "job", asyncDir, mode: "single", agent: "parent" });
+      emit("subagent:async-complete", { runId: "job", state: "complete" });
+    } finally {
+      rmSync(asyncDir, { recursive: true, force: true });
+    }
+  `], "pipe");
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stderr).toBe("");
+  const frames = result.output[3].trim().split("\n").map((line) => JSON.parse(line));
+  expect(frames.map(({ agents }) => agents)).toEqual([[], [
+    { id: "job:0", agent: "parent" },
+    { id: "job:nested:child", agent: "reviewer" },
+    { id: "job:nested:grandchild", agent: "explorer" },
+  ], []]);
+});
+
 test.each(["state", "mode"])("helper 清除缺少 %s 的 status.json 条目并只记一行 stderr", (missingField) => {
   const result = runPi(["--input-type=module", "-e", helperScript + `
     import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

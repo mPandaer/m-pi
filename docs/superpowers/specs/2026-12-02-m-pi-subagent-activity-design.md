@@ -34,7 +34,7 @@
 | 服务端数运行中的 `subagent` 工具调用 | 数量同样不准，且看不到后台作业的子步骤。 |
 | helper 上报（选定） | helper 在 pi 进程内直接订阅生命周期事件，按会话维护名单，经已有的私有通道上报；服务端并入会话状态，前端渲染。前台委派、工作流步骤、后台作业都能覆盖，名字与数量准确。代价是通道协议、helper 逻辑与一处文档化的 `status.json` 读取。 |
 
-`status.json` 只在读后台作业当前步骤时使用，且只取展示字段（`agent`/`label`/`status`/`currentStep`/`state`），格式不认识就让该作业不出现，不复制任何业务数据；这与“pi 是内核、不复制会话格式”的边界不冲突。
+`status.json` 只用于读取后台作业的当前步骤和嵌套委托名单，只取显示和识别这些条目所需的字段。格式不认识就让该作业不出现；不读取对话、会话文件或其他作业产物。
 
 ## 设计
 
@@ -51,7 +51,8 @@
 - 记录形状 `{ id, agent, label?, startedAt }`；`id` 分别是 lifecycle 的 `id`、`${runId}:${workflowKey}`、`${jobId}:${stepIndex}`。
 - 工作流子代理只按 `child-status` 记录：`started`/`stopping` 视为运行中，`stopped` 移除。带 `parentWorkflowRunId` 或 `mode: "workflow"` 的作业不再从 `status.json` 派生 chip，避免与工作流子代理重复计数。
 - 后台作业：`async-started` 记下 `id`、`asyncDir`、`mode`、`agent`；`jobs-changed`（250ms 合并）与作业运行期间每秒最多一次时重读 `status.json`，把 `steps[]` 中 `status: "running"` 的条目转成 chip（chain 因此只显示当前步，parallel 显示整组）。`async-complete`、作业进入终态或进程关闭时整条移除。
-- 读取失败、字段缺失或格式不认识：该作业不产生 chip，只写 stderr，不影响会话。
+- 后台作业的 `nestedChildren`（及各层 `children`）来自同一份 `status.json`，递归展平；只显示有 `id` 和 `agent`、且 `state` 为 `running` 的委托。用 `${jobId}:nested:${id}` 去重，与普通步骤共用名单上限，作业结束时一同清空；不另读产物补全缺失的嵌套信息。
+- 读取失败、必要的作业字段缺失或格式不认识：该作业不产生 chip，只写 stderr，不影响会话。
 - 名单上限 20 条（超出丢最旧），名字截断 40 字符；事件处理包在 `try/catch` 里；不得启动模型轮次、不得写会话文件。
 - 订阅句柄与现有 `subagent:async-started` 一起在 `session_start` 建立、`session_shutdown` 释放，`/reload` 后重新绑定（沿用现有 `release` 模式）。`pi-subagents` 未安装或版本更老时名单保持为空。
 
