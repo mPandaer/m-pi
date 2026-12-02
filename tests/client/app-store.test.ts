@@ -132,23 +132,55 @@ it("服务端出现同 id 后摘掉乐观标记", async () => {
   expect(useAppStore.getState().optimisticIds).toEqual([]);
 });
 
-it.each([true, false])("关闭仍有乐观标记的会话，刷新后根据是否已落库（%s）保留选择", async (persisted) => {
+it("关闭请求使早于关闭的列表响应失效，即使后续刷新尚未完成", async () => {
   const local = summary("s-new", "2026-12-02T00:00:00.000Z");
   const saved = { ...local, sessionFile: "/p/a/s-new.jsonl", title: "服务端标题" };
   useAppStore.getState().addSession(local);
   useAppStore.getState().selectSession(local.id);
-  useAppStore.getState().forgetOptimistic(local.id);
 
-  expect(useAppStore.getState().optimisticIds).toEqual([]);
+  let finishOldRead!: () => void;
+  const oldProjects = new Promise<void>((resolve) => { finishOldRead = resolve; });
+  let persist = false;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/api/sessions") return Response.json({ sessions: persist ? [saved] : [] });
+    if (!persist) await oldProjects;
+    return Response.json({ projects: [] });
+  }));
+  const oldRead = useAppStore.getState().loadLists();
+  const send = vi.fn(() => true);
+  const store = createSessionStore({ createSocket: () => ({ send, connect: vi.fn(), close: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn() }) });
+  expect(store.getState().closeSession(local.id)).toBe(true);
+  expect(send).toHaveBeenCalledWith({ type: "closeSession", sessionId: local.id });
+  persist = true;
+  finishOldRead();
+  await oldRead;
+  expect(useAppStore.getState().initialSelectionResolved).toBe(false);
+  expect(useAppStore.getState().optimisticIds).toEqual([local.id]);
   expect(useAppStore.getState().sessions).toEqual([local]);
   expect(useAppStore.getState().selectedSessionId).toBe(local.id);
   expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(local.id);
 
-  stubLists(persisted ? [saved] : []);
+  store.getState().handleMessage({ type: "sessionsChanged" });
+  await vi.waitFor(() => expect(useAppStore.getState().sessions).toEqual([saved]));
+  expect(useAppStore.getState().optimisticIds).toEqual([]);
+  expect(useAppStore.getState().selectedSessionId).toBe(local.id);
+  expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(local.id);
+});
+
+it.each(["internal", "session-not-found"] as const)("关闭或打开失败（%s）不是草稿消失的证据", async (code) => {
+  const draft = summary("s-draft", "2026-12-02T00:00:00.000Z");
+  useAppStore.getState().addSession(draft);
+  useAppStore.getState().selectSession(draft.id);
+  stubLists([]);
+  const store = createSessionStore({ createSocket: () => ({ send: () => true, connect: vi.fn(), close: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn() }) });
+  expect(store.getState().closeSession(draft.id)).toBe(true);
+  store.getState().handleMessage({ type: "error", code, sessionId: draft.id, message: "pi 进程未能退出" });
   await useAppStore.getState().loadLists();
-  expect(useAppStore.getState().sessions).toEqual(persisted ? [saved] : []);
-  expect(useAppStore.getState().selectedSessionId).toBe(persisted ? local.id : null);
-  expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(persisted ? local.id : null);
+  expect(store.getState().error).toBe("pi 进程未能退出");
+  expect(useAppStore.getState().optimisticIds).toEqual([draft.id]);
+  expect(useAppStore.getState().sessions).toEqual([draft]);
+  expect(useAppStore.getState().selectedSessionId).toBe(draft.id);
+  expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(draft.id);
 });
 
 it.each([204, 404])("DELETE 返回 %i 时直接移除该行和选择，不等待刷新", async (status) => {
@@ -208,7 +240,11 @@ it.each([
   expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBe(session.id);
 });
 
-it("WebSocket 报告乐观会话不存在时刷新并移除该行，保留未被报告的草稿", async () => {
+it.each([
+  { type: "error", code: "session-not-found", message: "会话不存在：s-gone" },
+  { type: "error", code: "session-not-found", message: "会话缺少 pi 会话文件：s-gone" },
+  { type: "session.invalidate", reason: "process-closed" },
+] as const)("WebSocket 确认乐观会话消失时刷新并移除该行，保留其他草稿：%j", async (message) => {
   const missing = summary("s-gone", "2026-12-01T00:00:00.000Z");
   const draft = summary("s-draft", "2026-12-02T00:00:00.000Z");
   useAppStore.getState().addSession(missing);
@@ -218,9 +254,7 @@ it("WebSocket 报告乐观会话不存在时刷新并移除该行，保留未被
   await useAppStore.getState().loadLists();
   expect(useAppStore.getState().optimisticIds).toEqual([missing.id, draft.id]);
 
-  createSessionStore().getState().handleMessage({
-    type: "error", code: "session-not-found", sessionId: missing.id, message: "无法打开会话",
-  });
+  createSessionStore().getState().handleMessage({ ...message, sessionId: missing.id });
   await vi.waitFor(() => expect(useAppStore.getState().sessions).toEqual([draft]));
   expect(useAppStore.getState().optimisticIds).toEqual([draft.id]);
   expect(useAppStore.getState().selectedSessionId).toBeNull();
@@ -266,10 +300,18 @@ it("首次加载已存选择已失效时回落到最近会话", async () => {
   expect(useAppStore.getState().selectedSessionId).toBe("s-new");
 });
 
-it("列表为空时保持空选择，仍显示兜底页", async () => {
+it("首次成功加载为空时，后续首次有数据也不自动选中会话", async () => {
   stubLists([]);
   await useAppStore.getState().loadLists();
+  expect(useAppStore.getState().initialSelectionResolved).toBe(true);
   expect(useAppStore.getState().selectedSessionId).toBeNull();
+
+  const saved = summary("s-saved", "2026-12-02T00:00:00.000Z");
+  stubLists([saved]);
+  await useAppStore.getState().loadLists();
+  expect(useAppStore.getState().sessions).toEqual([saved]);
+  expect(useAppStore.getState().selectedSessionId).toBeNull();
+  expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBeNull();
 });
 
 it("非首次刷新不会把选择换成最新会话", async () => {

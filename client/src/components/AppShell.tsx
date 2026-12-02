@@ -355,6 +355,7 @@ export function AppShell() {
   }
 
   async function handleNewSession(projectPath: string): Promise<void> {
+    if (useAppStore.getState().creatingSession) return;
     try {
       await createSession(projectPath);
       setError(null);
@@ -378,18 +379,13 @@ export function AppShell() {
     removeSessionAndReload(session.id);
   }
 
-  // 会话头已确认；侧栏先确认，再调用同一个发送路径。
-  function sendCloseProcess(session: SessionSummary): void {
-    if (closeSession(session.id)) useAppStore.getState().forgetOptimistic(session.id);
-  }
-
   // 侧栏会话菜单没有确认步骤，这里先确认再关闭。
   function handleCloseSession(session: SessionSummary): void {
     const confirmed = window.confirm(
       `确定结束会话“${session.title}”的 pi 进程？对话内容已保存在磁盘上。`,
     );
     if (!confirmed) return;
-    sendCloseProcess(session);
+    closeSession(session.id);
   }
 
   function removeSessionAndReload(id: string): void {
@@ -455,7 +451,7 @@ export function AppShell() {
   const sidebarClassName = [
     "flex h-full flex-col border-r border-[var(--mpi-border)] bg-[var(--mpi-sidebar)]",
     narrow
-      ? "fixed inset-y-0 left-0 z-40 shadow-2xl transition-transform"
+      ? "absolute inset-y-0 left-0 z-40 shadow-2xl transition-transform"
       : "relative",
     narrow && !drawerOpen ? "-translate-x-full pointer-events-none" : "translate-x-0",
   ].join(" ");
@@ -474,7 +470,7 @@ export function AppShell() {
           data-testid="sidebar-backdrop"
           aria-hidden="true"
           onClick={closeDrawer}
-          className="fixed inset-0 z-30 bg-black/60"
+          className="absolute inset-0 z-30 bg-black/60"
         />
       ) : null}
 
@@ -623,6 +619,7 @@ export function AppShell() {
             title={snapshotMatches ? view.state.title : selectedSession.title}
             projectPath={selectedSession.projectPath}
             status={headerStatus}
+            stopped={narrow && snapshotMatches && view.entries.findLast((entry) => entry.type === "turn")?.turnState === "stopped"}
             error={snapshotMatches ? view.state.error : selectedSession.lastError}
             onOpenModel={openModelPicker}
             stopStatus={stopStatus}
@@ -630,7 +627,7 @@ export function AppShell() {
             onStop={() => abort()}
             onReconnect={() => reconnectSession(selectedSession.id)}
             onRename={() => handleRenameSession(selectedSession)}
-            onCloseProcess={() => sendCloseProcess(selectedSession)}
+            onCloseProcess={() => closeSession(selectedSession.id)}
             onRemove={() => removeSessionAndReload(selectedSession.id)}
             onExport={() => handleExportSession(selectedSession)}
             narrow={narrow}

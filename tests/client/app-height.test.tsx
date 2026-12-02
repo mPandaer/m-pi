@@ -17,7 +17,7 @@ afterEach(() => {
   document.documentElement.removeAttribute("style");
 });
 
-it("按 visualViewport 写入壳高度与顶部偏移，并在 resize 后更新", () => {
+it("按 visualViewport 写入壳高度与顶部偏移，并在 resize 和 scroll 后更新", () => {
   const vv = viewer(600, 40);
   vi.stubGlobal("visualViewport", vv);
   const { unmount } = render(<Probe />);
@@ -25,6 +25,10 @@ it("按 visualViewport 写入壳高度与顶部偏移，并在 resize 后更新"
   expect(document.documentElement.style.getPropertyValue(APP_TOP_VAR)).toBe("40px");
   vv.height = 480;
   vv.dispatchEvent(new Event("resize"));
+  expect(document.documentElement.style.getPropertyValue(APP_HEIGHT_VAR)).toBe("480px");
+  vv.offsetTop = 72;
+  vv.dispatchEvent(new Event("scroll"));
+  expect(document.documentElement.style.getPropertyValue(APP_TOP_VAR)).toBe("72px");
   expect(document.documentElement.style.getPropertyValue(APP_HEIGHT_VAR)).toBe("480px");
   unmount();
   expect(document.documentElement.style.getPropertyValue(APP_HEIGHT_VAR)).toBe("");

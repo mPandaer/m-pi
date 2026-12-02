@@ -550,6 +550,9 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           }
 
           case "session.invalidate": {
+            if (message.reason === "process-closed" && useAppStore.getState().forgetOptimistic(message.sessionId)) {
+              void refreshLists();
+            }
             const stale = markStale(message.sessionId);
             if (stale !== null) reconcileStop(stale);
             if (message.sessionId === get().visibleId) {
@@ -588,9 +591,10 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
               return;
             }
             if (message.code === "session-not-found" && message.sessionId !== undefined) {
-              const app = useAppStore.getState();
-              if (app.optimisticIds.includes(message.sessionId)) {
-                app.forgetOptimistic(message.sessionId);
+              // hub 把所有 open 失败都转成这个 code；只有这两条表示草稿不能再打开。
+              const id = message.sessionId;
+              if ((message.message === `会话不存在：${id}` || message.message === `会话缺少 pi 会话文件：${id}`)
+                && useAppStore.getState().forgetOptimistic(id)) {
                 void refreshLists();
               }
             }
@@ -673,7 +677,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
       sendMessage(text) {
         const sessionId = get().visibleId;
-        if (sessionId === null || get().connection !== "open") return false;
+        if (sessionId === null || get().connection !== "open" || useAppStore.getState().creatingSession) return false;
         const view = get().views.get(sessionId);
         // 没有视图或视图还没同步时，新消息可能落在旧视图上：先等权威视图。
         if (view === undefined || view.status !== "synced") return false;
@@ -758,7 +762,11 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       },
 
       closeSession(sessionId) {
-        return getSocket().send({ type: "closeSession", sessionId });
+        if (!getSocket().send({ type: "closeSession", sessionId })) return false;
+        const app = useAppStore.getState();
+        // sessionsChanged 不带会话 id，不能确认这次关闭；保留标记，直到有确切证据。
+        if (app.optimisticIds.includes(sessionId)) app.invalidateListReads();
+        return true;
       },
 
       reconnect() {

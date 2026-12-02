@@ -106,6 +106,59 @@ test.describe("移动端固定壳", () => {
       fake.dispatchEvent(new Event("resize"));
     }, resizedBounds);
     await expectPinnedShell(page, resizedBounds);
+
+    await page.getByRole("button", { name: "打开项目列表" }).tap();
+    const sidebar = page.getByTestId("sidebar");
+    for (const control of [
+      sidebar.getByRole("button", { name: "关闭项目列表" }),
+      sidebar.getByRole("button", { name: /添加项目/ }),
+      sidebar.getByRole("button", { name: "设置" }),
+    ]) {
+      await expect(control).toBeVisible();
+      const box = (await control.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(resizedBounds.offsetTop);
+      expect(box.y + box.height).toBeLessThanOrEqual(resizedBounds.offsetTop + resizedBounds.height);
+    }
+    const backdrop = (await page.getByTestId("sidebar-backdrop").boundingBox())!;
+    expect(backdrop.y).toBe(resizedBounds.offsetTop);
+    expect(backdrop.height).toBe(resizedBounds.height);
+  });
+
+  test("横屏软键盘缩小时，多行草稿可滚动且发送按钮不被裁切", async ({ page }) => {
+    await page.setViewportSize({ width: 740, height: 390 });
+    const initialBounds = { height: 390, offsetTop: 0 };
+    await page.addInitScript((bounds) => {
+      const fake = Object.assign(new EventTarget(), bounds);
+      Object.defineProperty(window, "visualViewport", { configurable: true, get: () => fake });
+    }, initialBounds);
+    await login(page);
+    await page.getByRole("button", { name: "打开项目列表" }).tap();
+    await ensureProject(page);
+    await newSession(page);
+
+    const input = page.getByRole("textbox", { name: "输入消息" });
+    const draft = Array.from({ length: 20 }, (_, i) => `多行草稿 ${i + 1}`).join("\n");
+    await input.fill(draft);
+    const before = (await input.boundingBox())!.height;
+    const shortBounds = { height: 180, offsetTop: 36 };
+    await page.evaluate((bounds) => {
+      const fake = Object.assign(window.visualViewport!, bounds);
+      fake.dispatchEvent(new Event("resize"));
+    }, shortBounds);
+
+    const send = page.getByRole("button", { name: "发送" });
+    await expect(send).toBeEnabled();
+    const sendBox = (await send.boundingBox())!;
+    const inputBox = (await input.boundingBox())!;
+    const visibleBottom = shortBounds.offsetTop + shortBounds.height;
+    expect(sendBox.y).toBeGreaterThanOrEqual(shortBounds.offsetTop);
+    expect(sendBox.y + sendBox.height).toBeLessThanOrEqual(visibleBottom);
+    expect(inputBox.y).toBeGreaterThanOrEqual(shortBounds.offsetTop);
+    expect(inputBox.y + inputBox.height).toBeLessThanOrEqual(visibleBottom);
+    expect(inputBox.height).toBeLessThan(before);
+    expect(await input.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+    await expect(input).toHaveValue(draft);
+    await send.tap({ trial: true });
   });
 });
 

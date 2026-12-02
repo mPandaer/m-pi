@@ -9,6 +9,7 @@ export interface SessionHeaderProps {
   title: string;
   projectPath: string;
   status: SessionStatus;
+  stopped?: boolean;
   /** 会话异常退出时由快照携带；非空且不在运行时显示“重新连接”。 */
   error?: string | null;
   /** 打开模型与思考级别选择器；参数为按钮的视口位置。 */
@@ -35,6 +36,7 @@ export function SessionHeader({
   title,
   projectPath,
   status,
+  stopped = false,
   error = null,
   onOpenModel,
   stopStatus = null,
@@ -238,7 +240,11 @@ export function SessionHeader({
         )}
         <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-[var(--mpi-strong)]">{title}</h1>
         {running ? <span className="shrink-0 text-xs text-[var(--mpi-muted)]">运行中</span> : null}
-        {error !== null && error !== "" ? <span className="shrink-0 text-xs text-red-300">出错</span> : null}
+        {error !== null && error !== "" ? (
+          <span className="shrink-0 text-xs text-red-300">出错</span>
+        ) : !running && stopped ? (
+          <span className="shrink-0 text-xs text-[var(--mpi-muted)]">已停止</span>
+        ) : null}
         {actions}
         {dialogs}
       </div>

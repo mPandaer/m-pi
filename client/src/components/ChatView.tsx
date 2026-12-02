@@ -240,8 +240,8 @@ export function ChatView({
       </div>
 
       {onSend === undefined ? null : (
-        <div className="mpi-composer-dock border-t border-[var(--mpi-border)] bg-[var(--mpi-canvas)] px-[calc(1rem+var(--mpi-chat-gutter,0px))]">
-          <div data-testid="composer-column" className="mx-auto w-full max-w-[var(--mpi-content-width)]">
+        <div className="mpi-composer-dock flex min-h-0 flex-col border-t border-[var(--mpi-border)] bg-[var(--mpi-canvas)] px-[calc(1rem+var(--mpi-chat-gutter,0px))]">
+          <div data-testid="composer-column" className="mx-auto flex min-h-0 w-full max-w-[var(--mpi-content-width)] flex-col">
             <Composer
               key={sessionId}
               sessionId={sessionId}

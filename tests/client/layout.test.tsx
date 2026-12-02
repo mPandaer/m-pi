@@ -269,7 +269,52 @@ it.each([
   expect(localStorage.getItem("m-pi.selectedSessionId")).toBeNull();
 });
 
-it.each(["header", "sidebar"])("%s 关闭进程只在请求发出后忘记乐观标记", async (source) => {
+it.each([201, 500])("新建会话 POST 等待时不能向旧会话发送消息（返回 %i）", async (status) => {
+  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: SESSION.id });
+  const created = { ...SESSION, id: "s-new", title: "新会话", sessionFile: null };
+  let finishPost!: (response: Response) => void;
+  const post = new Promise<Response>((resolve) => { finishPost = resolve; });
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) =>
+    url === "/api/sessions" && init?.method === "POST" ? post : Response.json({ models: [] }),
+  );
+  render(<AppShell />);
+  const socket = FakeWebSocket.instances[0]!;
+  act(() => {
+    socket.emitOpen();
+    setVisibleView(makeSnapshot());
+  });
+
+  const input = screen.getByRole("textbox", { name: "输入消息" });
+  const send = screen.getByRole("button", { name: "发送" });
+  fireEvent.change(input, { target: { value: "旧会话的草稿" } });
+  expect(send).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "在 a 中新建会话" }));
+  expect(fetch).toHaveBeenCalledWith("/api/sessions", expect.objectContaining({ method: "POST" }));
+  try {
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.click(send);
+    expect(socket.sent.map((message) => JSON.parse(message))).not.toContainEqual(
+      expect.objectContaining({ type: "prompt", sessionId: SESSION.id }),
+    );
+    expect(send).toBeDisabled();
+    expect(input).toHaveValue("旧会话的草稿");
+    expect(useAppStore.getState().selectedSessionId).toBe(SESSION.id);
+  } finally {
+    await act(async () => finishPost(status === 201
+      ? Response.json({ session: created }, { status })
+      : Response.json({ error: { message: "创建失败" } }, { status })));
+  }
+  if (status === 201) {
+    expect(useAppStore.getState().selectedSessionId).toBe(created.id);
+    expect(localStorage.getItem(`m-pi:draft:${SESSION.id}`)).toBe("旧会话的草稿");
+  } else {
+    expect(screen.getByText("创建失败")).toBeInTheDocument();
+    expect(send).toBeEnabled();
+    expect(input).toHaveValue("旧会话的草稿");
+  }
+});
+
+it.each(["header", "sidebar"])("%s 关闭进程等待结果期间保留乐观行和选择", async (source) => {
   useAppStore.setState({ projects: [PROJECT] });
   useAppStore.getState().addSession({ ...SESSION, sessionFile: null });
   useAppStore.getState().selectSession(SESSION.id);
@@ -300,9 +345,24 @@ it.each(["header", "sidebar"])("%s 关闭进程只在请求发出后忘记乐观
   act(() => socket.emitOpen());
   confirmClose();
   expect(socket.sent).toContain(JSON.stringify({ type: "closeSession", sessionId: SESSION.id }));
-  expect(useAppStore.getState().optimisticIds).toEqual([]);
+  expect(useAppStore.getState().optimisticIds).toEqual([SESSION.id]);
   expect(useAppStore.getState().sessions.map((session) => session.id)).toEqual([SESSION.id]);
   expect(useAppStore.getState().selectedSessionId).toBe(SESSION.id);
+});
+
+it("窄屏会话头只在最新一轮已停止时显示已停止", async () => {
+  setViewport(390);
+  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: SESSION.id });
+  const stopped = { id: "turn-1", type: "turn", text: "", turnState: "stopped" } as const;
+  const completed = { ...stopped, id: "turn-2", turnState: "completed" } as const;
+  useSessionStore.setState({ modelStates: new Map([[SESSION.id, { models: [], current: null, thinkingLevels: [], currentThinkingLevel: null }]]) });
+  setVisibleView(makeSnapshot({ entries: [stopped] }));
+  render(<AppShell />);
+  const header = screen.getByRole("heading", { name: SESSION.title }).parentElement!;
+  expect(within(header).getByText("已停止")).toBeInTheDocument();
+
+  act(() => setVisibleView(makeSnapshot({ entries: [stopped, completed] })));
+  expect(within(header).queryByText("已停止")).not.toBeInTheDocument();
 });
 
 it("选中会话时接入会话头、聊天、命令与模型选择器", async () => {

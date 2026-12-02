@@ -33,13 +33,15 @@ export interface AppStore {
   selectedSessionId: string | null;
   selectedProjectPath: string | null;
   initialSelectionResolved: boolean;
+  creatingSession: boolean;
   /** 会话是否有待回答的扩展弹窗；来自 WebSocket，仅存在内存里，不新增会话状态。 */
   needsAction: Record<string, boolean>;
   loadLists(): Promise<void>;
   /** 空会话首次 prompt 前不落库，创建后先乐观加入列表。 */
   addSession(session: SessionSummary): void;
-  /** 只摘标记；下一次列表刷新根据服务端数据决定是否保留会话与选择。 */
-  forgetOptimistic(id: string): void;
+  invalidateListReads(): void;
+  /** 已确认进程关闭或会话不存在；下一次列表刷新仍保留已落库的行。 */
+  forgetOptimistic(id: string): boolean;
   patchSession(id: string, patch: Partial<Omit<SessionSummary, "id">>): void;
   setNeedsAction(id: string, value: boolean): void;
   markRead(id: string): Promise<SessionSummary>;
@@ -76,6 +78,7 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   selectedSessionId: readStoredSelection(),
   selectedProjectPath: null,
   initialSelectionResolved: false,
+  creatingSession: false,
   needsAction: {},
 
   async loadLists() {
@@ -132,10 +135,17 @@ export const useAppStore = create<AppStore>()((set, get) => ({
         });
   },
 
+  invalidateListReads() {
+    // 不等下一次刷新返回：已在途的列表快照不能再写回。
+    appliedListGeneration = ++listRequestGeneration;
+  },
+
   forgetOptimistic(id) {
     const { optimisticIds } = get();
-    if (!optimisticIds.includes(id)) return;
+    if (!optimisticIds.includes(id)) return false;
+    get().invalidateListReads();
     set({ optimisticIds: optimisticIds.filter((optimisticId) => optimisticId !== id) });
+    return true;
   },
 
   patchSession(id, patch) {
@@ -202,10 +212,17 @@ export const useAppStore = create<AppStore>()((set, get) => ({
   },
 
   async createSession(projectPath) {
-    const { session } = await api<{ session: SessionSummary }>("POST", "/api/sessions", { projectPath });
-    // 空会话在首次 prompt 前不落库，先乐观加入列表，让选中项在刷新时保留。
-    get().addSession(session);
-    get().selectSession(session.id);
+    if (get().creatingSession) throw new Error("正在新建会话");
+    set({ creatingSession: true });
+    let session: SessionSummary;
+    try {
+      ({ session } = await api<{ session: SessionSummary }>("POST", "/api/sessions", { projectPath }));
+      // 空会话在首次 prompt 前不落库，先乐观加入列表，让选中项在刷新时保留。
+      get().addSession(session);
+      get().selectSession(session.id);
+    } finally {
+      set({ creatingSession: false });
+    }
     try {
       await get().loadLists();
     } catch {
