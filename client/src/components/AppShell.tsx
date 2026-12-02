@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { Project, SessionSummary } from "@shared/types.js";
 import type { SessionStatus } from "@shared/session.js";
@@ -182,6 +182,7 @@ export function AppShell() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerOpenerRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
+  const restoreDrawerFocusOnSelect = useRef(false);
   const [pageView, setPageView] = useState<"sessions" | "settings">("sessions");
   const [modelPicker, setModelPicker] = useState<{ anchor: ModelAnchor; section?: ModelPickerSection } | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
@@ -225,6 +226,12 @@ export function AppShell() {
 
   useEffect(() => {
     if (narrow && drawerOpen) drawerCloseRef.current?.focus();
+  }, [narrow, drawerOpen]);
+
+  useLayoutEffect(() => {
+    if (drawerOpen || !restoreDrawerFocusOnSelect.current) return;
+    restoreDrawerFocusOnSelect.current = false;
+    if (narrow) drawerOpenerRef.current?.focus();
   }, [narrow, drawerOpen]);
 
   useEffect(() => {
@@ -339,8 +346,12 @@ export function AppShell() {
   }
 
   function handleSelectSession(id: string): void {
-    closeDrawer();
     selectSession(id);
+    if (narrow && drawerOpen) {
+      // 首次选中会话会换掉空态按钮，等会话头挂载后再恢复焦点。
+      restoreDrawerFocusOnSelect.current = true;
+      setDrawerOpen(false);
+    }
   }
 
   async function handleNewSession(projectPath: string): Promise<void> {

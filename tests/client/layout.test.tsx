@@ -178,6 +178,25 @@ it("窄屏默认收起侧栏，可打开覆盖层，聊天仍可用", async () =
   expect(sidebar).toHaveAttribute("aria-hidden", "true");
 });
 
+it("窄屏从抽屉选中首个会话后把焦点还给会话头的抽屉按钮", async () => {
+  setViewport(375);
+  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION] });
+  render(<AppShell />);
+
+  expect(await screen.findByText("添加项目或新建会话")).toBeInTheDocument();
+  const sidebar = screen.getByTestId("sidebar");
+  const emptyStateOpener = screen.getByRole("button", { name: "打开项目列表" });
+  fireEvent.click(emptyStateOpener);
+  expect(sidebar).toHaveAttribute("aria-hidden", "false");
+
+  fireEvent.click(within(sidebar).getByRole("button", { name: /任务/ }));
+
+  expect(sidebar).toHaveAttribute("aria-hidden", "true");
+  expect(emptyStateOpener).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "任务" })).toBeInTheDocument();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "打开项目列表" }));
+});
+
 it("没有选中会话时显示“添加项目或新建会话”空态并可打开添加项目", async () => {
   render(<AppShell />);
 
