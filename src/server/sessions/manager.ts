@@ -702,7 +702,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       sessionArgs,
       logPath: join(config.logDir, `${session.id}.log`),
       agentDir: config.piAgentDir,
-      livenessClock: titleOnly || config.protectBackgroundWork ? undefined : now,
+      livenessClock: titleOnly ? undefined : now,
       onLine: (line) => {
         if (titleOnly || session.proc !== proc) return;
         const decoded = decodeLine(line);

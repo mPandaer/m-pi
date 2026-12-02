@@ -630,13 +630,18 @@ it("空闲超时的会话即使未超过上限也会关闭，运行中的不关"
   }
 });
 
-function backgroundContext(managerOptions: Record<string, unknown> = {}, livenessIntervalMs = 0) {
+function backgroundContext(
+  managerOptions: Record<string, unknown> = {},
+  livenessIntervalMs = 0,
+  configOptions: Record<string, unknown> = {},
+) {
   const fixtureDir = mkdtempSync(join(tmpdir(), "m-pi-liveness-"));
   const livenessFile = join(fixtureDir, "state.json");
   const livenessCallsFile = join(fixtureDir, "calls.log");
   const ctx = context({
     scenario: { livenessFile, livenessCallsFile, livenessIntervalMs, state: { sessionFile: join(fixtureDir, "s.jsonl") } },
     managerOptions: { sweepIntervalMs: 0, ...managerOptions },
+    configOptions,
   });
   return {
     ...ctx,
@@ -683,6 +688,17 @@ it("名单随 state.patch 推送，进程退出后清空", async () => {
     expect((await ctx.manager.open(id)).state.subagents).toEqual([]);
   } finally {
     unsubscribe();
+    await ctx.cleanup();
+  }
+});
+
+it("protectBackgroundWork 开启时仍看到子代理名单", async () => {
+  const ctx = backgroundContext({}, 50, { protectBackgroundWork: true });
+  try {
+    const { id } = await ctx.manager.create({ projectPath: ctx.projectPath });
+    ctx.setWork({ [id]: { status: "idle", agents: [{ id: "a1", agent: "explorer" }] } });
+    await vi.waitFor(() => expect(ctx.manager.getSnapshot(id)!.state.subagents).toHaveLength(1));
+  } finally {
     await ctx.cleanup();
   }
 });
