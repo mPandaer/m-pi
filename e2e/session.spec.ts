@@ -118,9 +118,10 @@ test("后台会话跑完不会抹掉尚未落库的新建会话与草稿", async
   const releaseBackground = () => context.request.post(resumeUrl, { headers, timeout: 3_000, maxRetries: 2 });
   let resumeReleased = false;
   const refreshDir = mkdtempSync(join(tmpdir(), "m-pi-draft-refresh-"));
-  let refreshProjectPath: string | undefined;
+  let refreshProjectToRemove: string | undefined;
+  const errors: unknown[] = [];
   try {
-    refreshProjectPath = realpathSync(refreshDir);
+    const refreshProjectPath = realpathSync(refreshDir);
     const composer = page.getByLabel("输入消息");
     // 复用会等待 resume 放行的假 pi 场景，不依赖固定的运行时长。
     const backgroundPrompt = "续发延迟样例";
@@ -135,7 +136,16 @@ test("后台会话跑完不会抹掉尚未落库的新建会话与草稿", async
     await composer.fill("还没发的草稿");
     await expect(backgroundRow.getByLabel("运行中")).toBeVisible();
 
+    const projectsResponse = await context.request.get("/api/projects");
+    await expect(projectsResponse).toBeOK();
+    const { projects } = await projectsResponse.json() as { projects: Project[] };
+    expect(projects.some((project) => project.path === refreshProjectPath),
+      `临时项目路径 ${refreshProjectPath} 不应已在列表中`).toBe(false);
+
+    // POST 响应丢失时仍需清理；明确的 409 表示这个项目不是本次创建的。
+    refreshProjectToRemove = refreshProjectPath;
     const created = await context.request.post("/api/projects", { data: { path: refreshProjectPath, trustProject: false }, headers });
+    if (created.status() === 409) refreshProjectToRemove = undefined;
     await expect(created).toBeOK();
     const { project: refreshProject } = await created.json() as { project: Project };
 
@@ -155,22 +165,31 @@ test("后台会话跑完不会抹掉尚未落库的新建会话与草稿", async
     await expect(list).toBeOK();
     const { sessions: persisted } = await list.json() as { sessions: SessionSummary[] };
     expect(persisted.some((session) => session.id === draftId)).toBe(false);
+  } catch (error) {
+    errors.push(error);
   } finally {
-    try {
-      if (!resumeReleased) await expect(await releaseBackground(), "兜底放行后台会话").toBeOK();
-    } finally {
+    // 先关页再删除项目，避免清理触发的 sessionsChanged 影响页面。
+    for (const cleanup of [
+      async () => {
+        if (!resumeReleased) await expect(await releaseBackground(), "兜底放行后台会话").toBeOK();
+      },
+      () => page.close(),
+      async () => {
+        if (refreshProjectToRemove !== undefined) {
+          await removeRefreshProject(context.request, refreshProjectToRemove, headers);
+        }
+      },
+      () => rmSync(refreshDir, { recursive: true, force: true }),
+    ]) {
       try {
-        // 清理项目触发的 sessionsChanged 不再影响页面；关页失败也要尝试删除。
-        await page.close().finally(async () => {
-          if (refreshProjectPath !== undefined) {
-            await removeRefreshProject(context.request, refreshProjectPath, headers);
-          }
-        });
-      } finally {
-        rmSync(refreshDir, { recursive: true, force: true });
+        await cleanup();
+      } catch (error) {
+        errors.push(error);
       }
     }
   }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, "草稿回归用例及清理中的多处失败");
 });
 
 test("清掉本地选择后重开页面落在最近活动的会话上", async ({ page }) => {
