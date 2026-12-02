@@ -159,136 +159,18 @@ git commit -m "fix: 默认项写入按点击顺序取号，旧面板不再覆盖
 
 ---
 
-### Task 2: 窄屏"复制失败"反馈改挂气泡下方
+### Task 2: 窄屏复制失败在按钮原位反馈
 
 **Files:**
 - Modify: `client/src/components/CopyButton.tsx`
 - Modify: `client/src/components/ChatEntryView.tsx`
 - Test: `tests/client/chat-render.test.tsx`、`e2e/idea-dark.spec.ts`
 
-**Interfaces:**
-- Produces: `CopyButtonProps` 新增 `onStateChange?(state: CopyState): void`，`export type CopyState = "idle" | "copied" | "failed"`；每次 `state` 变化后通过 `useEffect` 回调一次。默认不传时行为与现在完全一致（所有其他调用点不受影响）。
-- 用户气泡的失败标签不再由 `CopyButton` 自绘，而是 `ChatEntryView` 在气泡内绘制：`data-testid="copy-failure"`、`absolute right-0 top-full mt-1`。
+**最终落地：** 早期用气泡旁的标签避免窄屏裁切，后来移入气泡又会挡住单字正文。终审改用同一个 28px（`h-7 w-7`）按钮内的红色 ×，保留 `复制消息` / `复制回复` 的可访问名称。失败时设置 `data-state="failed"`、`title="复制失败"`，并通过原有 `role="status"` 播报 `复制失败`（成功仍播报 `已复制`）。删除失败浮层、`data-testid="copy-failure"`、`onStateChange` 和为浮层预留的 `min-w-[5rem]`。复制槽保留 `whitespace-nowrap` 与 `right: calc(100% + 6px)`。
 
-理由（这是本任务唯一容易做错的地方）：失败标签若留在复制槽里，槽本身是 `absolute right-[calc(100%+6px)]`（在气泡左侧），标签只能向左生长；长消息气泡已占 90% 宽，左边只剩约 10% 视口，标签一定出界。把标签挂到气泡（`article` 是 `relative`）内部的右下角，右边缘与气泡右边缘对齐、向左生长，宽度只要小于内容列就永远在视口内。
-
-- [ ] **Step 1: 写失败测试（单元）**
-
-仿照该文件既有 `用户气泡复制失败时反馈不折行，按钮可访问名不变` 的写法：
-
-```tsx
-it("用户气泡的复制失败反馈挂在气泡下方，按钮不被撑宽", async () => {
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText: vi.fn().mockRejectedValue(new Error("拒绝")) },
-  });
-  Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
-  renderChat([{ id: "u", type: "user", text: "你好" }]);
-
-  const copy = screen.getByRole("button", { name: "复制消息" });
-  fireEvent.click(copy);
-  const failure = await screen.findByTestId("copy-failure");
-  expect(failure).toHaveTextContent("复制失败");
-  expect(failure.className).toContain("top-full");
-  expect(failure.className).toContain("right-0");
-  // 失败不再把按钮撑宽：成功与失败都是 28px 图标按钮。
-  expect(copy.className).toContain("w-7");
-  expect(screen.getByTestId("user-copy")).not.toContainElement(failure);
-});
-```
-
-- [ ] **Step 2: 跑测试确认失败**
-
-Run: `NODE_ENV=test npx vitest run tests/client/chat-render.test.tsx -t "复制失败反馈挂在气泡下方"`
-Expected: FAIL —— 找不到 `copy-failure`。
-
-- [ ] **Step 3: 实现**
-
-`CopyButton.tsx`：
-
-```tsx
-export type CopyState = "idle" | "copied" | "failed";
-
-export interface CopyButtonProps {
-  text: string;
-  label?: string;
-  className?: string;
-  onStateChange?(state: CopyState): void;
-}
-```
-
-在组件里加 `useEffect(() => { onStateChange?.(state); }, [state, onStateChange])`（`onStateChange` 由调用方用 `useCallback` 稳定，或允许每帧重跑——回调幂等）。
-
-`ChatEntryView.tsx`：把 `case "user"` 的分支抽成同文件的 `function UserBubble({ entry }: { entry: ChatEntry })`（`ChatEntry` 来自 `@shared/session.js`，`entry.type` 已是联合类型；hooks 不能写在 switch 分支里），组件内 `const [failed, setFailed] = useState(false)`：
-
-```tsx
-<article className="group relative ml-auto w-fit max-w-[90%] …">
-  <div className="…">{entry.text}</div>
-  <div data-testid="user-copy" className="absolute top-1/2 -translate-y-1/2 whitespace-nowrap …" style={{ right: "calc(100% + 6px)" }}>
-    <CopyButton text={entry.text} label="复制消息" onStateChange={(state) => setFailed(state === "failed")} />
-  </div>
-  {failed ? (
-    <span
-      data-testid="copy-failure"
-      className="pointer-events-none absolute right-0 top-full mt-1 whitespace-nowrap rounded border border-red-900/50 bg-red-950/80 px-1.5 py-0.5 text-xs text-red-300"
-    >
-      复制失败
-    </span>
-  ) : null}
-</article>
-```
-
-`CopyButton` 自身的 `inline` 失败内联标签保留（助手回复等其它调用点继续用它）。
-
-- [ ] **Step 4: 跑单测确认通过**
-
-Run: `NODE_ENV=test npx vitest run tests/client/chat-render.test.tsx`
-Expected: PASS（含既有复制成功/失败、几何、可访问名用例）。
-
-- [ ] **Step 5: 写窄屏几何 e2e**
-
-`e2e/idea-dark.spec.ts` 增加：
-
-```ts
-test("窄屏复制失败标签完整落在视口内且不撑宽气泡", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 780 });
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: () => Promise.reject(new Error("denied")) },
-    });
-    Document.prototype.execCommand = () => false;
-  });
-  await login(page);
-  await ensureProject(page);
-  await newSession(page);
-  const text = "这是一条会占满气泡宽度的用户消息".repeat(4);
-  await page.getByLabel("输入消息").fill(text);
-  await page.keyboard.press("Enter");
-  const article = page.getByTestId("chat-scroll").locator("article").filter({ hasText: text }).first();
-  const bubbleBefore = (await article.boundingBox())!;
-  await article.getByRole("button", { name: "复制消息" }).click();
-  const failure = page.getByTestId("copy-failure");
-  await expect(failure).toBeVisible();
-  const box = (await failure.boundingBox())!;
-  expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(390);
-  const bubbleAfter = (await article.boundingBox())!;
-  expect(Math.abs(bubbleAfter.width - bubbleBefore.width)).toBeLessThan(1);
-});
-```
-
-- [ ] **Step 6: 跑 e2e 确认通过**
-
-Run: `NODE_ENV=test npx playwright test e2e/idea-dark.spec.ts -g "窄屏复制失败标签"`
-Expected: 1 passed。
-
-- [ ] **Step 7: 提交**
-
-```bash
-git add client/src/components/CopyButton.tsx client/src/components/ChatEntryView.tsx tests/client/chat-render.test.tsx e2e/idea-dark.spec.ts
-git commit -m "fix: 窄屏复制失败反馈改挂气泡下方，避免被裁"
-```
+- [ ] **Step 1–4: 单元测试与实现** — 验证红叉、状态播报、按钮名称和宽度不变，气泡保留原有定位和宽度约束，只有正文和复制槽。`NODE_ENV=test npx vitest run tests/client/chat-render.test.tsx`。
+- [ ] **Step 5–6: 窄屏几何 e2e** — 在 390px 下分别验证长消息和单字消息。失败图标完整落在视口内，气泡宽高与失败前相同。`NODE_ENV=test npx playwright test e2e/idea-dark.spec.ts -g "复制失败图标"`。
+- [ ] **Step 7: 提交** — 原任务提交 `883fafa`，终审修复提交 `362f012`。
 
 ### Task 3: 保存默认不再占住会话操作队列
 
@@ -448,14 +330,20 @@ Expected: FAIL —— 第二次点击后仍 `aria-expanded="true"`。
 
 - [ ] **Step 3: 实现**
 
-- `const [explicit, setExplicit] = useState<boolean | null>(null);`，删除 `touch` ref 与 `clickedOpen`；
-- `const expanded = explicit ?? (hovered || focused);`
-- `onPointerEnter`：`if (event.pointerType === "mouse") setHovered(true)`；`onPointerLeave`：`setHovered(false); setExplicit(null);`
-- `onPointerDown`：`if (event.pointerType !== "mouse") { setHovered(false); setFocused(false); }`
-- `onFocus`：`if (explicit === null) setFocused(true)`（触屏/笔残留的 focus 不再打开提示）；`onBlur`：`setFocused(false); setExplicit(null);`
-- `onClick`：`setExplicit((value) => value === true ? false : true)`
+`expanded = explicit ?? (hovered || focused)`。终审确认的状态转换如下：
 
-语义：`explicit` 一旦存在就压过 hover/focus；离开或失焦后回到隐式规则。触屏的"点开-点关"与鼠标"点开-点关"因此共用一条路径。
+| 事件 | 状态更新 |
+| --- | --- |
+| 鼠标 `pointerenter` | `hovered = true`，`explicit = null` |
+| 鼠标 `pointerleave` | `hovered = false`，仅把 `explicit === true` 改为 `null`，保留 `false` |
+| 触屏或笔 `pointerdown` | `hovered = false`，`focused = false`，保留 `explicit` |
+| Tab / 方向键 `keydown` | `explicit = null` |
+| Escape | `explicit = false` |
+| `focus` | `focused = true` |
+| `blur` | `focused = false`，`explicit = null` |
+| `click` | `explicit === true` 时改为 `false`，否则改为 `true` |
+
+鼠标重新进入是新的悬停意图，恢复隐式规则。若此时仍有焦点，再次离开后提示仍打开，直到失焦。终审用例覆盖两次会获得焦点的鼠标点击、离开后仍关闭、重新进入后焦点接管，以及 Escape 关闭后重新进入才恢复悬停。
 
 - [ ] **Step 4: 跑测试确认通过**
 
@@ -744,7 +632,7 @@ it("面板固定行不可被压缩", async () => {
 });
 ```
 
-jsdom 没有布局，`getBoundingClientRect().height` 恒为 0，所以这里不断言几何——几何证据来自 Task 5 的 150px 浏览器用例（它能点选模型和调级别）。这条测试的价值是 `data-testid` + `shrink-0` 断言：固定行一旦丢掉 `shrink-0`，它立刻变红。
+jsdom 没有布局，`getBoundingClientRect().height` 恒为 0，所以这里不断言几何——几何证据来自 `e2e/commands.spec.ts` 中已有的「150px 高的模型面板可滚动切换模型和思考强度」用例。这条测试的价值是 `data-testid` + `shrink-0` 断言：固定行一旦丢掉 `shrink-0`，它立刻变红。
 
 - [ ] **Step 2: 跑测试确认失败**
 
