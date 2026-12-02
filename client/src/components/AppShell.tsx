@@ -409,7 +409,7 @@ export function AppShell() {
       `确定移除项目“${project.name}”？该项目下正在运行的会话会先被结束，pi 会话文件保留在磁盘上。`,
     );
     if (!confirmed) return;
-    void removeProject(project.path).catch((err: unknown) => setError(messageOf(err)));
+    void removeProject(project.path).then(reloadLists, (err: unknown) => setError(messageOf(err)));
   }
 
   async function handleDialogSubmit(input: ProjectDialogSubmit): Promise<void> {

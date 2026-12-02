@@ -233,24 +233,35 @@ it("输入区挂 dock 类，对话区带滚动承接样式钩子", async () => {
   expect(container.querySelector(".mpi-chat-feed")).not.toBeNull();
 });
 
-it("删除成功后即使刷新失败也不恢复该行，错误在列表重试提示中显示", async () => {
+it.each([
+  { target: "会话", rowName: /任务/, menuName: "从列表移除", path: "/api/sessions/s1" },
+  { target: "项目", rowName: "a", menuName: "移除项目", path: "/api/projects/%2Fp%2Fa" },
+])("删除后刷新失败（$target），草稿仍被移除且只显示列表重试提示", async ({ target, rowName, menuName, path }) => {
   useAppStore.setState({ projects: [PROJECT] });
   useAppStore.getState().addSession({ ...SESSION, sessionFile: null });
   useAppStore.getState().selectSession(SESSION.id);
   vi.spyOn(window, "confirm").mockReturnValue(true);
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(
-    { error: { code: "not-found", message: "会话不存在" } }, { status: 404 },
-  )));
+  const response = target === "项目"
+    ? new Response(null, { status: 204 })
+    : Response.json({ error: { code: "not-found", message: "会话不存在" } }, { status: 404 });
+  const fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "DELETE") return response;
+    if (url === "/api/projects") return Response.json({ projects: [] });
+    return Response.json({ error: { code: "internal", message: "列表刷新失败" } }, { status: 500 });
+  });
+  vi.stubGlobal("fetch", fetch);
   render(<AppShell />);
   await screen.findByRole("heading", { name: SESSION.title });
-  loadLists.mockRejectedValueOnce(new Error("列表刷新失败"));
+  loadLists.mockImplementationOnce(useAppStore.getInitialState().loadLists);
 
   const sidebar = screen.getByTestId("sidebar");
-  fireEvent.contextMenu(within(sidebar).getByRole("button", { name: /任务/ }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "从列表移除" }));
+  fireEvent.contextMenu(within(sidebar).getByRole("button", { name: rowName }));
+  fireEvent.click(screen.getByRole("menuitem", { name: menuName }));
+  expect(fetch).toHaveBeenCalledWith(path, expect.objectContaining({ method: "DELETE" }));
 
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("列表刷新失败");
+  expect(fetch).toHaveBeenCalledWith("/api/sessions", expect.objectContaining({ method: "GET" }));
   expect(within(alert).getByRole("button", { name: "重试" })).toBeInTheDocument();
   expect(useAppStore.getState().optimisticIds).toEqual([]);
   expect(within(sidebar).queryByRole("button", { name: /任务/ })).not.toBeInTheDocument();

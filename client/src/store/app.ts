@@ -44,6 +44,19 @@ function projectUrl(path: string): string {
   return `/api/projects/${encodeURIComponent(path)}`;
 }
 
+function removeConfirmedSessionRows(state: AppStore, ids: ReadonlySet<string>): Partial<AppStore> {
+  if (ids.size === 0) return {};
+  const removed = {
+    sessions: state.sessions.filter((session) => !ids.has(session.id)),
+    optimisticIds: state.optimisticIds.filter((id) => !ids.has(id)),
+  };
+  if (state.selectedSessionId !== null && ids.has(state.selectedSessionId)) {
+    writeStoredSelection(null);
+    return { ...removed, selectedSessionId: null, selectedProjectPath: null };
+  }
+  return removed;
+}
+
 export const useAppStore = create<AppStore>()((set, get) => ({
   projects: [],
   sessions: [],
@@ -159,12 +172,14 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
   async removeProject(path) {
     await api<void>("DELETE", projectUrl(path));
-    const { sessions, optimisticIds, forgetOptimistic } = get();
-    for (const session of sessions) {
-      if (session.projectPath === path && optimisticIds.includes(session.id)) forgetOptimistic(session.id);
-    }
-    await get().loadLists();
-    if (get().selectedProjectPath === path) set({ selectedProjectPath: null });
+    const state = get();
+    const ids = new Set(state.sessions
+      .filter((session) => session.projectPath === path && state.optimisticIds.includes(session.id))
+      .map((session) => session.id));
+    set({
+      ...removeConfirmedSessionRows(state, ids),
+      ...(state.selectedProjectPath === path ? { selectedProjectPath: null } : {}),
+    });
   },
 
   async createSession(projectPath) {
@@ -190,16 +205,6 @@ export const useAppStore = create<AppStore>()((set, get) => ({
       if (!(error instanceof ApiError && error.status === 404 && error.code === "not-found"
         && get().optimisticIds.includes(id))) throw error;
     }
-    const { sessions, optimisticIds, selectedSessionId } = get();
-    const removed = {
-      sessions: sessions.filter((session) => session.id !== id),
-      optimisticIds: optimisticIds.filter((optimisticId) => optimisticId !== id),
-    };
-    if (selectedSessionId === id) {
-      writeStoredSelection(null);
-      set({ ...removed, selectedSessionId: null, selectedProjectPath: null });
-    } else {
-      set(removed);
-    }
+    set(removeConfirmedSessionRows(get(), new Set([id])));
   },
 }));
