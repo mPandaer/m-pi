@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import type { SessionSummary } from "../src/shared/types.js";
+import type { Project, SessionSummary } from "../src/shared/types.js";
+import type { ServerMessage } from "../src/shared/ws.js";
 import { ensureProject, login, newSession } from "./helpers/workspace.js";
 
 /** 页面可能已有选中的会话；不能只等旧输入框可见就开始输入。 */
@@ -72,41 +76,72 @@ test("切换到别的会话后完成，左栏未读与标题计数出现", async
   await expect(unreadRow.locator("span.truncate")).toHaveCSS("font-weight", "400");
 });
 
-test("后台会话跑完不会抹掉尚未落库的新建会话与草稿", async ({ page }) => {
+test("后台会话跑完不会抹掉尚未落库的新建会话与草稿", async ({ page, context }) => {
+  let backgroundId: string | undefined;
+  await page.routeWebSocket((url) => url.pathname === "/ws", (socket) => {
+    socket.connectToServer().onMessage((payload) => {
+      if (typeof payload === "string") {
+        const message = JSON.parse(payload) as ServerMessage;
+        // 让这个会话的「已完成未读」只能来自真实列表刷新。
+        if (message.type === "sessionUpdate" && message.sessionId === backgroundId
+          && message.lastCompletedAt !== null) return;
+      }
+      socket.send(payload);
+    });
+  });
   await login(page);
   await ensureProject(page);
-  const backgroundId = await openNewSession(page);
+  backgroundId = await openNewSession(page);
   const composer = page.getByLabel("输入消息");
-  const feed = page.getByTestId("chat-scroll");
-  await composer.fill("长时间任务");
+  // 复用会等待 resume 放行的假 pi 场景，不依赖固定的运行时长。
+  const backgroundPrompt = "续发延迟样例";
+  await composer.fill(backgroundPrompt);
   await page.keyboard.press("Enter");
-  await expect(feed.getByText("后台运行", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("停止")).toBeVisible();
 
-  const sessions = page.getByRole("navigation", { name: "项目与会话" });
-  // 同名旧会话可能仍未读；本次会话是最新的「长时间任务」。
-  const backgroundRow = sessions.getByRole("button")
-    .filter({ has: page.getByText("长时间任务", { exact: true }) }).first();
-  // 状态点也可能先被 sessionUpdate 更新，另等完成触发的 sessionsChanged 列表读回。
-  const refreshed = page.waitForResponse(async (response) => {
-    if (new URL(response.url()).pathname !== "/api/sessions"
-      || response.request().method() !== "GET" || !response.ok()) return false;
-    const { sessions } = await response.json() as { sessions: SessionSummary[] };
-    return sessions.some((session) => session.id === backgroundId && session.lastCompletedAt !== null);
-  }, { timeout: 15_000 });
-
+  const sidebar = page.getByRole("navigation", { name: "项目与会话" });
+  const backgroundRow = sidebar.getByRole("button")
+    .filter({ has: page.getByText(backgroundPrompt, { exact: true }) }).first();
   const draftId = await openNewSession(page);
   await composer.fill("还没发的草稿");
   await expect(backgroundRow.getByLabel("运行中")).toBeVisible();
 
-  const [list] = await Promise.all([
-    refreshed,
-    expect(backgroundRow.getByLabel("已完成未读")).toBeVisible({ timeout: 15_000 }),
-  ]);
-  const { sessions: persisted } = await list.json() as { sessions: SessionSummary[] };
-  expect(persisted.some((session) => session.id === draftId)).toBe(false);
-  await expect(sessions.locator('button[aria-current="true"]')).toContainText("新会话");
-  await expect(composer).toHaveValue("还没发的草稿");
-  await expect(page.getByText("添加项目或新建会话")).toHaveCount(0);
+  const path = mkdtempSync(join(tmpdir(), "m-pi-draft-refresh-"));
+  const headers = { origin: new URL(page.url()).origin };
+  let refreshProject: Project | undefined;
+  try {
+    const created = await context.request.post("/api/projects", { data: { path, trustProject: false }, headers });
+    await expect(created).toBeOK();
+    ({ project: refreshProject } = await created.json() as { project: Project });
+
+    const released = await context.request.post(`/api/_e2e/release/${backgroundId}/resume`, { headers });
+    await expect(released).toBeOK();
+    // 独有项目名证明列表已应用，未读状态确保应用的不是更早的刷新。
+    await expect(sidebar.getByText(refreshProject.name, { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(backgroundRow.getByLabel("已完成未读")).toBeVisible({ timeout: 15_000 });
+
+    expect(await page.evaluate(() => localStorage.getItem("m-pi.selectedSessionId")),
+      "列表刷新后仍选中尚未落库的草稿会话").toBe(draftId);
+    await expect(sidebar.locator('button[aria-current="true"]')).toHaveText("新会话");
+    await expect(composer).toHaveValue("还没发的草稿");
+    await expect(page.getByText("添加项目或新建会话")).toHaveCount(0);
+
+    const list = await context.request.get("/api/sessions");
+    await expect(list).toBeOK();
+    const { sessions: persisted } = await list.json() as { sessions: SessionSummary[] };
+    expect(persisted.some((session) => session.id === draftId)).toBe(false);
+  } finally {
+    try {
+      if (refreshProject !== undefined) {
+        // 先关闭页面，清理项目触发的 sessionsChanged 不再影响此用例。
+        await page.close();
+        const removed = await context.request.delete(`/api/projects/${encodeURIComponent(refreshProject.path)}`, { headers });
+        await expect(removed).toBeOK();
+      }
+    } finally {
+      rmSync(path, { recursive: true, force: true });
+    }
+  }
 });
 
 test("清掉本地选择后重开页面落在最近活动的会话上", async ({ page }) => {
