@@ -79,9 +79,12 @@ export function normalizeModelId(id: string): NormalizedModelId {
   const slash = rest.lastIndexOf("/");
   if (slash >= 0) rest = rest.slice(slash + 1);
   rest = rest.replace(SEPARATOR_RUN, "-");
+  // 折叠是逐字符替换，长度不变：保存折叠前的原文，标签按它的原始写法识别。
+  const original = rest;
+  rest = rest.replace(VERSION_DOT, "-");
 
   let levelFromTag: string | undefined;
-  const level = LEVEL_TAG.exec(rest);
+  const level = LEVEL_TAG.exec(original.slice(0, rest.length));
   const levelValue = level?.at(1);
   if (level && levelValue !== undefined) {
     levelFromTag = levelValue;
@@ -89,16 +92,13 @@ export function normalizeModelId(id: string): NormalizedModelId {
   }
 
   let windowFromTag: number | undefined;
-  const window = WINDOW_TAG.exec(rest);
+  const window = WINDOW_TAG.exec(original.slice(0, rest.length));
   const windowSize = window?.at(1);
   const windowUnit = window?.at(2);
   if (window && windowSize !== undefined && (windowUnit === "k" || windowUnit === "m")) {
     windowFromTag = Number(windowSize) * WINDOW_UNITS[windowUnit];
     rest = rest.slice(0, window.index);
   }
-
-  // 标签先剥离再折叠版本点号：窗口标签要按原始写法判断小数点，`[1-5m]` 不能当标签。
-  rest = rest.replace(VERSION_DOT, "-");
 
   rest = stripDateTag(rest, LONG_DATE, isLongDateTag);
   rest = stripDateTag(rest, SHORT_DATE, isShortDateTag);

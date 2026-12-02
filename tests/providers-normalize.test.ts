@@ -38,11 +38,13 @@ it("没有标签时省略可选字段，而不是给 undefined", () => {
 });
 
 it("窗口标签只认字面小数点", () => {
-  expect(normalizeModelId("m[128k]").windowFromTag).toBe(128_000);
-  expect(normalizeModelId("m[1.5m]").windowFromTag).toBe(1_500_000);
-  expect(normalizeModelId("m[64K]").windowFromTag).toBe(64_000);
+  expect(normalizeModelId("m[128k]")).toEqual({ key: "m", windowFromTag: 128_000 });
+  expect(normalizeModelId("m[1.5m]")).toEqual({ key: "m", windowFromTag: 1_500_000 });
+  expect(normalizeModelId("m[64K]")).toEqual({ key: "m", windowFromTag: 64_000 });
   // 连字符不是小数点：`[1-5m]` 不是窗口标签，后缀原样留在 key 里
   expect(normalizeModelId("m[1-5m]")).toEqual({ key: "m[1-5m]" });
+  // 版本点号照旧按顺序折叠，标签从折叠前原文读出
+  expect(normalizeModelId("glm-4.6[1m]")).toEqual({ key: "glm-4-6", windowFromTag: 1_000_000 });
 });
 
 it("只认表内档位标签，其余括号原样保留", () => {
