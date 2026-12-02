@@ -240,8 +240,12 @@ test("自定义供应商保存富清单，上下文值与供应商徽章保留�
   await saveCustomProvider(page, "rich-relay", "富清单中转");
   const written = JSON.parse(readFileSync(await modelsPath(page), "utf8"));
   expect(written.providers["rich-relay"].models[0].thinkingLevelMap).toEqual({ low: "low", medium: "medium", high: "high" });
+  expect(written.providers["rich-relay"].models[0].cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
   const savedOverview = await (await page.request.get("/api/providers")).json();
-  expect(savedOverview.sources["rich-relay"]["e2e-model"].thinkingLevelMap).toBe("provider");
+  expect(savedOverview.sources["rich-relay"]["e2e-model"]).toMatchObject({
+    thinkingLevelMap: "provider", "cost.input": "provider", "cost.output": "default",
+    "cost.cacheRead": "default", "cost.cacheWrite": "default",
+  });
 
   const detail = page.getByTestId("provider-detail");
   const row = detail.getByRole("row").filter({ hasText: "rich-relay/e2e-model" });
@@ -250,6 +254,8 @@ test("自定义供应商保存富清单，上下文值与供应商徽章保留�
   await detail.getByRole("button", { name: "展开模型 e2e-model" }).click();
   const contextWindow = detail.getByLabel("模型 1 上下文", { exact: true });
   await expect(contextWindow).toHaveValue(String(RICH_CONTEXT_WINDOW));
+  await expect(detail.getByLabel("模型 1 价格 input")).toHaveValue("0");
+  await expect(detail.getByLabel("模型 1 价格 output")).toHaveValue("");
   await expect(detail.locator("label").filter({ hasText: /^上下文/ })
     .getByText("供应商", { exact: true })).toBeVisible();
 });

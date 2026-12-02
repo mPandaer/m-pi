@@ -784,6 +784,13 @@ it.each([
   expect(result.warnings).toEqual([`完整清单不可用（${reason}），已改用标准 /models`]);
 });
 
+it.each(["anthropic-messages", "google-generative-ai"] as const)("%s 请求失败时不探测其他协议或重试", async (api) => {
+  const fetchImpl = vi.fn(async () => json({}, { status: 400 }));
+  await expect(fetchModelsFromProvider({ api, baseUrl: "http://x/v1" }, { fetchImpl }))
+    .rejects.toMatchObject({ statusCode: 502 });
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
 it("标准清单形状未知时返回空列表并说明缺少数组", async () => {
   const fetchImpl = vi.fn(async () => json({ result: [] }));
   const result = await fetchModelsFromProvider(

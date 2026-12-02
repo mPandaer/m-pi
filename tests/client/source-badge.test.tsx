@@ -99,7 +99,10 @@ it("获取模型列表后勾选候选，逐字段预填并保存来源", async (
         maxTokens: "models-dev",
         input: "models-dev",
         reasoning: "models-dev",
-        cost: "models-dev",
+        "cost.input": "models-dev",
+        "cost.output": "models-dev",
+        "cost.cacheRead": "models-dev",
+        "cost.cacheWrite": "models-dev",
       },
     },
   });

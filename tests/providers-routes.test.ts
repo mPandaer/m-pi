@@ -137,7 +137,7 @@ it("PUT 写路由要求 Origin，带 Origin 才更新", async () => {
   await ctx.close();
 });
 
-it("takeover 透传 dryRun/revision", async () => {
+it("takeover 透传 dryRun、revision 和试运行 planHash", async () => {
   const takeover = vi.fn(async () => preview);
   const ctx = makeTestContext({ providerService: stubService({ takeover }) });
   const cookie = await login(ctx.app);
@@ -151,6 +151,13 @@ it("takeover 透传 dryRun/revision", async () => {
   expect(res.statusCode).toBe(200);
   expect(res.json()).toEqual(preview);
   expect(takeover).toHaveBeenCalledWith({ dryRun: true, revision: "sha256:r1" });
+
+  const confirm = await ctx.app.inject({
+    method: "POST", url: "/api/providers/takeover", headers: { cookie, origin: ORIGIN, host: HOST },
+    payload: { dryRun: false, revision: "sha256:r1", planHash: "sha256:plan" },
+  });
+  expect(confirm.statusCode).toBe(200);
+  expect(takeover).toHaveBeenLastCalledWith({ dryRun: false, revision: "sha256:r1", planHash: "sha256:plan" });
 
   const bad = await ctx.app.inject({
     method: "POST",

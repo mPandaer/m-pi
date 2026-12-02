@@ -583,7 +583,8 @@ const upstream = createServer((request, response) => {
       context_window: 234_567,
       max_output_tokens: 32_768,
       input_modalities: ["text", "image"],
-      supported_reasoning_levels: ["low", "medium", "high"],
+      supported_reasoning_levels: ["off", "low", "medium", "high"],
+      pricing: { input: 0 },
     }] } : { data: [{ id: "e2e-model" }] }));
     return;
   }
