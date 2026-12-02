@@ -433,20 +433,25 @@ function makeBuiltinContext(
   return ctx;
 }
 
-it("GET /api/providers 只嵌入内置目录摘要，不返回内置模型清单", async () => {
-  const ctx = makeBuiltinContext();
+it("GET /api/providers 的内置目录不含 models，已有自定义供应商仍内联模型", async () => {
+  const ctx = makeBuiltinContext(undefined, {
+    opencode: { apiKey: "$OPENCODE_API_KEY" },
+    builtin: { api: "openai-completions", baseUrl: "http://x/v1", models: [{ id: "legacy-model" }] },
+  });
   const cookie = await login(ctx.app);
   const res = await ctx.app.inject({ url: "/api/providers", headers: { cookie } });
   expect(res.statusCode).toBe(200);
-  const { builtinCatalog } = res.json();
+  const { builtinCatalog, providers } = res.json<ProvidersResponse>();
+  expect(providers.find(({ id }) => id === "builtin")).toMatchObject({
+    kind: "custom", models: [{ id: "legacy-model" }],
+  });
   expect(builtinCatalog).toMatchObject({
     available: true,
     generatedAt: "2026-12-01T00:00:00.000Z",
     storeCheckedAt: "2026-12-02T00:00:00.000Z",
     providers: [{ id: "opencode", modelCount: 1 }, { id: "opencode-go", modelCount: 1 }],
   });
-  expect(JSON.stringify(builtinCatalog)).not.toContain('"models":[');
-  expect(res.body).not.toContain('"models":[{');
+  expect(JSON.stringify(builtinCatalog)).not.toContain('"models":');
 });
 
 it("GET /api/providers/builtin 返回同一摘要；配置来自文件，可用性来自探针", async () => {

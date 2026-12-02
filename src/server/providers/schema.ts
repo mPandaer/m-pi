@@ -85,6 +85,7 @@ const MODEL_ADVANCED_FORBIDDEN = [
   "thinkingLevelMap",
 ] as const;
 
+// 新自定义标识不能占用目录路由 /api/providers/builtin；已有条目允许保留。
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 const PROVIDER_ID_MAX_LENGTH = 64;
 const MODEL_ID_MAX_LENGTH = 200;
@@ -526,6 +527,10 @@ function validateProviderId(
     return;
   }
   if (provider.kind !== "builtin") {
+    if (id === "builtin" && !options.existingIds.has(id)) {
+      error("id", "标识 builtin 保留给内置目录路径 /api/providers/builtin");
+      return;
+    }
     if (isBuiltinIdForCustomValidation(id, options.kinds, options.builtinProviders)) {
       error("id", "该标识属于 pi 内置供应商，请用「添加内置供应商」");
       return;

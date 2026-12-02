@@ -357,6 +357,31 @@ it("保存前校验所有供应商，错误返回 validation-failed 与 issues",
   expect(readFileSync(file, "utf8")).not.toContain("openai");
 });
 
+it("拒绝新建或改名为目录路由保留的 builtin 标识，且不写盘", async () => {
+  const service = makeService({
+    fileText: JSON.stringify({ "$m-pi": { managed: true }, providers: { relay: relayProvider } }),
+  });
+  const original = readFileSync(file, "utf8");
+  const revision = (await service.getOverview()).file.revision!;
+  const provider = { ...myrelayProvider, id: "builtin" };
+  const error = { code: "validation-failed", message: expect.stringContaining("/api/providers/builtin") };
+  await expect(service.create(provider, revision)).rejects.toMatchObject(error);
+  await expect(service.update("relay", provider, revision)).rejects.toMatchObject(error);
+  expect(readFileSync(file, "utf8")).toBe(original);
+});
+
+it("已有 builtin 自定义条目仍可读取、接管、编辑或改为其他标识", async () => {
+  const service = makeService({ fileText: JSON.stringify({ providers: { builtin: relayProvider } }) });
+  expect(await service.getProvider("builtin")).toMatchObject({ id: "builtin", kind: "custom", models: [{ id: "m1" }] });
+  await service.takeover();
+  const revision = (await service.getOverview()).file.revision!;
+  const edited = await service.update("builtin", { ...myrelayProvider, id: "builtin", name: "Existing" }, revision);
+  expect(await service.getProvider("builtin")).toMatchObject({ name: "Existing" });
+  await service.update("builtin", myrelayProvider, edited.file.revision!);
+  expect(await service.getProvider("builtin")).toBeNull();
+  expect(await service.getProvider(myrelayProvider.id)).toMatchObject({ id: myrelayProvider.id });
+});
+
 it("update 替换同 id，缺失 404；remove 允许清空 providers", async () => {
   const service = makeService({ fileText: null });
   await service.takeover({ dryRun: false, revision: null });

@@ -126,6 +126,20 @@ it("校验：保留/占用标识与自身 currentId 的规则", () => {
   }, options).map((i) => i.path)).toContain("id");
 });
 
+it("自定义标识 builtin 为目录路由保留，已存在的同名条目可保留", () => {
+  const config = {
+    id: "builtin", kind: "custom" as const, api: "openai-completions" as const,
+    baseUrl: "http://x/v1", models: [{ id: "m1" }],
+  };
+  const options = { reservedIds: new Set<string>(), existingIds: new Set<string>() };
+  expect(validateProviderConfig(config, options)).toEqual([
+    { level: "error", path: "id", message: "标识 builtin 保留给内置目录路径 /api/providers/builtin" },
+  ]);
+  expect(validateProviderConfig(config, {
+    ...options, existingIds: new Set(["builtin"]), currentId: "builtin",
+  })).toEqual([]);
+});
+
 it("slugify 生成小写标识，纯中文为空，最长 64", () => {
   expect(slugifyProviderName("My Relay")).toBe("my-relay");
   expect(slugifyProviderName("我的中转")).toBe("");

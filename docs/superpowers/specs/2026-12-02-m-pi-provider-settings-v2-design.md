@@ -453,6 +453,8 @@ export interface ProvidersResponse {
 }
 ```
 
+仅 `builtinCatalog` 受「只含摘要」约束；自定义供应商的模型清单通常很小，沿用 V1 内联 `providers[].models`，详情视图无需另发请求即可渲染。
+
 ### 13.3 API 变化
 
 | 方法 | 路径 | 变化 |
