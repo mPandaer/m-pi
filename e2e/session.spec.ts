@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { setTimeout as delay } from "node:timers/promises";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import type { Project, SessionSummary } from "../src/shared/types.js";
 import type { ServerMessage } from "../src/shared/ws.js";
 import { ensureProject, login, newSession } from "./helpers/workspace.js";
@@ -76,6 +77,26 @@ test("切换到别的会话后完成，左栏未读与标题计数出现", async
   await expect(unreadRow.locator("span.truncate")).toHaveCSS("font-weight", "400");
 });
 
+async function removeRefreshProject(request: APIRequestContext, path: string, headers: { origin: string }): Promise<void> {
+  const url = `/api/projects/${encodeURIComponent(path)}`;
+  for (let attempt = 1; ; attempt++) {
+    const removed = await request.delete(url, { headers, timeout: 3_000 }).catch((error: unknown) => {
+      if (attempt === 3) throw error;
+      return undefined;
+    });
+    if (removed !== undefined) {
+      const status = removed.status();
+      // POST 或前一次 DELETE 的响应丢失时，项目可能已经不存在。
+      if (removed.ok() || status === 404) return;
+      if (attempt === 3 || (status < 500 && status !== 408 && status !== 429)) {
+        await expect(removed, `清理临时项目 ${path}`).toBeOK();
+        return;
+      }
+    }
+    await delay(100 * attempt);
+  }
+}
+
 test("后台会话跑完不会抹掉尚未落库的新建会话与草稿", async ({ page, context }) => {
   let backgroundId: string | undefined;
   await page.routeWebSocket((url) => url.pathname === "/ws", (socket) => {
@@ -92,30 +113,34 @@ test("后台会话跑完不会抹掉尚未落库的新建会话与草稿", async
   await login(page);
   await ensureProject(page);
   backgroundId = await openNewSession(page);
-  const composer = page.getByLabel("输入消息");
-  // 复用会等待 resume 放行的假 pi 场景，不依赖固定的运行时长。
-  const backgroundPrompt = "续发延迟样例";
-  await composer.fill(backgroundPrompt);
-  await page.keyboard.press("Enter");
-  await expect(page.getByLabel("停止")).toBeVisible();
-
-  const sidebar = page.getByRole("navigation", { name: "项目与会话" });
-  const backgroundRow = sidebar.getByRole("button")
-    .filter({ has: page.getByText(backgroundPrompt, { exact: true }) }).first();
-  const draftId = await openNewSession(page);
-  await composer.fill("还没发的草稿");
-  await expect(backgroundRow.getByLabel("运行中")).toBeVisible();
-
-  const path = mkdtempSync(join(tmpdir(), "m-pi-draft-refresh-"));
   const headers = { origin: new URL(page.url()).origin };
-  let refreshProject: Project | undefined;
+  const resumeUrl = `/api/_e2e/release/${backgroundId}/resume`;
+  const releaseBackground = () => context.request.post(resumeUrl, { headers, timeout: 3_000, maxRetries: 2 });
+  let resumeReleased = false;
+  const refreshDir = mkdtempSync(join(tmpdir(), "m-pi-draft-refresh-"));
+  let refreshProjectPath: string | undefined;
   try {
-    const created = await context.request.post("/api/projects", { data: { path, trustProject: false }, headers });
-    await expect(created).toBeOK();
-    ({ project: refreshProject } = await created.json() as { project: Project });
+    refreshProjectPath = realpathSync(refreshDir);
+    const composer = page.getByLabel("输入消息");
+    // 复用会等待 resume 放行的假 pi 场景，不依赖固定的运行时长。
+    const backgroundPrompt = "续发延迟样例";
+    await composer.fill(backgroundPrompt);
+    await page.keyboard.press("Enter");
+    await expect(page.getByLabel("停止")).toBeVisible();
 
-    const released = await context.request.post(`/api/_e2e/release/${backgroundId}/resume`, { headers });
-    await expect(released).toBeOK();
+    const sidebar = page.getByRole("navigation", { name: "项目与会话" });
+    const backgroundRow = sidebar.getByRole("button")
+      .filter({ has: page.getByText(backgroundPrompt, { exact: true }) }).first();
+    const draftId = await openNewSession(page);
+    await composer.fill("还没发的草稿");
+    await expect(backgroundRow.getByLabel("运行中")).toBeVisible();
+
+    const created = await context.request.post("/api/projects", { data: { path: refreshProjectPath, trustProject: false }, headers });
+    await expect(created).toBeOK();
+    const { project: refreshProject } = await created.json() as { project: Project };
+
+    await expect(await releaseBackground()).toBeOK();
+    resumeReleased = true;
     // 独有项目名证明列表已应用，未读状态确保应用的不是更早的刷新。
     await expect(sidebar.getByText(refreshProject.name, { exact: true })).toBeVisible({ timeout: 15_000 });
     await expect(backgroundRow.getByLabel("已完成未读")).toBeVisible({ timeout: 15_000 });
@@ -132,14 +157,18 @@ test("后台会话跑完不会抹掉尚未落库的新建会话与草稿", async
     expect(persisted.some((session) => session.id === draftId)).toBe(false);
   } finally {
     try {
-      if (refreshProject !== undefined) {
-        // 先关闭页面，清理项目触发的 sessionsChanged 不再影响此用例。
-        await page.close();
-        const removed = await context.request.delete(`/api/projects/${encodeURIComponent(refreshProject.path)}`, { headers });
-        await expect(removed).toBeOK();
-      }
+      if (!resumeReleased) await expect(await releaseBackground(), "兜底放行后台会话").toBeOK();
     } finally {
-      rmSync(path, { recursive: true, force: true });
+      try {
+        // 清理项目触发的 sessionsChanged 不再影响页面；关页失败也要尝试删除。
+        await page.close().finally(async () => {
+          if (refreshProjectPath !== undefined) {
+            await removeRefreshProject(context.request, refreshProjectPath, headers);
+          }
+        });
+      } finally {
+        rmSync(refreshDir, { recursive: true, force: true });
+      }
     }
   }
 });
