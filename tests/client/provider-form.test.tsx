@@ -99,7 +99,7 @@ it("未改动的来源原样提交", async () => {
   render(
     <ProviderForm
       initial={initialProvider()}
-      sources={{ relay: { m1: { contextWindow: "catalog" } } }}
+      sources={{ relay: { m1: { contextWindow: "models-dev" } } }}
       reservedIds={new Set()}
       existingIds={new Set(["relay"])}
       onSave={onSave}
@@ -115,7 +115,7 @@ it("未改动的来源原样提交", async () => {
     Record<string, unknown>,
   ];
   expect(provider.models[0].contextWindow).toBe(1000);
-  expect(sources).toEqual({ relay: { m1: { contextWindow: "catalog" } } });
+  expect(sources).toEqual({ relay: { m1: { contextWindow: "models-dev" } } });
 });
 
 it("手动修改的字段来源变成「手填」", async () => {
@@ -123,7 +123,7 @@ it("手动修改的字段来源变成「手填」", async () => {
   render(
     <ProviderForm
       initial={initialProvider()}
-      sources={{ relay: { m1: { contextWindow: "catalog" } } }}
+      sources={{ relay: { m1: { contextWindow: "models-dev" } } }}
       reservedIds={new Set()}
       existingIds={new Set(["relay"])}
       onSave={onSave}
@@ -266,7 +266,7 @@ it("drift 覆盖提交完整供应商列表与 revision", async () => {
     providers: [initialProvider()],
     external: [],
     backups: [],
-    sources: { relay: { m1: { contextWindow: "catalog" } } },
+    sources: { relay: { m1: { contextWindow: "models-dev" } } },
   };
   const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
     jsonResponse({

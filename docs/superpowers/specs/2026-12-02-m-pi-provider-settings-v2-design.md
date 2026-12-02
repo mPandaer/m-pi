@@ -177,14 +177,14 @@ pi 目录与 models.dev 都按「同一个模型」查，而不是精确 id。�
 6. 去窗口标签并**读取**它：尾部 `[1m]`、`[200k]`、`[1M]` → 上下文取 1_000_000 / 200_000；标签优先于目录值，低于供应商自报值。
 7. 再次 trim `-`。
 
-查找顺序（每一层内部：精确 → 归一化）：
+查找顺序（两份目录均按归一化 id 查找）：
 
 1. **供应商自报**（含 `[..]` 标签）。
 2. **pi 内置目录**（§9.1 的数据，按 provider 无关的全局 id 索引；优先取与本供应商 `api` 相同的条目）。
 3. **models.dev**（沿用 v1 缓存，TTL 7 天）。
 4. **pi 默认**：`contextWindow 128000`、`maxTokens 16384`，`input` 不填。
 
-同一层内多个候选：同值取多数票；平票则该字段留空并记 warning（不猜）。
+同一目录按归一化 id 逐字段投票，每个供应商每字段一票。重复值只算一票；同一供应商的值自相矛盾时，该字段留空并记 warning。否则采用唯一最高票，不要求过半；最高票并列时也留空并记 warning（不猜）。缺失字段继续尝试下一个来源。
 
 **档位（`thinkingLevelMap`）不从目录照搬。** pi 目录里的 map 带具体厂商语义（如 anthropic 的 `{"off": null, "xhigh": "xhigh", "max": "max"}`，`off: null` 是 Claude 的 `forceAdaptiveThinking` 行为）。照搬到中转站会隐藏 `off`、并可能发出对方不接受的 effort 值。规则：
 
@@ -194,7 +194,7 @@ pi 目录与 models.dev 都按「同一个模型」查，而不是精确 id。�
 
 ### 8.4 来源与展现
 
-- 来源枚举从 `provider | catalog | default | manual` 扩为 `provider | pi-catalog | models-dev | default | manual`。
+- 来源枚举从 `provider | catalog | default | manual` 扩为 `provider | pi-catalog | models-dev | default | manual`。主来源优先取上下文字段的来源；无上下文字段时按来源优先级取第一个存在的。旧状态文件中的目录来源在读取时映射为 `models-dev`，不触发写盘。
 - 列表/详情仍在数值旁显示小徽章；`provider` 绿、`pi-catalog` 中性、`models-dev` 淡且带「参考」、`default` 灰、`manual` 蓝。
 - 折叠行只显示事实：`名字 · 上下文 · text/image · 档位`。展开才编辑。
 - 一条 warning 汇总：几张模型用了目录值、几张只有默认值。

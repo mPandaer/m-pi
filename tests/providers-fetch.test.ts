@@ -60,7 +60,7 @@ it("fetch 被拒绝时也清理超时定时器", async () => {
     await expect(fetchModelsFromProvider(
       { api: "openai-completions", baseUrl: "http://x/v1" },
       {
-        catalog: EMPTY_CATALOG,
+        modelsDevCatalog: EMPTY_CATALOG,
         fetchImpl: async () => {
           throw new Error("boom");
         },
@@ -77,7 +77,7 @@ it("openai-completions 带 Bearer 并解析 data[].id", async () => {
   const result = await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://127.0.0.1:8317/v1", apiKey: "k" },
     {
-      catalog: EMPTY_CATALOG,
+      modelsDevCatalog: EMPTY_CATALOG,
       fetchImpl: async (input, init) => {
         calls.push({ url: String(input), init });
         return json({ data: [{ id: "m1" }] });
@@ -98,7 +98,7 @@ it("openai-responses 使用同一 models 端点与 Bearer", async () => {
   const result = await fetchModelsFromProvider(
     { api: "openai-responses", baseUrl: "http://x/v1/", apiKey: "k" },
     {
-      catalog: EMPTY_CATALOG,
+      modelsDevCatalog: EMPTY_CATALOG,
       fetchImpl: async (input) => {
         requested = String(input);
         return json({ data: [{ id: "resp-1" }] });
@@ -115,7 +115,7 @@ it("anthropic 带 x-api-key + anthropic-version，解析 max_input_tokens", asyn
   const result = await fetchModelsFromProvider(
     { api: "anthropic-messages", baseUrl: "http://127.0.0.1:8317/v1", apiKey: "sk-ant" },
     {
-      catalog: EMPTY_CATALOG,
+      modelsDevCatalog: EMPTY_CATALOG,
       fetchImpl: async (input, requestInit) => {
         requested = String(input);
         init = requestInit;
@@ -158,7 +158,7 @@ it("google-generative-ai 把 key 放查询串并解析 models[]", async () => {
       apiKey: "g-key",
     },
     {
-      catalog: EMPTY_CATALOG,
+      modelsDevCatalog: EMPTY_CATALOG,
       fetchImpl: async (input) => {
         requested = new URL(String(input));
         return json({
@@ -191,7 +191,7 @@ it.each(["anthropic-messages", "google-generative-ai"] as const)(
     await fetchModelsFromProvider(
       { api, baseUrl: "https://example.com/v1?api-version=2024-10-21&client_version=other" },
       {
-        catalog: EMPTY_CATALOG,
+        modelsDevCatalog: EMPTY_CATALOG,
         fetchImpl: async (input) => {
           requests.push(new URL(String(input)));
           return json({ data: [{ id: "m1" }] });
@@ -208,7 +208,7 @@ it("google-generative-ai 的 data[] 不用 name 作为模型 id，即使响应�
   const result = await fetchModelsFromProvider(
     { api: "google-generative-ai", baseUrl: "https://example.com/v1beta" },
     {
-      catalog: EMPTY_CATALOG,
+      modelsDevCatalog: EMPTY_CATALOG,
       fetchImpl: async () => json({
         data: [{ name: "Display label" }, { model: "gemini-x", name: "Gemini X" }],
         models: [{ name: "models/gemini-y" }],
@@ -231,7 +231,7 @@ it("azure-openai-responses 使用 api-key 头并保留 baseUrl 查询串", async
       apiKey: "az-key",
     },
     {
-      catalog: EMPTY_CATALOG,
+      modelsDevCatalog: EMPTY_CATALOG,
       fetchImpl: async (input, requestInit) => {
         requested = new URL(String(input));
         init = requestInit;
@@ -254,7 +254,7 @@ it("没有 key 时两次都不发认证头，两次清单都空则提示没有�
   const result = await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://127.0.0.1:8317/v1" },
     {
-      catalog: EMPTY_CATALOG,
+      modelsDevCatalog: EMPTY_CATALOG,
       fetchImpl: async (_input, init) => {
         seen.push(headersOf(init).get("authorization"));
         return json({ data: [] });
@@ -275,18 +275,18 @@ it("$VAR / ${VAR} 从服务环境解析；未设置时不发请求并给出警�
 
   await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://x/v1", apiKey: "$TEST_KEY" },
-    { catalog: EMPTY_CATALOG, fetchImpl: fetcher, env: { TEST_KEY: "resolved" } },
+    { modelsDevCatalog: EMPTY_CATALOG, fetchImpl: fetcher, env: { TEST_KEY: "resolved" } },
   );
   await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://x/v1", apiKey: "${TEST_KEY}" },
-    { catalog: EMPTY_CATALOG, fetchImpl: fetcher, env: { TEST_KEY: "resolved" } },
+    { modelsDevCatalog: EMPTY_CATALOG, fetchImpl: fetcher, env: { TEST_KEY: "resolved" } },
   );
   expect(seen).toEqual(["Bearer resolved", "Bearer resolved"]);
 
   const missingFetch = vi.fn(async () => json({ data: [] }));
   const missing = await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://x/v1", apiKey: "$MISSING_KEY" },
-    { catalog: EMPTY_CATALOG, fetchImpl: missingFetch, env: {} },
+    { modelsDevCatalog: EMPTY_CATALOG, fetchImpl: missingFetch, env: {} },
   );
   expect(missingFetch).not.toHaveBeenCalled();
   expect(missing.models).toEqual([]);
@@ -297,7 +297,7 @@ it("!command 凭据不执行，返回包含「临时」的警告", async () => {
   const fetchMock = vi.fn(async () => json({ data: [] }));
   const result = await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://x/v1", apiKey: "!echo key" },
-    { catalog: EMPTY_CATALOG, fetchImpl: fetchMock },
+    { modelsDevCatalog: EMPTY_CATALOG, fetchImpl: fetchMock },
   );
   expect(fetchMock).not.toHaveBeenCalled();
   expect(result.warnings.join("")).toContain("临时");
@@ -328,7 +328,7 @@ it("上游错误、重定向和超大响应都映射为 upstream-error", async (
     try {
       await fetchModelsFromProvider(
         { api: "openai-completions", baseUrl: "http://x/v1" },
-        { catalog: EMPTY_CATALOG, fetchImpl: async () => response },
+        { modelsDevCatalog: EMPTY_CATALOG, fetchImpl: async () => response },
       );
     } catch (error) {
       expect(error).toBeInstanceOf(HttpError);
@@ -473,7 +473,7 @@ it("没有缓存且网络失败时目录返回 null", async () => {
   expect(await catalog.lookup("m1")).toBeNull();
 });
 
-it("三层来源：供应商有值优先，其次目录，最后 pi 默认", async () => {
+it("models.dev 补齐供应商未报字段；供应商自报优先", async () => {
   const fetchImpl = async () => json({ data: [{ id: "m1" }] });
   const catalog = fakeCatalog({
     ambiguous: false,
@@ -489,7 +489,7 @@ it("三层来源：供应商有值优先，其次目录，最后 pi 默认", asy
 
   const fromCatalog = await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://x/v1" },
-    { catalog, fetchImpl },
+    { modelsDevCatalog: catalog, fetchImpl },
   );
   expect(fromCatalog.models[0]).toMatchObject({
     id: "m1",
@@ -498,19 +498,19 @@ it("三层来源：供应商有值优先，其次目录，最后 pi 默认", asy
     input: ["text"],
     reasoning: true,
     cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
-    source: "catalog",
+    source: "models-dev",
     sources: {
-      contextWindow: "catalog",
-      maxTokens: "catalog",
-      input: "catalog",
-      reasoning: "catalog",
-      cost: "catalog",
+      contextWindow: "models-dev",
+      maxTokens: "models-dev",
+      input: "models-dev",
+      reasoning: "models-dev",
+      cost: "models-dev",
     },
   });
 
   const fromDefaults = await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://x/v1" },
-    { catalog: EMPTY_CATALOG, fetchImpl },
+    { modelsDevCatalog: EMPTY_CATALOG, fetchImpl },
   );
   expect(fromDefaults.models[0]).toMatchObject({
     id: "m1",
@@ -524,7 +524,7 @@ it("三层来源：供应商有值优先，其次目录，最后 pi 默认", asy
   const provider = await fetchModelsFromProvider(
     { api: "anthropic-messages", baseUrl: "http://x/v1", apiKey: "k" },
     {
-      catalog,
+      modelsDevCatalog: catalog,
       fetchImpl: async () => json({
         data: [{ id: "claude", max_input_tokens: 200000, max_tokens: 8192 }],
       }),
@@ -535,7 +535,74 @@ it("三层来源：供应商有值优先，其次目录，最后 pi 默认", asy
     contextWindow: 200000,
     maxTokens: 8192,
     source: "provider",
-    sources: { contextWindow: "provider", maxTokens: "provider", input: "catalog" },
+    sources: { contextWindow: "provider", maxTokens: "provider", input: "models-dev" },
+  });
+});
+
+it("两份目录同时注入时逐字段取 pi 目录、models.dev 或默认值", async () => {
+  const piCatalog: ModelCatalog = {
+    lookup: async (id) => ({
+      values: id === "pi" ? { contextWindow: 1_000_000, reasoning: false } : {},
+      ambiguous: id === "dev",
+      ambiguousFields: id === "dev" ? ["contextWindow"] : [],
+    }),
+  };
+  const modelsDevCatalog: ModelCatalog = {
+    lookup: async (id) => ({
+      values: id === "default" ? {} : { contextWindow: 272_000, reasoning: true, maxTokens: 4096 },
+      ambiguous: false,
+      ambiguousFields: [],
+    }),
+  };
+  const result = await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://x/v1" },
+    {
+      piCatalog,
+      modelsDevCatalog,
+      fetchImpl: async () => json({ data: [{ id: "pi" }, { id: "dev" }, { id: "default" }] }),
+    },
+  );
+  expect(result.models).toMatchObject([
+    {
+      id: "pi",
+      contextWindow: 1_000_000,
+      reasoning: false,
+      maxTokens: 4096,
+      source: "pi-catalog",
+      sources: { contextWindow: "pi-catalog", reasoning: "pi-catalog", maxTokens: "models-dev" },
+    },
+    {
+      id: "dev",
+      contextWindow: 272000,
+      source: "models-dev",
+      sources: { contextWindow: "models-dev" },
+    },
+    {
+      id: "default",
+      contextWindow: 128000,
+      source: "default",
+      sources: { contextWindow: "default" },
+    },
+  ]);
+  expect(result.warnings).toEqual([expect.stringContaining("pi 目录中模型 dev 的字段 contextWindow")]);
+});
+
+it.each([
+  { id: "model[272k]", context_window: undefined },
+  { id: "model[1m]", context_window: 272000 },
+])("供应商自报或窗口标签优先于 pi 目录：$id", async (row) => {
+  const result = await fetchModelsFromProvider(
+    { api: "openai-completions", baseUrl: "http://x/v1" },
+    {
+      piCatalog: fakeCatalog({ values: { contextWindow: 1_000_000 }, ambiguous: false, ambiguousFields: [] }),
+      fetchImpl: async () => json({ data: [row] }),
+    },
+  );
+  expect(result.models[0]).toMatchObject({
+    id: row.id,
+    contextWindow: 272000,
+    source: "provider",
+    sources: { contextWindow: "provider" },
   });
 });
 
@@ -547,14 +614,14 @@ it("目录冲突时只用无冲突字段并给出警告", async () => {
   });
   const result = await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://x/v1" },
-    { catalog, fetchImpl: async () => json({ data: [{ id: "m1" }] }) },
+    { modelsDevCatalog: catalog, fetchImpl: async () => json({ data: [{ id: "m1" }] }) },
   );
   expect(result.models[0]).toMatchObject({
     id: "m1",
     contextWindow: 128000,
     maxTokens: 4096,
-    source: "catalog",
-    sources: { contextWindow: "default", maxTokens: "catalog" },
+    source: "default",
+    sources: { contextWindow: "default", maxTokens: "models-dev" },
   });
   expect(result.warnings.join("")).toContain("m1");
 });
@@ -597,7 +664,9 @@ it("POST /api/providers/fetch-models 从已保存供应商读连接信息", asyn
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
     async (input, init) => {
       const url = String(input);
-      if (url.startsWith("https://models.dev/")) return json({});
+      if (url.startsWith("https://models.dev/")) {
+        return json({ example: { models: { m1: { limit: { context: 272_000 } } } } });
+      }
       providerCalls.push({ url, headers: new Headers(init?.headers) });
       return json({ data: [{ id: "m1" }] });
     },
@@ -613,8 +682,9 @@ it("POST /api/providers/fetch-models 从已保存供应商读连接信息", asyn
       payload: { providerId: "relay" },
     });
     expect(res.statusCode).toBe(200);
-    const body = res.json() as { models: Array<{ id: string }>; warnings: string[] };
-    expect(body.models.map((model) => model.id)).toEqual(["m1"]);
+    expect(res.json().models).toMatchObject([
+      { id: "m1", contextWindow: 272_000, sources: { contextWindow: "models-dev" } },
+    ]);
     expect(providerCalls).toHaveLength(1);
     expect(providerCalls[0]?.url).toBe("http://127.0.0.1:8317/v1/models?client_version=pi");
 
@@ -636,7 +706,7 @@ it("先请求富清单并解析 CLIProxyAPI 的 slug、窗口、输入模态和�
   const result = await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://x/v1?api-version=2024-10-21" },
     {
-      catalog: EMPTY_CATALOG,
+      modelsDevCatalog: EMPTY_CATALOG,
       fetchImpl: async (input, init) => {
         const url = new URL(String(input));
         requested.push({ url, method: init?.method });
@@ -694,7 +764,7 @@ it.each([
   const result = await fetchModelsFromProvider(
     { api: "openai-completions", baseUrl: "http://x/v1?api-version=2024-10-21&client_version=other" },
     {
-      catalog: EMPTY_CATALOG,
+      modelsDevCatalog: EMPTY_CATALOG,
       fetchImpl: async (input) => {
         const url = new URL(String(input));
         requested.push(url.href);
@@ -714,7 +784,7 @@ it("标准清单形状未知时返回空列表并说明缺少数组", async () =
   const fetchImpl = vi.fn(async () => json({ result: [] }));
   const result = await fetchModelsFromProvider(
     { api: "anthropic-messages", baseUrl: "http://x/v1" },
-    { catalog: EMPTY_CATALOG, fetchImpl },
+    { modelsDevCatalog: EMPTY_CATALOG, fetchImpl },
   );
   expect(fetchImpl).toHaveBeenCalledTimes(1);
   expect(result).toEqual({ models: [], warnings: ["上游响应缺少 data 或 models 数组"] });
@@ -788,7 +858,7 @@ it("富清单和标准清单都返回 404 时仍抛出 HttpError 502", async () 
   const fetchImpl = vi.fn(async () => json({}, { status: 404 }));
   const result = fetchModelsFromProvider(
     { api: "openai-responses", baseUrl: "http://x/v1" },
-    { catalog: EMPTY_CATALOG, fetchImpl },
+    { modelsDevCatalog: EMPTY_CATALOG, fetchImpl },
   );
   await expect(result).rejects.toBeInstanceOf(HttpError);
   await expect(result).rejects.toMatchObject({

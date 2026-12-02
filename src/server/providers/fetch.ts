@@ -9,7 +9,8 @@ import type {
   TestModelResponse,
 } from "../../shared/providers.js";
 import { HttpError } from "../http-errors.js";
-import type { CatalogLookup, ModelCatalog } from "./catalog.js";
+import { SOURCE_FIELDS, type CatalogLookup, type CatalogModel, type ModelCatalog } from "./catalog.js";
+import { normalizeModelId } from "./normalize.js";
 
 const PROVIDER_TIMEOUT_MS = 10_000;
 const PROVIDER_MAX_BYTES = 2 * 1024 * 1024;
@@ -27,9 +28,10 @@ export interface ResolvedApiKey {
 }
 
 export interface FetchModelsOptions {
-  fetchImpl?: typeof fetch;
-  catalog?: ModelCatalog;
+  piCatalog?: ModelCatalog;
+  modelsDevCatalog?: ModelCatalog;
   env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
 }
 
 export interface FetchModelsResult {
@@ -362,92 +364,54 @@ export function parseModelRows(data: unknown): ParsedModelRow[] {
   return parseModelItems(modelItems(data)?.items ?? []);
 }
 
-function pick(
-  value: number | undefined,
-  source: SourceKind,
-): { value: number; source: SourceKind } | null {
-  return value === undefined ? null : { value, source };
-}
-
-function primarySource(
-  sources: Partial<Record<SourceField, SourceKind>>,
-): SourceKind {
-  const kinds = Object.values(sources);
-  if (kinds.includes("provider")) return "provider";
-  if (kinds.includes("catalog")) return "catalog";
-  return "default";
-}
-
-/** 三层来源：供应商 > models.dev 目录 > pi 默认。目录冲突字段留空并给出警告。 */
 function applySources(
   raw: ParsedModelRow,
-  hit: CatalogLookup | null,
+  pi: CatalogLookup | null,
+  dev: CatalogLookup | null,
   warnings: string[],
 ): FetchedModel {
-  const catalog = hit?.values ?? {};
-  if (hit?.ambiguous === true) {
-    const fields = hit.ambiguousFields.length > 0
-      ? `字段 ${hit.ambiguousFields.join("、")}`
-      : "元数据";
-    warnings.push(`目录中模型 ${raw.id} 的${fields}在不同供应商下不一致，未自动填入`);
+  for (const [label, hit] of [["pi 目录", pi], ["models.dev 目录", dev]] as const) {
+    if (hit?.ambiguous) {
+      warnings.push(`${label}中模型 ${raw.id} 的字段 ${hit.ambiguousFields.join("、")} 不一致，未采用该目录值`);
+    }
   }
 
-  const model: FetchedModel = { id: raw.id, chat: raw.chat, source: "default" };
-  if (raw.name !== undefined) model.name = raw.name;
-  if (raw.thinkingLevels !== undefined) model.thinkingLevels = raw.thinkingLevels;
+  const metadata: CatalogModel = {};
   const sources: Partial<Record<SourceField, SourceKind>> = {};
+  let firstSource: SourceKind | undefined;
 
-  const context = pick(raw.contextWindow, "provider")
-    ?? pick(catalog.contextWindow, "catalog");
-  if (context !== null) {
-    model.contextWindow = context.value;
-    sources.contextWindow = context.source;
-  } else {
-    model.contextWindow = PI_DEFAULT_CONTEXT_WINDOW;
-    sources.contextWindow = "default";
+  const contextFromTag = positiveInteger(normalizeModelId(raw.id).windowFromTag);
+  const layers: Array<[SourceKind, CatalogModel | undefined]> = [
+    ["provider", { ...raw, contextWindow: raw.contextWindow ?? contextFromTag }],
+    ["pi-catalog", pi?.values],
+    ["models-dev", dev?.values],
+    ["default", { contextWindow: PI_DEFAULT_CONTEXT_WINDOW, maxTokens: PI_DEFAULT_MAX_TOKENS }],
+  ];
+  function fill<Field extends SourceField>(field: Field, values: CatalogModel, source: SourceKind): void {
+    const value = values[field];
+    if (value === undefined || sources[field] !== undefined) return;
+    metadata[field] = value;
+    sources[field] = source;
+    firstSource ??= source;
+  }
+  for (const [source, values] of layers) {
+    if (values === undefined) continue;
+    for (const field of SOURCE_FIELDS) fill(field, values, source);
   }
 
-  const maxTokens = pick(raw.maxTokens, "provider")
-    ?? pick(catalog.maxTokens, "catalog");
-  if (maxTokens !== null) {
-    model.maxTokens = maxTokens.value;
-    sources.maxTokens = maxTokens.source;
-  } else {
-    model.maxTokens = PI_DEFAULT_MAX_TOKENS;
-    sources.maxTokens = "default";
-  }
-
-  if (raw.input !== undefined) {
-    model.input = raw.input;
-    sources.input = "provider";
-  } else if (catalog.input !== undefined) {
-    model.input = catalog.input;
-    sources.input = "catalog";
-  }
-
-  if (raw.reasoning !== undefined) {
-    model.reasoning = raw.reasoning;
-    sources.reasoning = "provider";
-  } else if (catalog.reasoning !== undefined) {
-    model.reasoning = catalog.reasoning;
-    sources.reasoning = "catalog";
-  }
-
-  if (raw.cost !== undefined) {
-    model.cost = raw.cost;
-    sources.cost = "provider";
-  } else if (catalog.cost !== undefined) {
-    model.cost = catalog.cost;
-    sources.cost = "catalog";
-  }
-
-  model.sources = sources;
-  model.source = primarySource(sources);
-  return model;
+  return {
+    id: raw.id,
+    chat: raw.chat,
+    ...(raw.name === undefined ? {} : { name: raw.name }),
+    ...(raw.thinkingLevels === undefined ? {} : { thinkingLevels: raw.thinkingLevels }),
+    ...metadata,
+    sources,
+    source: sources.contextWindow ?? firstSource ?? "default",
+  };
 }
 
 /**
- * 拉取供应商的模型列表，并合并三层来源（供应商 > models.dev > pi 默认）。
+ * 拉取供应商的模型列表，并合并四层来源（供应商 > pi 目录 > models.dev > pi 默认）。
  * 凭据的 `!command` 与未解析的 `$ENV` 不会发起无认证请求。
  */
 export async function fetchModelsFromProvider(
@@ -510,10 +474,11 @@ export async function fetchModelsFromProvider(
   const { rows } = await readModelsList(api, baseUrl.trim(), key.value, options.fetchImpl ?? globalThis.fetch);
   const models: FetchedModel[] = [];
   for (const raw of rows) {
-    const hit = options.catalog === undefined
-      ? null
-      : await options.catalog.lookup(raw.id);
-    models.push(applySources(raw, hit, warnings));
+    const [pi, dev] = await Promise.all([
+      options.piCatalog?.lookup(raw.id),
+      options.modelsDevCatalog?.lookup(raw.id),
+    ]);
+    models.push(applySources(raw, pi ?? null, dev ?? null, warnings));
   }
   return { models, warnings };
 }

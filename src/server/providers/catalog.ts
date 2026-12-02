@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ModelCost, SourceField } from "../../shared/providers.js";
+import { normalizeModelId } from "./normalize.js";
 
 export const MODELS_DEV_URL = "https://models.dev/api.json";
 /** models.dev 的 api.json 目前约 5.6 MB；给到 16 MiB 足够容纳增长。 */
@@ -17,7 +19,7 @@ export interface CatalogModel {
 }
 
 export interface CatalogLookup {
-  /** 只包含各供应商之间一致的字段；冲突字段留空。 */
+  /** 只包含有唯一最高票且无供应商自相矛盾的字段。 */
   values: CatalogModel;
   ambiguous: boolean;
   /** 冲突的字段；调用方据此给出警告，不自动填这些字段。 */
@@ -36,7 +38,7 @@ export interface ModelsDevCatalogOptions {
   url?: string;
 }
 
-const SOURCE_FIELDS: readonly SourceField[] = [
+export const SOURCE_FIELDS: readonly SourceField[] = [
   "contextWindow",
   "maxTokens",
   "input",
@@ -44,9 +46,14 @@ const SOURCE_FIELDS: readonly SourceField[] = [
   "cost",
 ];
 
-interface IndexEntry {
-  values: Partial<Record<SourceField, unknown>>;
-  conflicts: Set<SourceField>;
+export interface VoteAccumulator {
+  add(field: SourceField, vendor: string, value: unknown): void;
+  finish(): CatalogLookup;
+}
+
+interface FieldVotes {
+  byVendor: Map<string, unknown>;
+  conflictingVendor: boolean;
 }
 
 interface CacheFile {
@@ -113,58 +120,71 @@ function toCatalogModel(raw: Record<string, unknown>): CatalogModel {
   return model;
 }
 
-function valuesEqual(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+/** 一个归一化 id 的逐字段投票。同一供应商的重复票不增加票数。 */
+export function createVoteAccumulator(): VoteAccumulator {
+  const fields = new Map<SourceField, FieldVotes>();
+  return {
+    add(field, vendor, value) {
+      if (value === undefined) return;
+      let votes = fields.get(field);
+      if (votes === undefined) {
+        votes = { byVendor: new Map(), conflictingVendor: false };
+        fields.set(field, votes);
+      }
+      if (!votes.byVendor.has(vendor)) {
+        votes.byVendor.set(vendor, value);
+      } else if (!isDeepStrictEqual(votes.byVendor.get(vendor), value)) {
+        votes.conflictingVendor = true;
+      }
+    },
+    finish() {
+      const values: Record<string, unknown> = {};
+      const ambiguousFields: SourceField[] = [];
+      for (const field of SOURCE_FIELDS) {
+        const votes = fields.get(field);
+        if (votes === undefined) continue;
+        if (votes.conflictingVendor) {
+          ambiguousFields.push(field);
+          continue;
+        }
+        const counts: Array<{ value: unknown; count: number }> = [];
+        for (const value of votes.byVendor.values()) {
+          const existing = counts.find((candidate) => isDeepStrictEqual(candidate.value, value));
+          if (existing === undefined) counts.push({ value, count: 1 });
+          else existing.count += 1;
+        }
+        counts.sort((a, b) => b.count - a.count);
+        const winner = counts[0];
+        if (winner === undefined) continue;
+        if (winner.count === counts[1]?.count) ambiguousFields.push(field);
+        else values[field] = winner.value;
+      }
+      return { values, ambiguous: ambiguousFields.length > 0, ambiguousFields };
+    },
+  };
 }
 
-function mergeEntry(entry: IndexEntry, next: CatalogModel): void {
-  for (const field of SOURCE_FIELDS) {
-    const value = next[field];
-    if (value === undefined) continue;
-    const previous = entry.values[field];
-    if (previous === undefined) {
-      entry.values[field] = value;
-    } else if (!valuesEqual(previous, value)) {
-      entry.conflicts.add(field);
-    }
-  }
-}
-
-function finishingLookup(entry: IndexEntry): CatalogLookup {
-  const values: CatalogModel = {};
-  for (const field of SOURCE_FIELDS) {
-    if (entry.conflicts.has(field)) continue;
-    const value = entry.values[field];
-    if (value !== undefined) {
-      (values as Record<string, unknown>)[field] = value;
-    }
-  }
-  const ambiguousFields = [...entry.conflicts];
-  return { values, ambiguous: ambiguousFields.length > 0, ambiguousFields };
-}
-
-/**
- * 以模型 id 为键建立全局索引。同一个 id 出现在多个供应商下时逐字段比较：
- * 一致的字段保留，冲突字段记为 ambiguous，调用方不自动填。
- */
-function buildIndex(data: unknown): Map<string, IndexEntry> {
-  const index = new Map<string, IndexEntry>();
+function buildIndex(data: unknown): Map<string, CatalogLookup> {
+  const index = new Map<string, CatalogLookup>();
   if (!isRecord(data)) return index;
-  for (const provider of Object.values(data)) {
+  const votesById = new Map<string, VoteAccumulator>();
+  for (const [vendor, provider] of Object.entries(data)) {
     if (!isRecord(provider) || !isRecord(provider.models)) continue;
     for (const [key, model] of Object.entries(provider.models)) {
       if (!isRecord(model)) continue;
       const id = typeof model.id === "string" && model.id !== "" ? model.id : key;
-      const normalized = toCatalogModel(model);
-      if (Object.keys(normalized).length === 0) continue;
-      let entry = index.get(id);
-      if (entry === undefined) {
-        entry = { values: {}, conflicts: new Set<SourceField>() };
-        index.set(id, entry);
+      const fields = toCatalogModel(model);
+      if (Object.keys(fields).length === 0) continue;
+      const { key: normalizedId } = normalizeModelId(id);
+      let votes = votesById.get(normalizedId);
+      if (votes === undefined) {
+        votes = createVoteAccumulator();
+        votesById.set(normalizedId, votes);
       }
-      mergeEntry(entry, normalized);
+      for (const field of SOURCE_FIELDS) votes.add(field, vendor, fields[field]);
     }
   }
+  for (const [id, votes] of votesById) index.set(id, votes.finish());
   return index;
 }
 
@@ -251,9 +271,9 @@ export function createModelsDevCatalog(
   const now = options.now ?? (() => new Date());
   const ttlMs = options.ttlMs ?? MODELS_DEV_TTL_MS;
   const url = options.url ?? MODELS_DEV_URL;
-  let indexPromise: Promise<Map<string, IndexEntry> | null> | null = null;
+  let indexPromise: Promise<Map<string, CatalogLookup> | null> | null = null;
 
-  async function load(): Promise<Map<string, IndexEntry> | null> {
+  async function load(): Promise<Map<string, CatalogLookup> | null> {
     const cached = readCache(options.cachePath);
     const current = now();
     if (cached !== null && current.getTime() - cached.fetchedAt <= ttlMs) {
@@ -268,7 +288,7 @@ export function createModelsDevCatalog(
     }
   }
 
-  function getIndex(): Promise<Map<string, IndexEntry> | null> {
+  function getIndex(): Promise<Map<string, CatalogLookup> | null> {
     indexPromise ??= load();
     return indexPromise;
   }
@@ -276,9 +296,7 @@ export function createModelsDevCatalog(
   return {
     async lookup(modelId: string): Promise<CatalogLookup | null> {
       const index = await getIndex();
-      if (index === null) return null;
-      const entry = index.get(modelId);
-      return entry === undefined ? null : finishingLookup(entry);
+      return index?.get(normalizeModelId(modelId).key) ?? null;
     },
   };
 }

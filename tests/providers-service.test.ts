@@ -192,7 +192,7 @@ it("getOverview 从 state 读取 sources，drift 时清空", async () => {
   const service = makeService({ fileText: null });
   await service.takeover({ dryRun: false, revision: null });
 
-  const sources: ProviderSources = { relay: { m1: { contextWindow: "catalog" } } };
+  const sources: ProviderSources = { relay: { m1: { contextWindow: "models-dev" } } };
   const state = readStateFile(providersStatePath(config));
   const record = getFileRecord(state, file);
   expect(record).toBeDefined();
@@ -470,7 +470,7 @@ it("drift 时 overwrite 用完整列表覆盖并留 overwrite-external 备份", 
   const driftRevision = (await service.getOverview()).file.revision!;
 
   probe.next = new Set(["renamed/m1"]);
-  const sources: ProviderSources = { renamed: { m1: { contextWindow: "catalog" } } };
+  const sources: ProviderSources = { renamed: { m1: { contextWindow: "models-dev" } } };
   const result = await service.overwrite(
     [{ ...myrelayProvider, id: "renamed", apiKey: "sk-test" }],
     driftRevision,
@@ -556,11 +556,11 @@ it("update 改标识时请求里的 sources 覆盖迁移后的来源", async () 
     "myrelay",
     { ...myrelayProvider, id: "renamed" },
     nextRevision,
-    { renamed: { m1: { contextWindow: "catalog" } } },
+    { renamed: { m1: { contextWindow: "models-dev" } } },
   );
 
   expect((await service.getOverview()).sources)
-    .toEqual({ renamed: { m1: { contextWindow: "catalog" } } });
+    .toEqual({ renamed: { m1: { contextWindow: "models-dev" } } });
 });
 
 it("update 改标识冲突或非法返回 validation-failed", async () => {

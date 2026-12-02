@@ -330,7 +330,7 @@ it("POST /api/providers/overwrite 要求 Origin 并透传完整列表", async ()
   const overwrite = vi.fn(async () => saveResult);
   const ctx = makeTestContext({ providerService: stubService({ overwrite }) });
   const cookie = await login(ctx.app);
-  const sources = { relay: { m1: { contextWindow: "catalog" as const } } };
+  const sources = { relay: { m1: { contextWindow: "models-dev" as const } } };
   const payload = { providers: [relay], revision: "sha256:r1", sources };
 
   const noOrigin = await ctx.app.inject({

@@ -47,7 +47,7 @@ export interface ValidationIssue {
 }
 
 /** 数值字段的来源，仅用于 UI 徽章，不写进 models.json。 */
-export type SourceKind = "provider" | "catalog" | "default" | "manual";
+export type SourceKind = "provider" | "pi-catalog" | "models-dev" | "default" | "manual";
 
 export type SourceField = "contextWindow" | "maxTokens" | "input" | "reasoning" | "cost";
 

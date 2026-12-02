@@ -69,12 +69,26 @@ export function readStateFile(path: string): ProviderStateFile {
       lastWrittenAt: rawRecord.lastWrittenAt,
     };
     if (isRecord(rawRecord.sources)) {
-      record.sources = rawRecord.sources as ProviderSources;
+      record.sources = normalizeLegacySources(rawRecord.sources);
     }
     files[filePath] = record;
   }
 
   return { version: 1, files };
+}
+
+function normalizeLegacySources(sources: Record<string, unknown>): ProviderSources {
+  // 旧版目录徽章在读取时迁移，兼容旧状态文件，不为此触发写盘。
+  for (const provider of Object.values(sources)) {
+    if (!isRecord(provider)) continue;
+    for (const model of Object.values(provider)) {
+      if (!isRecord(model)) continue;
+      for (const [field, source] of Object.entries(model)) {
+        if (source === 'catalog') model[field] = "models-dev";
+      }
+    }
+  }
+  return sources as ProviderSources;
 }
 
 /** 原子写状态文件（同目录临时文件 → fsync → rename）。 */
