@@ -302,7 +302,7 @@ export const BUILTIN_META: Record<string, BuiltinMeta> = {
 - `baseUrl` 只在用户显式填写时写（用于走代理）。
 - `name` 只在用户改过显示名时写。
 - **已有条目里的未建模字段（`models`、`compat`、`headers`、`modelOverrides`）在 PUT 时原样保留**（pass-through，不让 m-pi 的 Key 编辑顺手毁掉别人的配置，例如 pi 文档里 `providers.azure.models` 就是 Azure Foundry 部署的正规写法）。详情页据此显示一行「此条目含 m-pi 不管理的字段（models、compat）」，并提供「在高级 JSON 里查看」的只读视图。
-- 接管（§8.3）仍然按 v1 决策 9 重写：这些字段被丢弃，但在 dry-run 的 `dropped` 里逐条列出，且有备份。
+- 接管仍先备份。由目录或 `kinds` 确认的内置条目保留已写的 `apiKey`、`baseUrl`、`name`，其余字段在 dry-run 的 `dropped` 里逐条列出；仅在旧保留清单中的覆盖仍按 v1 整条丢弃，在 `overrides` 里列出。
 - 回读：`get_available_models` 里出现 `opencode/*` 即成功；不出现且 key 是字面量 → `422 readback-failed`；key 是 `$ENV` 引用 → 成功 + warning（「当前服务环境没解析到该变量」）。
 
 ### 9.5 认证方式限制
@@ -407,11 +407,19 @@ export interface ProviderConfig {
   id: string;
   kind: ProviderKind;          // 新增
   name?: string;
-  api?: ProviderApi;           // 内置条目可为空
-  baseUrl?: string;            // 内置条目可为空
+  api: ProviderApi;            // 读视图：内置条目缺失值用 pi 目录补齐
+  baseUrl: string;              // 同上，补齐的值不是磁盘覆盖项
   apiKey?: string;
   models: ProviderModel[];     // 内置条目恒为空数组（UI 用 builtinCatalog 填）
   advanced?: Record<string, unknown>;
+}
+
+export interface BuiltinProviderWrite {
+  id: string;
+  kind: "builtin";
+  apiKey?: string;              // 新建/编辑时校验非空
+  baseUrl?: string;
+  name?: string;
 }
 
 export interface BuiltinCatalogSummary {
@@ -453,7 +461,7 @@ export interface ProvidersResponse {
 |---|---|---|
 | GET | `/api/providers` | 响应加 `builtinCatalog`（**只含摘要**：id/名字/认证/已配置/可用/模型数） |
 | POST | `/api/providers` | body 支持 `kind: "builtin"`（校验：id 必须在目录里、体只允许 `apiKey`/`baseUrl`/`name`） |
-| PUT | `/api/providers/:id` | 内置条目只接受 `apiKey`/`baseUrl`/`name`；条目里已有的其他字段原样保留（§9.4） |
+| PUT | `/api/providers/:id` | 内置条目只更新 `apiKey`/`baseUrl`/`name`；省略 `baseUrl`/`name` 保留原覆盖，传空字符串清除；已有其他字段原样保留（§9.4） |
 | DELETE | `/api/providers/:id` | 内置条目删除即移除覆盖条目，语义同自定义删除（备份 + 回读） |
 | POST | `/api/providers/fetch-models` | 请求体加可选 `probeProtocols?: boolean`（§10.3 重试） |
 | GET | `/api/providers/builtin` | 完整内置目录（含每个供应商的模型清单、`available`） |

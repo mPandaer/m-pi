@@ -26,8 +26,11 @@ export interface ProviderModel {
   advanced?: Record<string, unknown>;
 }
 
+export type ProviderKind = "builtin" | "custom";
+
 export interface ProviderConfig {
   id: string;
+  kind: ProviderKind;
   name?: string;
   api: ProviderApi;
   baseUrl: string;
@@ -36,6 +39,17 @@ export interface ProviderConfig {
   /** 未建模字段；序列化时浅合并回供应商对象。 */
   advanced?: Record<string, unknown>;
 }
+
+/** 内置供应商的写入请求不携带 pi 目录字段。 */
+export interface BuiltinProviderWrite {
+  id: string;
+  kind: "builtin";
+  name?: string;
+  baseUrl?: string;
+  apiKey?: string;
+}
+
+export type ProviderWrite = ProviderConfig | BuiltinProviderWrite;
 
 export type ValidationIssueLevel = "error" | "warning";
 

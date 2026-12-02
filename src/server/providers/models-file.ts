@@ -89,17 +89,20 @@ export function writeModelsFileAtomic(path: string, text: string): void {
 }
 
 /** 仅当当前文件哈希与期望值一致时才原子写入；返回是否写入。 */
-export function writeIfUnchanged(path: string, expectedHash: string, text: string): boolean {
-  let currentHash: string;
-  try {
-    currentHash = hashText(readFileSync(path, "utf8"));
-  } catch (error) {
-    if (isMissing(error)) return false;
-    throw error;
-  }
-  if (currentHash !== expectedHash) return false;
+export function writeIfUnchanged(path: string, expectedHash: string | null, text: string): boolean {
+  if (!matchesModelsFileHash(path, expectedHash)) return false;
   writeModelsFileAtomic(path, text);
   return true;
+}
+
+/** null 表示期望文件尚不存在。 */
+export function matchesModelsFileHash(path: string, expectedHash: string | null): boolean {
+  try {
+    return hashText(readFileSync(path, "utf8")) === expectedHash;
+  } catch (error) {
+    if (isMissing(error)) return expectedHash === null;
+    throw error;
+  }
 }
 
 /** 备份 models.json，返回备份文件绝对路径。 */

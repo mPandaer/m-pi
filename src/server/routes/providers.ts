@@ -18,6 +18,7 @@ import type {
   FetchModelsRequest,
   ProviderApi,
   ProviderConfig,
+  ProviderWrite,
   ProviderSources,
 } from "../../shared/providers.js";
 
@@ -133,13 +134,13 @@ function optionalBoolean(body: Body, key: string): boolean | undefined {
   return value;
 }
 
-/** `ProviderConfig` 的语义校验归 service；路由只要求它是个对象。 */
-function requireProvider(body: Body): ProviderConfig {
+/** 供应商写入的语义校验归 service；路由只要求它是个对象。 */
+function requireProvider(body: Body): ProviderWrite {
   const provider = body.provider;
   if (!isRecord(provider)) {
     throw new HttpError(400, "invalid-body", "provider 必须是对象");
   }
-  return provider as unknown as ProviderConfig;
+  return provider as unknown as ProviderWrite;
 }
 
 /** 覆盖请求必须带完整列表；逐条语义校验归 service。 */

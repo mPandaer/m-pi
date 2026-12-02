@@ -2,9 +2,13 @@ import type {
   ModelCost,
   ProviderApi,
   ProviderConfig,
+  ProviderKind,
   ProviderModel,
+  ProviderWrite,
   ValidationIssue,
 } from "../../shared/providers.js";
+import { BUILTIN_META, builtinMeta } from "./builtin-meta.js";
+import type { PiCatalogProvider } from "./pi-catalog.js";
 
 export const PROVIDER_APIS: readonly ProviderApi[] = [
   "openai-completions",
@@ -51,6 +55,7 @@ const THINKING_LEVELS = new Set([
 
 const COST_FIELDS = ["input", "output", "cacheRead", "cacheWrite"] as const;
 
+export const BUILTIN_OVERRIDE_KEYS = ["apiKey", "baseUrl", "name"] as const;
 const PROVIDER_FORM_KEYS = new Set(["name", "api", "baseUrl", "apiKey", "models"]);
 const PROVIDER_ADVANCED_FORBIDDEN = [
   "name",
@@ -118,7 +123,9 @@ function isNonNegativeNumber(value: unknown): value is number {
 
 interface NormalizeOptions {
   managed: boolean;
-  reservedIds: ReadonlySet<string>;
+  reservedIds?: ReadonlySet<string>;
+  kinds?: Readonly<Record<string, ProviderKind>>;
+  builtinProviders?: ReadonlyMap<string, PiCatalogProvider>;
 }
 
 export interface NormalizeModelsFileResult {
@@ -131,10 +138,8 @@ export interface NormalizeModelsFileResult {
 /**
  * 把 models.json 归一化为 m-pi 建模的供应商列表。
  *
- * - 内置/扩展供应商（`reservedIds`）整条进入 `overrides`。
- * - 未接管文件（`managed: false`）：未建模字段只记录路径到 `dropped`。
- * - 已接管文件（`managed: true`）：未建模字段放进对应实体的 `advanced`，
- *   序列化时浅合并回去。
+ * 已确认的内置条目在接管时保留覆盖字段、列出丢弃的额外字段；
+ * 仅由旧保留清单识别的条目仍按 V1 整条进入 `overrides`。
  */
 export function normalizeModelsFile(
   parsed: unknown,
@@ -153,7 +158,8 @@ export function normalizeModelsFile(
   const providers: ProviderConfig[] = [];
 
   for (const [id, rawProvider] of Object.entries(rawProviders)) {
-    if (options.reservedIds.has(id)) {
+    const kind = resolveProviderKind(id, options.kinds, options.builtinProviders);
+    if (kind !== "builtin" && !Object.hasOwn(options.kinds ?? {}, id) && options.reservedIds?.has(id)) {
       overrides.push(id);
       continue;
     }
@@ -161,7 +167,9 @@ export function normalizeModelsFile(
       dropped.push(`providers.${id}`);
       continue;
     }
-    providers.push(normalizeProvider(id, rawProvider, options.managed, dropped));
+    providers.push(kind === "builtin"
+      ? normalizeBuiltinProvider(id, rawProvider, options, dropped)
+      : normalizeProvider(id, rawProvider, options.managed, dropped));
   }
 
   if (!options.managed) {
@@ -178,6 +186,39 @@ export function normalizeModelsFile(
     : { providers, dropped, overrides, schema };
 }
 
+export function resolveProviderKind(
+  id: string,
+  kinds: Readonly<Record<string, ProviderKind>> | undefined,
+  builtinProviders: ReadonlyMap<string, PiCatalogProvider> | undefined,
+): ProviderKind {
+  const kind = kinds !== undefined && Object.hasOwn(kinds, id) ? kinds[id] : undefined;
+  return kind ?? (builtinProviders?.has(id) ? "builtin" : "custom");
+}
+
+function normalizeBuiltinProvider(
+  id: string,
+  raw: UnknownRecord,
+  options: NormalizeOptions,
+  dropped: string[],
+): ProviderConfig {
+  const firstChat = options.builtinProviders?.get(id)?.models[0];
+  const provider: ProviderConfig = {
+    id,
+    kind: "builtin",
+    api: (typeof raw.api === "string" ? raw.api : firstChat?.api ?? "") as ProviderApi,
+    baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : firstChat?.baseUrl ?? "",
+    name: typeof raw.name === "string" ? raw.name : builtinMeta(id).name,
+    models: [],
+  };
+  if (typeof raw.apiKey === "string") provider.apiKey = raw.apiKey;
+  const entries = Object.entries(raw).filter(([key]) => !BUILTIN_OVERRIDE_KEYS.some((field) => field === key));
+  if (options.managed && entries.length > 0) provider.advanced = Object.fromEntries(entries);
+  if (!options.managed) {
+    for (const [key] of entries) dropped.push(`providers.${id}.${key}`);
+  }
+  return provider;
+}
+
 function normalizeProvider(
   id: string,
   raw: UnknownRecord,
@@ -186,6 +227,7 @@ function normalizeProvider(
 ): ProviderConfig {
   const provider: ProviderConfig = {
     id,
+    kind: "custom",
     api: typeof raw.api === "string" ? raw.api as ProviderApi : "" as ProviderApi,
     baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : "",
     models: [],
@@ -329,13 +371,16 @@ function normalizeThinkingLevelMap(
  * 先写表单字段，再浅合并 `advanced`；调用方负责保证两者不冲突。
  */
 export function serializeModelsFile(
-  providers: ProviderConfig[],
+  providers: readonly ProviderWrite[],
   schema: string = DEFAULT_MODELS_SCHEMA_URL,
+  builtinPassThrough: ReadonlyMap<string, UnknownRecord> = new Map(),
 ): string {
   // 空原型：非法标识（如 constructor）不能改写对象原型。
   const providerMap: Record<string, unknown> = Object.create(null);
   for (const provider of providers) {
-    providerMap[provider.id] = serializeProvider(provider);
+    providerMap[provider.id] = provider.kind === "builtin"
+      ? serializeBuiltinProvider(provider, builtinPassThrough.get(provider.id))
+      : serializeProvider(provider);
   }
   const document = {
     "$schema": schema,
@@ -343,6 +388,16 @@ export function serializeModelsFile(
     providers: providerMap,
   };
   return `${JSON.stringify(document, null, 2)}\n`;
+}
+
+function serializeBuiltinProvider(provider: ProviderWrite, original?: UnknownRecord): UnknownRecord {
+  const body: UnknownRecord = { ...original };
+  for (const key of BUILTIN_OVERRIDE_KEYS) {
+    const value = provider[key];
+    if (value === "") delete body[key];
+    else if (value !== undefined) body[key] = value;
+  }
+  return body;
 }
 
 function serializeProvider(provider: ProviderConfig): UnknownRecord {
@@ -383,11 +438,14 @@ export interface ValidateProviderOptions {
   reservedIds: ReadonlySet<string>;
   existingIds: ReadonlySet<string>;
   currentId?: string;
+  builtinProviders?: ReadonlyMap<string, PiCatalogProvider>;
+  /** 更新时忽略请求的目录字段；只使用原文件上的值。 */
+  updatingBuiltin?: boolean;
 }
 
 /** 保存前的本地校验；返回空数组表示可以写入。 */
 export function validateProviderConfig(
-  provider: ProviderConfig,
+  provider: ProviderWrite,
   options: ValidateProviderOptions,
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
@@ -399,6 +457,26 @@ export function validateProviderConfig(
   };
 
   validateProviderId(provider, options, error);
+  if (provider.kind !== undefined && provider.kind !== "builtin" && provider.kind !== "custom") {
+    error("kind", "供应商类型必须是 builtin 或 custom");
+  }
+  if (provider.kind === "builtin") {
+    if (options.builtinProviders === undefined) error("id", "pi 内置目录不可用");
+    else if (!options.builtinProviders.has(provider.id)) error("id", "pi 内置目录中没有该供应商");
+    if (typeof provider.apiKey !== "string" || provider.apiKey.trim() === "") {
+      error("apiKey", "内置供应商的 API Key 不能为空");
+    }
+    if (provider.name !== "" || !options.updatingBuiltin) validateProviderName(provider, error);
+    if (provider.baseUrl !== undefined && (provider.baseUrl !== "" || !options.updatingBuiltin)) {
+      validateBaseUrl(provider.baseUrl, error);
+    }
+    if (!options.updatingBuiltin) {
+      for (const key of ["models", "api", "advanced"]) {
+        if (Object.hasOwn(provider, key)) error(key, "不能在新建内置供应商时设置此字段");
+      }
+    }
+    return issues;
+  }
   validateProviderName(provider, error);
   validateBaseUrl(provider.baseUrl, error);
   if (!PROVIDER_APIS.includes(provider.api)) {
@@ -414,7 +492,7 @@ type ErrorFn = (path: string, message: string) => void;
 type WarningFn = (path: string, message: string) => void;
 
 function validateProviderId(
-  provider: ProviderConfig,
+  provider: ProviderWrite,
   options: ValidateProviderOptions,
   error: ErrorFn,
 ): void {
@@ -435,16 +513,22 @@ function validateProviderId(
     error("id", "标识不能使用保留字");
     return;
   }
-  if (options.reservedIds.has(id)) {
-    error("id", "该标识已被内置或扩展供应商占用");
-    return;
+  if (provider.kind !== "builtin") {
+    if (Object.hasOwn(BUILTIN_META, id) || options.builtinProviders?.has(id)) {
+      error("id", "该标识属于 pi 内置供应商，请用「添加内置供应商」");
+      return;
+    }
+    if (options.reservedIds.has(id)) {
+      error("id", "该标识已被内置或扩展供应商占用");
+      return;
+    }
   }
   if (id !== options.currentId && options.existingIds.has(id)) {
     error("id", "已存在同名供应商");
   }
 }
 
-function validateProviderName(provider: ProviderConfig, error: ErrorFn): void {
+function validateProviderName(provider: Pick<ProviderWrite, "name">, error: ErrorFn): void {
   if (provider.name === undefined) return;
   if (typeof provider.name !== "string" || provider.name.length === 0
     || provider.name.length > 100) {

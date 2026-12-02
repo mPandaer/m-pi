@@ -2,7 +2,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, it } from "vitest";
+import { HttpError } from "../src/server/http-errors.js";
 import { modelsJsonPath, providersStatePath } from "../src/server/providers/paths.js";
+import type { PiCatalogLoad } from "../src/server/providers/pi-catalog.js";
 import {
   createProviderService,
   type ProviderProbe,
@@ -30,6 +32,7 @@ function makeService(options: {
   fileText?: string | null;
   probe?: ProviderProbe;
   manager?: ProviderSessionManager;
+  builtinCatalog?: () => PiCatalogLoad;
 } = {}) {
   if (options.fileText === null) {
     rmSync(file, { force: true });
@@ -40,6 +43,7 @@ function makeService(options: {
     config,
     manager: options.manager ?? { listSummaries: () => [] },
     probe: options.probe ?? { probeAvailableModels: async () => new Set<string>() },
+    ...(options.builtinCatalog === undefined ? {} : { builtinCatalog: options.builtinCatalog }),
     now: () => new Date("2026-11-29T10:00:00.000Z"),
   });
 }
@@ -121,6 +125,7 @@ it("接管保留自定义 $schema，丢弃内置覆盖与未知字段", async ()
   expect(overview.file.state).toBe("managed");
   expect(overview.providers).toEqual([{
     id: "relay",
+    kind: "custom",
     name: "Relay",
     api: "openai-completions",
     baseUrl: "http://x/v1",
@@ -234,6 +239,7 @@ it("还原前备份当前文件，非法名称与缺失备份被拒绝", async (
 });
 
 const myrelayProvider: ProviderConfig = {
+  kind: "custom",
   id: "myrelay",
   name: "My Relay",
   api: "openai-completions",
@@ -426,6 +432,7 @@ it("两个并发保存只有一个成功", async () => {
 
 it("还原回读失败时用 before-restore 备份回滚", async () => {
   const legacy: ProviderConfig = {
+    kind: "custom",
     id: "legacy",
     name: "Legacy",
     api: "openai-completions",
@@ -732,4 +739,212 @@ it("restore 与 save 共用写队列：还原不会插进保存的回读窗口",
   await expect(savePromise).rejects.toMatchObject({ code: "readback-failed" });
   await restorePromise;
   expect(restoreSettled).toBe(true);
+});
+
+function opencodeCatalog(): PiCatalogLoad {
+  return {
+    available: true,
+    providers: [{ id: "opencode", fromStore: false, models: [{
+      id: "m1", api: "openai-responses", baseUrl: "https://opencode.ai/zen/v1",
+    }] }],
+    lookup: () => ({ values: {}, ambiguous: false, ambiguousFields: [] }),
+  };
+}
+
+it("目录提供 opencode 时，创建只写 apiKey，概览用目录补齐且 models 为空", async () => {
+  const service = makeService({ builtinCatalog: opencodeCatalog });
+  const { file: { revision } } = await service.takeover();
+  await service.create({ id: "opencode", kind: "builtin", apiKey: "$K" }, revision!);
+
+  const entry = JSON.parse(readFileSync(file, "utf8")).providers.opencode;
+  expect(Object.keys(entry)).toHaveLength(1);
+  expect(entry.apiKey).toBe("$K");
+  expect((await service.getOverview()).providers).toMatchObject([{
+    id: "opencode", kind: "builtin", models: [], api: "openai-responses",
+    baseUrl: "https://opencode.ai/zen/v1", name: "OpenCode Zen",
+  }]);
+});
+
+it("手工预置的 opencode 覆盖只更新 apiKey，写回文件仍带原有 models", async () => {
+  const service = makeService({
+    fileText: JSON.stringify({
+      "$m-pi": { managed: true },
+      providers: { opencode: { apiKey: "old", models: [{ id: "m1" }] } },
+    }),
+    builtinCatalog: opencodeCatalog,
+    probe: { probeAvailableModels: async () => new Set(["opencode/m1"]) },
+  });
+  const { file: { revision } } = await service.getOverview();
+  await service.update("opencode", { id: "opencode", kind: "builtin", apiKey: "new" }, revision!);
+  expect(JSON.parse(readFileSync(file, "utf8")).providers.opencode)
+    .toEqual({ apiKey: "new", models: [{ id: "m1" }] });
+});
+
+it("状态文件记录 opencode 为 builtin，外部手改造成 drift 后仍判为 builtin", async () => {
+  const service = makeService();
+  await service.takeover();
+  const path = providersStatePath(config);
+  writeStateFileAtomic(path, { ...readStateFile(path), kinds: { opencode: "builtin" } });
+  writeFileSync(file, JSON.stringify({
+    "$m-pi": { managed: true },
+    providers: { opencode: { apiKey: "external" } },
+  }));
+
+  const overview = await service.getOverview();
+  expect(overview.file.state).toBe("drift");
+  expect(overview.providers).toMatchObject([{ id: "opencode", kind: "builtin" }]);
+});
+
+it("目录不可用时内置条目只读，update 与 create 都返回 builtin-catalog-unavailable", async () => {
+  const service = makeService({
+    fileText: JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: { apiKey: "old" } } }),
+    builtinCatalog: () => ({ available: false, reason: "未安装" }),
+  });
+  const path = providersStatePath(config);
+  writeStateFileAtomic(path, { ...readStateFile(path), kinds: { opencode: "builtin" } });
+  const { file: { revision } } = await service.getOverview();
+  const error = new HttpError(409, "builtin-catalog-unavailable", "目录不可用");
+  const entry = { id: "opencode", kind: "builtin", apiKey: "new" } as const;
+  for (const action of [
+    () => service.update("opencode", entry, revision!),
+    () => service.create({ ...entry, id: "openai" }, revision!),
+  ]) {
+    const promise = action();
+    await expect(promise).rejects.toBeInstanceOf(HttpError);
+    await expect(promise).rejects.toMatchObject({ statusCode: error.statusCode, code: error.code });
+  }
+});
+
+it("内置更新只改允许的覆盖字段：省略保留、空值清除，额外字段仍用原值", async () => {
+  const original = {
+    apiKey: "old", name: "代理名称", baseUrl: "https://proxy.example.com/v1",
+    api: "anthropic-messages", models: [{ id: "deployment", compat: { foo: 1 } }],
+    headers: { "X-Proxy": "1" }, compat: { mode: "original" },
+  };
+  const service = makeService({
+    fileText: JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: original } }),
+    builtinCatalog: opencodeCatalog,
+    probe: { probeAvailableModels: async () => new Set(["opencode/different-model"]) },
+  });
+  const { file: { revision } } = await service.getOverview();
+  await service.update("opencode", {
+    id: "opencode", kind: "builtin", apiKey: "new", baseUrl: "", api: "openai-responses",
+    models: [], advanced: { headers: { "X-Proxy": "2" } },
+  }, revision!);
+  const { baseUrl: _baseUrl, ...kept } = original;
+  expect(JSON.parse(readFileSync(file, "utf8")).providers.opencode).toEqual({ ...kept, apiKey: "new" });
+});
+
+it("内置创建拒绝目录字段、不存在的 id 和只支持订阅登录的供应商", async () => {
+  const service = makeService({ builtinCatalog: () => {
+    const catalog = opencodeCatalog();
+    if (catalog.available) catalog.providers.push({ id: "openai-codex", fromStore: false, models: [] });
+    return catalog;
+  } });
+  const { file: { revision } } = await service.takeover();
+  const before = readFileSync(file, "utf8");
+  const entry = { id: "opencode", kind: "builtin", apiKey: "$K" } as const;
+  for (const extra of [{ api: "openai-completions" }, { models: [] }, { advanced: {} }]) {
+    await expect(service.create({ ...entry, ...extra }, revision!))
+      .rejects.toMatchObject({ statusCode: 400, code: "validation-failed" });
+  }
+  await expect(service.create({ ...entry, id: "unknown" }, revision!))
+    .rejects.toMatchObject({ statusCode: 409, code: "builtin-unknown-provider" });
+  await expect(service.create({ ...entry, id: "openai-codex" }, revision!))
+    .rejects.toMatchObject({ statusCode: 422, code: "builtin-unsupported-auth", message: expect.stringContaining("pi auth login openai-codex") });
+  expect(readFileSync(file, "utf8")).toBe(before);
+  expect(await service.listBackups()).toEqual([]);
+});
+
+it("删除内置覆盖先备份；目录缺失或 revision 不符时不删除身份", async () => {
+  let catalog = opencodeCatalog();
+  const service = makeService({ builtinCatalog: () => catalog });
+  const { file: { revision } } = await service.takeover();
+  const saved = await service.create({ id: "opencode", kind: "builtin", apiKey: "$K" }, revision!);
+  const before = readFileSync(file, "utf8");
+  const statePath = providersStatePath(config);
+  await expect(service.remove("opencode", revision!)).rejects.toMatchObject({ statusCode: 409, code: "drift" });
+  catalog = { available: false, reason: "未安装" };
+  await expect(service.remove("opencode", saved.file.revision!)).rejects.toMatchObject({ statusCode: 409, code: "builtin-catalog-unavailable" });
+  expect(readStateFile(statePath).kinds.opencode).toBe("builtin");
+  expect(readFileSync(file, "utf8")).toBe(before);
+  catalog = opencodeCatalog();
+  await service.remove("opencode", saved.file.revision!);
+  expect(readStateFile(statePath).kinds).not.toHaveProperty("opencode");
+  expect(JSON.parse(readFileSync(file, "utf8")).providers).toEqual({});
+  expect(await service.listBackups()).toContainEqual(expect.objectContaining({ reason: "save", size: Buffer.byteLength(before) }));
+});
+
+it("接管保留已识别内置覆盖，试运行列出丢弃的目录及高级字段", async () => {
+  const service = makeService({
+    fileText: JSON.stringify({ providers: {
+      opencode: { apiKey: "$K", models: [{ id: "m1" }], headers: {} },
+      anthropic: { apiKey: "$A" },
+    } }),
+    builtinCatalog: opencodeCatalog,
+  });
+  const preview = await service.takeover({ dryRun: true });
+  expect(preview.dropped).toEqual(["providers.opencode.models", "providers.opencode.headers"]);
+  expect(preview.overrides).toEqual(["anthropic"]);
+  const result = await service.takeover({ revision: preview.file.revision });
+  expect(result.file.state).toBe("managed");
+  expect(JSON.parse(readFileSync(file, "utf8")).providers).toEqual({ opencode: { apiKey: "$K" } });
+  expect(readStateFile(providersStatePath(config)).kinds).toEqual({ opencode: "builtin" });
+});
+
+it("处理 drift 时不把目录默认值写成覆盖，也不允许伪造自定义身份", async () => {
+  const service = makeService({ builtinCatalog: opencodeCatalog });
+  const { file: { revision } } = await service.takeover();
+  await service.create({ id: "opencode", kind: "builtin", apiKey: "$K" }, revision!);
+  const raw = { apiKey: "$EXTERNAL", compat: { mode: "external" } };
+  const driftText = JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: raw } });
+  writeFileSync(file, driftText);
+  const drift = await service.getOverview();
+  expect(drift.file.state).toBe("drift");
+  await expect(service.overwrite([{ ...drift.providers[0]!, kind: "custom" }], drift.file.revision!))
+    .rejects.toMatchObject({ code: "validation-failed" });
+  expect(readFileSync(file, "utf8")).toBe(driftText);
+  await service.overwrite(drift.providers, drift.file.revision!);
+  expect(JSON.parse(readFileSync(file, "utf8")).providers.opencode).toEqual(raw);
+});
+
+it("内置字面量 Key 回读失败时回滚文件和身份，环境变量未解析只警告", async () => {
+  const service = makeService({ builtinCatalog: opencodeCatalog });
+  const { file: { revision } } = await service.takeover();
+  await expect(service.create({ id: "opencode", kind: "builtin", apiKey: "literal" }, revision!))
+    .rejects.toMatchObject({ statusCode: 422, code: "readback-failed", details: { missing: ["opencode/*"] } });
+  expect(existsSync(file)).toBe(false);
+  expect(readStateFile(providersStatePath(config)).kinds).not.toHaveProperty("opencode");
+  const { file: fresh } = await service.takeover();
+  const saved = await service.create({ id: "opencode", kind: "builtin", apiKey: "$K" }, fresh.revision!);
+  expect(saved.warnings.join("")).toContain("opencode/*");
+});
+
+it("内置回读期间外部改写文件时不覆盖外部内容", async () => {
+  const changedText = JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: { apiKey: "externally-edited" } } });
+  const service = makeService({
+    builtinCatalog: opencodeCatalog,
+    probe: { probeAvailableModels: async () => {
+      writeFileSync(file, changedText);
+      return new Set<string>();
+    } },
+  });
+  const { file: { revision } } = await service.takeover();
+  await expect(service.create({ id: "opencode", kind: "builtin", apiKey: "literal" }, revision!))
+    .rejects.toMatchObject({ statusCode: 409, code: "drift" });
+  expect(readFileSync(file, "utf8")).toBe(changedText);
+  expect(readStateFile(providersStatePath(config)).kinds.opencode).toBe("builtin");
+});
+
+it("目录不可用时保存自定义供应商不改动已有 builtin 覆盖", async () => {
+  const raw = { apiKey: "old", headers: { "X-Proxy": "1" }, models: [{ id: "m1" }] };
+  const service = makeService({
+    fileText: JSON.stringify({ "$m-pi": { managed: true }, providers: { opencode: raw } }),
+  });
+  const path = providersStatePath(config);
+  writeStateFileAtomic(path, { ...readStateFile(path), kinds: { opencode: "builtin" } });
+  const { file: { revision } } = await service.getOverview();
+  await service.create({ id: "relay", kind: "custom", api: "openai-completions", baseUrl: "http://x/v1", models: [] }, revision!);
+  expect(JSON.parse(readFileSync(file, "utf8")).providers.opencode).toEqual(raw);
+  expect(readStateFile(path).kinds).toEqual({ opencode: "builtin", relay: "custom" });
 });

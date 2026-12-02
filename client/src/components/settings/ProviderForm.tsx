@@ -439,6 +439,7 @@ export function ProviderForm({
   function buildProvider(): ProviderConfig {
     const provider: ProviderConfig = {
       id: id.trim(),
+      kind: "custom",
       api,
       baseUrl: baseUrl.trim(),
       models: models.map(toProviderModel),

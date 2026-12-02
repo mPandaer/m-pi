@@ -23,7 +23,7 @@ it("未接管文件：只保留建模字段，未知键和内置覆盖进 droppe
     managed: false, reservedIds: new Set(["anthropic"]),
   });
   expect(result.providers).toEqual([{
-    id: "relay", name: "Relay", baseUrl: "http://127.0.0.1:8317/v1",
+    id: "relay", kind: "custom", name: "Relay", baseUrl: "http://127.0.0.1:8317/v1",
     api: "openai-completions",
     models: [{ id: "m1", contextWindow: 1000 }],
   }]);
@@ -76,7 +76,7 @@ it("保留原 $schema；没有时不返回 schema", () => {
 
 it("标识、URL、价格、思考映射的校验", () => {
   const issues = validateProviderConfig({
-    id: "Anthropic", api: "openai-completions", baseUrl: "ftp://x",
+    id: "Anthropic", kind: "custom", api: "openai-completions", baseUrl: "ftp://x",
     models: [{ id: "m", input: ["audio" as "text"] }],
   }, { reservedIds: new Set(["anthropic"]), existingIds: new Set() });
   expect(issues.map((i) => i.path)).toEqual(expect.arrayContaining([
@@ -87,6 +87,7 @@ it("标识、URL、价格、思考映射的校验", () => {
 it("校验：cost 必须四项齐全，advanced 不能覆盖表单键，maxTokens 超限只警告", () => {
   const issues = validateProviderConfig({
     id: "relay",
+    kind: "custom",
     api: "openai-completions",
     baseUrl: "https://relay.example.com/v1",
     advanced: { baseUrl: "http://other", compat: {} },
@@ -115,13 +116,13 @@ it("校验：保留/占用标识与自身 currentId 的规则", () => {
     existingIds: new Set(["relay"]),
   };
   expect(validateProviderConfig({
-    id: "anthropic", api: "openai-completions", baseUrl: "http://x/v1", models: [],
+    id: "anthropic", kind: "custom", api: "openai-completions", baseUrl: "http://x/v1", models: [],
   }, options).map((i) => i.path)).toContain("id");
   expect(validateProviderConfig({
-    id: "relay", api: "openai-completions", baseUrl: "http://x/v1", models: [],
+    id: "relay", kind: "custom", api: "openai-completions", baseUrl: "http://x/v1", models: [],
   }, { ...options, currentId: "relay" }).map((i) => i.path)).not.toContain("id");
   expect(validateProviderConfig({
-    id: "relay", api: "openai-completions", baseUrl: "http://x/v1", models: [],
+    id: "relay", kind: "custom", api: "openai-completions", baseUrl: "http://x/v1", models: [],
   }, options).map((i) => i.path)).toContain("id");
 });
 
@@ -189,14 +190,23 @@ it("部分 cost 里的非法值归零并记录到 dropped", () => {
 it("保留标识 constructor/prototype 被校验拒绝，序列化不改写原型", () => {
   for (const id of ["constructor", "prototype"]) {
     expect(validateProviderConfig({
-      id, api: "openai-completions", baseUrl: "http://x/v1", models: [],
+      id, kind: "custom", api: "openai-completions", baseUrl: "http://x/v1", models: [],
     }, { reservedIds: new Set(), existingIds: new Set() }).map((i) => i.path))
       .toContain("id");
   }
 
   const parsed = JSON.parse(serializeModelsFile([{
-    id: "constructor", api: "openai-completions", baseUrl: "http://x/v1", models: [],
+    id: "constructor", kind: "custom", api: "openai-completions", baseUrl: "http://x/v1", models: [],
   }])) as { providers: Record<string, unknown> };
   expect(Object.hasOwn(parsed.providers, "constructor")).toBe(true);
   expect(Object.keys(parsed.providers)).toEqual(["constructor"]);
+});
+
+it("自定义 id opencode 与内置供应商冲突，提示用添加内置供应商", () => {
+  const issues = validateProviderConfig({
+    id: "opencode", kind: "custom", api: "openai-completions", baseUrl: "https://x/v1", models: [],
+  }, { reservedIds: new Set(), existingIds: new Set() });
+  expect(issues).toContainEqual({
+    level: "error", path: "id", message: "该标识属于 pi 内置供应商，请用「添加内置供应商」",
+  });
 });
