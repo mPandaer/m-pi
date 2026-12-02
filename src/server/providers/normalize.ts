@@ -22,29 +22,42 @@ export interface NormalizedModelId {
 const SEPARATOR_RUN = /[\s_-]+/g;
 const VERSION_DOT = /(?<=\d)[.p](?=\d)/g;
 const LEVEL_TAG = new RegExp(`\\((${THINKING_LEVEL_TAGS.join("|")})\\)$`);
-/** 版本点号折叠在前，`[1.5m]` 到这一步已是 `[1-5m]`，所以小数分隔符也接受 `-`。 */
-const WINDOW_TAG = /\[(\d+(?:[.-]\d+)?)([km])\]$/;
+/** 只认字面小数点：`[1.5m]` 是窗口标签，`[1-5m]` 不是。 */
+const WINDOW_TAG = /\[(\d+(?:\.\d+)?)([km])\]$/;
 const LONG_DATE = /-(\d{8})$/;
 const SHORT_DATE = /-(\d{6})$/;
 const AT_DATE = /@(\d{8})$/;
 
 const WINDOW_UNITS = { k: 1_000, m: 1_000_000 } as const;
 
-function isValidMonthDay(month: number, day: number): boolean {
-  return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+const DAYS_PER_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+function isLeapYear(year: number): boolean {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
 }
 
-/** `-YYYYMMDD`：只认 20xx，月日必须合法。 */
+/** 当月天数；月 2 按闰年取 29。调用方先保证月、日在合法范围。 */
+function daysInMonth(year: number, month: number): number {
+  if (month === 2 && isLeapYear(year)) return 29;
+  return DAYS_PER_MONTH[month - 1] ?? 0;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  return day <= daysInMonth(year, month);
+}
+
+/** `-YYYYMMDD`：必须是真实日历日期。 */
 function isLongDateTag(digits: string): boolean {
-  if (!digits.startsWith("20")) return false;
-  return isValidMonthDay(Number(digits.slice(4, 6)), Number(digits.slice(6, 8)));
+  const year = Number(digits.slice(0, 4));
+  return isValidCalendarDate(year, Number(digits.slice(4, 6)), Number(digits.slice(6, 8)));
 }
 
-/** `-YYMMDD`：两位数年份只认 23–39，避免把四位发布号误当日期。 */
+/** `-YYMMDD`：两位年份只认 23–39（20yy），避免把四位发布号误当日期。 */
 function isShortDateTag(digits: string): boolean {
   const year = Number(digits.slice(0, 2));
   if (year < 23 || year > 39) return false;
-  return isValidMonthDay(Number(digits.slice(2, 4)), Number(digits.slice(4, 6)));
+  return isValidCalendarDate(2000 + year, Number(digits.slice(2, 4)), Number(digits.slice(4, 6)));
 }
 
 /** 尾部日期标签：命中且年份/月日校验通过时去掉，否则原样返回。 */
@@ -61,9 +74,11 @@ function stripDateTag(key: string, pattern: RegExp, isValid: (digits: string) =>
  */
 export function normalizeModelId(id: string): NormalizedModelId {
   let rest = id.toLowerCase().trim();
+  // 表格要求 `__proto__` 原样保留；若走分隔符折叠它会变成 `proto`，那就不是同一个 id 了。
+  if (rest === "__proto__") return { key: "__proto__" };
   const slash = rest.lastIndexOf("/");
   if (slash >= 0) rest = rest.slice(slash + 1);
-  rest = rest.replace(SEPARATOR_RUN, "-").replace(VERSION_DOT, "-");
+  rest = rest.replace(SEPARATOR_RUN, "-");
 
   let levelFromTag: string | undefined;
   const level = LEVEL_TAG.exec(rest);
@@ -78,9 +93,12 @@ export function normalizeModelId(id: string): NormalizedModelId {
   const windowSize = window?.at(1);
   const windowUnit = window?.at(2);
   if (window && windowSize !== undefined && (windowUnit === "k" || windowUnit === "m")) {
-    windowFromTag = Number(windowSize.replace("-", ".")) * WINDOW_UNITS[windowUnit];
+    windowFromTag = Number(windowSize) * WINDOW_UNITS[windowUnit];
     rest = rest.slice(0, window.index);
   }
+
+  // 标签先剥离再折叠版本点号：窗口标签要按原始写法判断小数点，`[1-5m]` 不能当标签。
+  rest = rest.replace(VERSION_DOT, "-");
 
   rest = stripDateTag(rest, LONG_DATE, isLongDateTag);
   rest = stripDateTag(rest, SHORT_DATE, isShortDateTag);

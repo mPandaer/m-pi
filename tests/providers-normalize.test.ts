@@ -37,10 +37,12 @@ it("没有标签时省略可选字段，而不是给 undefined", () => {
   expect(normalizeModelId("gpt-4o-2024-08-06").key).toBe("gpt-4o-2024-08-06");
 });
 
-it("窗口标签读 k/m，支持小数", () => {
+it("窗口标签只认字面小数点", () => {
   expect(normalizeModelId("m[128k]").windowFromTag).toBe(128_000);
   expect(normalizeModelId("m[1.5m]").windowFromTag).toBe(1_500_000);
   expect(normalizeModelId("m[64K]").windowFromTag).toBe(64_000);
+  // 连字符不是小数点：`[1-5m]` 不是窗口标签，后缀原样留在 key 里
+  expect(normalizeModelId("m[1-5m]")).toEqual({ key: "m[1-5m]" });
 });
 
 it("只认表内档位标签，其余括号原样保留", () => {
@@ -56,11 +58,18 @@ it("日期的年份、月、日不合法时不当快照日期去掉", () => {
   // 月份 13、日期 32 不合法
   expect(normalizeModelId("m-261301").key).toBe("m-261301");
   expect(normalizeModelId("m-260132").key).toBe("m-260132");
+  // 要按当月天数判断：2026 年不是闰年，2 月 31 日不存在
+  expect(normalizeModelId("m-260231").key).toBe("m-260231");
+  expect(normalizeModelId("m-230229").key).toBe("m-230229");
+  expect(normalizeModelId("m-240229")).toEqual({ key: "m" });
+  // `@YYYYMMDD` 不限年份，只要求是真实日期
+  expect(normalizeModelId("m@19991231")).toEqual({ key: "m" });
+  expect(normalizeModelId("m@19990229").key).toBe("m@19990229");
 });
 
-it("异常输入不抛错：空串得空 key，__proto__ 按下划线折叠规则归一化", () => {
+it("异常输入不抛错：空串得空 key，__proto__ 原样保留", () => {
   expect(() => normalizeModelId("__proto__")).not.toThrow();
-  expect(normalizeModelId("__proto__").key).toBe("proto");
+  expect(normalizeModelId("__proto__")).toStrictEqual({ key: "__proto__" });
   expect(normalizeModelId("")).toEqual({ key: "" });
   expect(normalizeModelId("   ")).toEqual({ key: "" });
 });
