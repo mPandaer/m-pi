@@ -687,7 +687,7 @@ client/src/components/model-picker/ThinkingLevelList.tsx
 #### 15.3.5 新会话默认
 
 - 默认链：m-pi 默认（若设置）→ pi 的 `defaultProvider` / `defaultModel` / `defaultThinkingLevel`。
-- 选择器底部提供「设为新会话默认」和「跟随 pi 默认」。
+- 模型列表末尾的「新会话默认」提供「设为新会话默认」和「跟随 pi 默认」。见[模型选择器两级菜单](2026-12-02-m-pi-model-picker-menu-design.md)。
 - 存储：m-pi 自己的配置 `~/.config/m-pi/config.json` 新增 `newSessionDefaults: { provider, modelId, thinkingLevel? }`；**不写 pi 的 `settings.json`**。
 - 创建会话时，若设置了 m-pi 默认，pi 启动参数追加 `--provider <id> --model <modelId> [--thinking <level>]`。
 - 默认模型不可用（被删、凭据失效）时：创建会话自动退回 pi 默认，并给一条提示，不阻止建会话。

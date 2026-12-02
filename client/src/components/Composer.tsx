@@ -54,7 +54,7 @@ export interface ComposerProps {
   /** 执行应用命令；未提供时只给出提示，不把命令当普通消息发送。 */
   onRunCommand?(name: string, args: string): void;
   /** 打开模型选择器；参数为触发按钮的视口位置。 */
-  onOpenModel?(anchor?: ModelAnchor): void;
+  onOpenModel?(anchor?: ModelAnchor, section?: "models"): void;
   /** 打开思考级别选择器；参数为触发按钮的视口位置。 */
   onOpenThinking?(anchor?: ModelAnchor): void;
   /** 当前上下文占用；缺省时不渲染上下文环。 */
@@ -162,7 +162,10 @@ export function Composer({
     const element = chipRef.current ?? composerRef.current;
     if (element === null) return undefined;
     const rect = element.getBoundingClientRect();
-    return { top: rect.top, left: rect.left, width: rect.width, height: rect.height };
+    return {
+      top: rect.top, left: rect.left, width: rect.width, height: rect.height,
+      ...(chipRef.current === null ? {} : { trigger: chipRef.current }),
+    };
   }
 
   // auto-grow：先归零再按内容高度撑开，超过上限后由 overflow-y 滚动。
@@ -251,7 +254,7 @@ export function Composer({
     }
 
     if (token === "/model" && onOpenModel !== undefined) {
-      onOpenModel(anchorRect());
+      onOpenModel(anchorRect(), "models");
       finishSend();
       return;
     }
@@ -304,7 +307,8 @@ export function Composer({
       }
       updateText("");
       setPaletteOpen(false);
-      open(anchorRect());
+      if (command.action === "model") open(anchorRect(), "models");
+      else open(anchorRect());
       return;
     }
 
@@ -397,6 +401,7 @@ export function Composer({
                 ref={chipRef}
                 type="button"
                 data-testid="composer-model"
+                aria-haspopup="dialog"
                 data-unavailable={modelUnavailable ? "true" : undefined}
                 onClick={() => onOpenModel?.(anchorRect())}
                 disabled={onOpenModel === undefined}

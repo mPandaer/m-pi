@@ -1,40 +1,37 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type {
-  CSSProperties,
-  KeyboardEvent as ReactKeyboardEvent,
-} from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { ModelOption, ModelProviderInfo, ModelState, NewSessionDefaults } from "@shared/session.js";
-import {
-  ApiError,
-  fetchNewSessionDefault,
-  setNewSessionDefault,
-} from "../lib/api.js";
+import { ApiError, fetchNewSessionDefault, setNewSessionDefault } from "../lib/api.js";
 import { beginDefaultWrite } from "../lib/default-writes.js";
 import { useSessionStore } from "../store/session.js";
 import { ModelList, modelIdentity, modelKey } from "./model-picker/ModelList.js";
-import { ThinkingSlider, type ThinkingSliderHandle } from "./model-picker/ThinkingSlider.js";
 
 export interface ModelAnchor {
   top: number;
   left: number;
   width: number;
   height: number;
+  trigger?: HTMLButtonElement;
 }
+
+export type ModelPickerSection = "models" | "thinking";
 
 export interface ModelPickerProps {
   sessionId: string;
-  /** 触发按钮的 `getBoundingClientRect()`；浮层据此锚定在按钮附近。 */
   anchor: ModelAnchor;
+  initialSection?: ModelPickerSection;
   onClose(): void;
 }
 
 const NARROW_BREAKPOINT = 768;
 const POPOVER_GAP = 8;
+const MENU_WIDTH = 288;
+const MODEL_LIST_WIDTH = 352;
+const THINKING_LIST_WIDTH = 192;
+const surface = "rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)] shadow-2xl";
+const rowClass = "flex w-full min-w-0 items-center gap-2 rounded px-2 py-2 text-left text-sm hover:bg-[var(--mpi-hover)] focus-visible:bg-[var(--mpi-hover)] aria-expanded:bg-[var(--mpi-hover)] disabled:opacity-60";
 
 function readViewport() {
-  if (typeof window === "undefined") {
-    return { width: NARROW_BREAKPOINT, height: 800, visualHeight: null, visualBottom: 0 };
-  }
   const { innerWidth: width, innerHeight: height, visualViewport } = window;
   return {
     width,
@@ -45,8 +42,7 @@ function readViewport() {
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof ApiError) return error.message;
-  if (error instanceof Error && error.message) return error.message;
+  if (error instanceof ApiError || error instanceof Error) return error.message;
   return "模型状态操作失败";
 }
 
@@ -57,111 +53,81 @@ function sameModel(
   return a !== null && b !== null && a.provider === b.provider && a.modelId === b.modelId;
 }
 
-/** 容错：服务端异常响应不应让浮层崩溃。 */
 function modelsOf(state: ModelState | null): ModelOption[] {
   return state !== null && Array.isArray(state.models) ? state.models : [];
-}
-
-function thinkingLevelsOf(state: ModelState): string[] {
-  return Array.isArray(state.thinkingLevels) ? state.thinkingLevels : [];
 }
 
 function providersOf(state: ModelState): ModelProviderInfo[] {
   return Array.isArray(state.providers) ? state.providers : [];
 }
 
-function matchesQuery(state: ModelState, model: ModelOption, query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  if (needle === "") return true;
-  const providerName = providersOf(state).find(
-    (provider) => provider.id === model.provider,
-  )?.name;
-  return [model.provider, providerName, model.modelId, model.label].some(
-    (value) => value !== undefined && value.toLowerCase().includes(needle),
-  );
-}
-
 function visibleModels(state: ModelState, query: string): ModelOption[] {
+  const providers = providersOf(state);
+  const names = new Map<string, string | undefined>();
+  for (const { id, name } of providers) {
+    if (!names.has(id)) names.set(id, name);
+  }
   const managedOrder = [
-    ...providersOf(state).filter((provider) => provider.managed),
-    ...providersOf(state).filter((provider) => !provider.managed).sort((a, b) => a.id.localeCompare(b.id)),
-  ].map((provider) => provider.id);
-  const order = new Map(managedOrder.map((id, index) => [id, index] as const));
+    ...providers.filter((provider) => provider.managed),
+    ...providers.filter((provider) => !provider.managed).sort((a, b) => a.id.localeCompare(b.id)),
+  ];
+  const order = new Map(managedOrder.map(({ id }, index) => [id, index]));
+  const needle = query.trim().toLowerCase();
   return modelsOf(state)
-    .filter((model) => matchesQuery(state, model, query))
+    .filter(({ provider, modelId, label }) => [provider, names.get(provider), modelId, label].some(
+      (value) => value?.toLowerCase().includes(needle),
+    ))
     .sort((a, b) => {
       const left = order.get(a.provider) ?? Number.MAX_SAFE_INTEGER;
       const right = order.get(b.provider) ?? Number.MAX_SAFE_INTEGER;
-      if (left !== right) return left - right;
-      return a.provider.localeCompare(b.provider);
+      return left - right || a.provider.localeCompare(b.provider);
     });
 }
 
-export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
+export function ModelPicker({ sessionId, anchor, initialSection, onClose }: ModelPickerProps) {
   const state = useSessionStore((store) => store.modelStates.get(sessionId)) ?? null;
   const loadModelState = useSessionStore((store) => store.loadModelState);
   const setModel = useSessionStore((store) => store.setModel);
   const setThinkingLevel = useSessionStore((store) => store.setThinkingLevel);
-
+  const [section, setSection] = useState<ModelPickerSection | undefined>(initialSection);
   const [error, setError] = useState<string | null>(null);
-  const [pendingCount, setPendingCount] = useState(0);
-  const pending = pendingCount > 0;
+  const [pending, setPending] = useState(false);
   const [newDefault, setNewDefault] = useState<NewSessionDefaults | null>(null);
   const [defaultPending, setDefaultPending] = useState(false);
   const [query, setQuery] = useState("");
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
   const [viewport, setViewport] = useState(readViewport);
 
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const searchRef = useRef<HTMLInputElement | null>(null);
-  const sliderRef = useRef<ThinkingSliderHandle>(null);
-  const highlightedRef = useRef<string | null>(null);
-  const switchChain = useRef<Promise<unknown>>(Promise.resolve());
-
+  const rootRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const modelRowRef = useRef<HTMLButtonElement>(null);
+  const thinkingRowRef = useRef<HTMLButtonElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const thinkingListRef = useRef<HTMLDivElement>(null);
+  const lastSection = useRef(initialSection);
+  const switching = useRef(false);
+  const submenuId = useId();
   const narrow = viewport.width < NARROW_BREAKPOINT;
+  const hasState = state !== null;
 
-  function currentState(): ModelState | null {
-    return useSessionStore.getState().modelStates.get(sessionId) ?? null;
-  }
-
-  function highlight(key: string | null): void {
-    highlightedRef.current = key;
-    setHighlightedKey(key);
-  }
-
-  function enqueue<T>(work: () => Promise<T>): Promise<T> {
-    setPendingCount((count) => count + 1);
-    const run = switchChain.current.then(work);
-    switchChain.current = run.then(() => undefined, () => undefined);
-    return run.finally(() => setPendingCount((count) => count - 1));
-  }
-
-  // 首次挂载时读取新会话默认模型；读取失败按「跟随 pi 默认」展示。
   useEffect(() => {
     let cancelled = false;
     fetchNewSessionDefault().then(
-      (value) => {
-        if (!cancelled) setNewDefault(value);
-      },
-      () => {
-        if (!cancelled) setNewDefault(null);
-      },
+      (value) => { if (!cancelled) setNewDefault(value); },
+      () => { if (!cancelled) setNewDefault(null); },
     );
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, []);
 
-  // 首次挂载时若共享 store 里还没有该会话的状态，拉取一次。
   useEffect(() => {
-    if (useSessionStore.getState().modelStates.get(sessionId) !== undefined) return;
+    if (useSessionStore.getState().modelStates.has(sessionId)) return;
     let cancelled = false;
     loadModelState(sessionId).catch((err: unknown) => {
       if (!cancelled) setError(errorMessage(err));
     });
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [sessionId, loadModelState]);
 
   useEffect(() => {
@@ -177,290 +143,252 @@ export function ModelPicker({ sessionId, anchor, onClose }: ModelPickerProps) {
     };
   }, []);
 
-  // ModelList 首次挂载后补一次聚焦，加载态结束即可使用键盘导航。
-  const hasState = state !== null;
-  useEffect(() => {
-    searchRef.current?.focus();
-  }, [narrow, hasState]);
+  function changeSection(next: ModelPickerSection | undefined): void {
+    if (next !== undefined) lastSection.current = next;
+    setSection(next);
+    setQuery("");
+    setHighlightedKey(null);
+  }
 
-  // 窄屏用遮罩关闭，避免一次点击同时触发 mousedown 和 click。
   useEffect(() => {
-    const onMouseDown = (event: MouseEvent): void => {
-      if (rootRef.current !== null && !rootRef.current.contains(event.target as Node)) {
+    function outside(event: PointerEvent): void {
+      const target = event.target as Node;
+      if (!rootRef.current?.contains(target) && !anchor.trigger?.contains(target)) onClose();
+    }
+    function escape(event: KeyboardEvent): void {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      if (section !== undefined) changeSection(undefined);
+      else {
+        anchor.trigger?.focus({ preventScroll: true });
         onClose();
       }
-    };
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") onClose();
-    };
-    if (!narrow) document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
+    }
+    if (!narrow) document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
     return () => {
-      if (!narrow) document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
     };
-  }, [narrow, onClose]);
-
-  const models = useMemo(() => state === null ? [] : visibleModels(state, query), [state, query]);
-
-  // 状态加载/回执变化后，保证高亮项仍存在。
-  useEffect(() => {
-    if (state === null) return;
-    const keys = models.map((model) => modelIdentity(model));
-    if (highlightedRef.current !== null && keys.includes(highlightedRef.current)) return;
-    const current = state.current ?? null;
-    const currentKey = current === null ? null : modelIdentity(current);
-    const next = currentKey !== null && keys.includes(currentKey) ? currentKey : keys[0] ?? null;
-    highlight(next);
-  }, [state, models]);
-
-  const highlightedModel: ModelOption | null = useMemo(() => {
-    if (state === null || highlightedKey === null) return null;
-    return modelsOf(state).find((model) => modelIdentity(model) === highlightedKey) ?? null;
-  }, [state, highlightedKey]);
+  }, [anchor.trigger, narrow, onClose, section]);
 
   const currentModel = state?.current ?? null;
   const currentLevel = state?.currentThinkingLevel ?? null;
-  const currentLevels = state === null || currentModel === null || currentModel.reasoning === false
-    ? []
-    : thinkingLevelsOf(state);
+  const currentLevels = currentModel !== null && currentModel.reasoning !== false && Array.isArray(state?.thinkingLevels)
+    ? state.thinkingLevels : [];
+  const selectedLevel = currentLevels.includes(currentLevel ?? "") ? currentLevel : currentLevels[0];
+  const canChooseLevel = currentLevels.length > 0;
+  const currentKey = currentModel === null ? null : modelIdentity(currentModel);
+  const unavailableLabel = currentModel !== null && !modelsOf(state).some((model) => sameModel(model, currentModel))
+    ? `当前模型不可用（${modelKey(currentModel)}）` : null;
+  const modelValue = currentModel === null ? (hasState || error ? "未选择" : "加载中…") : modelKey(currentModel);
+  const levelValue = !hasState ? (error ? "不可用" : "加载中…") : !canChooseLevel
+    ? (currentModel === null ? "未选择模型" : "不支持思考") : (currentLevel ?? "未设置");
 
-  const unavailableLabel = currentModel !== null
-    && !modelsOf(state).some((model) => sameModel(model, currentModel))
-    ? `当前模型不可用（${modelKey(currentModel)}）`
-    : null;
+  const models = useMemo(() => state === null ? [] : visibleModels(state, query), [state, query]);
+  const highlightedModel = models.find((model) => modelIdentity(model) === highlightedKey)
+    ?? models.find((model) => modelIdentity(model) === currentKey) ?? models[0];
+  const activeKey = highlightedModel === undefined ? null : modelIdentity(highlightedModel);
+
+  useLayoutEffect(() => {
+    if (sheetRef.current !== null) sheetRef.current.scrollTop = 0;
+    const row = lastSection.current === "thinking" && canChooseLevel ? thinkingRowRef : modelRowRef;
+    const focusTarget = section === undefined ? row.current
+      : section === "models" && hasState && !narrow ? searchRef.current
+      : section === "thinking" && canChooseLevel
+        ? thinkingListRef.current?.querySelector<HTMLButtonElement>('[tabindex="0"]')
+        : backRef.current ?? row.current;
+    focusTarget?.focus({ preventScroll: true });
+    focusTarget?.scrollIntoView?.({ block: "nearest" });
+  }, [canChooseLevel, hasState, narrow, section]);
+
+  async function applySelection(from: ModelPickerSection, work: () => Promise<unknown>): Promise<void> {
+    if (switching.current) return;
+    switching.current = true;
+    setError(null);
+    setPending(true);
+    try {
+      await work();
+      // Keep any other list the user opened while waiting for this reply.
+      setSection((open) => open === from ? undefined : open);
+    } catch (err: unknown) {
+      setError(errorMessage(err));
+    } finally {
+      switching.current = false;
+      setPending(false);
+    }
+  }
 
   function selectModel(model: ModelOption): void {
-    setError(null);
-    highlight(modelIdentity(model));
-
-    if (!pending && sameModel(currentState()?.current ?? null, model)) return;
-
-    void enqueue(async () => {
-      if (sameModel(currentState()?.current ?? null, model)) return;
-      await setModel(sessionId, model.provider, model.modelId);
-    }).catch((err: unknown) => {
-      setError(errorMessage(err));
-      const after = currentState()?.current ?? null;
-      highlight(after === null ? null : modelIdentity(after));
+    void applySelection("models", async () => {
+      const current = useSessionStore.getState().modelStates.get(sessionId)?.current ?? null;
+      if (!sameModel(current, model)) await setModel(sessionId, model.provider, model.modelId);
     });
   }
 
-  function selectLevel(level: string): Promise<boolean> {
-    setError(null);
-    return enqueue(async () => {
-      const latest = currentState();
-      if (latest === null || !sameModel(latest.current, currentModel)) return false;
-      if (latest.currentThinkingLevel !== level) await setThinkingLevel(sessionId, level);
-      return true;
-    }).catch((err: unknown) => {
-      setError(errorMessage(err));
-      return false;
+  function selectLevel(level: string): void {
+    void applySelection("thinking", async () => {
+      const current = useSessionStore.getState().modelStates.get(sessionId);
+      if (current === undefined || !sameModel(current.current, currentModel) || !current.thinkingLevels.includes(level)) return;
+      if (current.currentThinkingLevel !== level) await setThinkingLevel(sessionId, level);
     });
   }
 
-  async function saveAsNewDefault(): Promise<void> {
+  async function writeDefault(followPi: boolean): Promise<void> {
+    if (switching.current || defaultPending) return;
+    const current = useSessionStore.getState().modelStates.get(sessionId);
+    const model = current?.current;
+    if (!followPi && model == null) return;
     const token = beginDefaultWrite();
     setError(null);
     setDefaultPending(true);
-    // 先把去抖中的键盘草稿排进同一条队列，再等模型和级别回包后读取状态。
-    const levelCommit = sliderRef.current?.flushKeyboardDraft();
+    const level = current?.currentThinkingLevel;
     try {
-      const payload = await enqueue(async () => {
-        if (await levelCommit === false) return null;
-        if (!token.isLatest()) return null;
-        const current = currentState();
-        const model = current?.current ?? null;
-        if (model === null) return null;
-        const level = current?.currentThinkingLevel ?? null;
-        return { provider: model.provider, modelId: model.modelId, ...(level === null ? {} : { thinkingLevel: level }) };
+      const value = await setNewSessionDefault(followPi || model == null ? null : {
+        provider: model.provider, modelId: model.modelId,
+        ...(level == null ? {} : { thinkingLevel: level }),
       });
-      if (payload !== null && token.isLatest()) {
-        const value = await setNewSessionDefault(payload);
-        if (token.isLatest()) setNewDefault(value);
-      }
+      if (token.isLatest()) setNewDefault(value);
     } catch (err: unknown) {
-      setError(errorMessage(err));
+      if (token.isLatest()) setError(errorMessage(err));
     } finally {
       setDefaultPending(false);
     }
   }
 
-  function followPiDefault(): void {
-    const token = beginDefaultWrite();
-    setError(null);
-    setDefaultPending(true);
-    setNewSessionDefault(null).then(
-      (value) => {
-        if (token.isLatest()) setNewDefault(value);
-        setDefaultPending(false);
-      },
-      (err: unknown) => {
-        setError(errorMessage(err));
-        setDefaultPending(false);
-      },
-    );
-  }
-
-  function moveModel(delta: number): void {
-    const keys = models.map((model) => modelIdentity(model));
-    if (keys.length === 0) return;
-    const index = highlightedRef.current === null ? -1 : keys.indexOf(highlightedRef.current);
-    if (index < 0) {
-      highlight(keys[0]!);
-      return;
-    }
-    const next = Math.min(Math.max(index + delta, 0), keys.length - 1);
-    highlight(keys[next]!);
-  }
-
-  function activateModel(): void {
-    if (highlightedModel !== null) selectModel(highlightedModel);
-  }
-
-  function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
+  function handleModelKeys(event: ReactKeyboardEvent<HTMLInputElement>): void {
     if (event.nativeEvent.isComposing) return;
-    const target = event.target;
-    if (target !== searchRef.current && !(target instanceof HTMLElement && target.closest('[role="option"]'))) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      moveModel(event.key === "ArrowDown" ? 1 : -1);
-    } else if (event.key === "Enter") {
+      const index = highlightedModel === undefined ? -1 : models.indexOf(highlightedModel);
+      const next = Math.max(0, Math.min(models.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+      const model = models[next];
+      if (model !== undefined) {
+        setHighlightedKey(modelIdentity(model));
+        listRef.current?.querySelectorAll('[role="option"]')[next]?.scrollIntoView?.({ block: "nearest" });
+      }
+    } else if (event.key === "Enter" && highlightedModel !== undefined) {
       event.preventDefault();
-      activateModel();
+      selectModel(highlightedModel);
     }
   }
 
-  const popoverWidth = Math.min(430, viewport.width - 16);
-  const left = Math.min(
-    Math.max(8, anchor.left),
-    Math.max(8, viewport.width - popoverWidth - 8),
-  );
+  function handleThinkingKeys(event: ReactKeyboardEvent<HTMLDivElement>): void {
+    const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+    if (!keys.includes(event.key)) return;
+    const options = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    const index = options.indexOf(event.target as HTMLButtonElement);
+    if (index < 0) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1
+      : Math.max(0, Math.min(options.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
+    options[next]?.focus();
+  }
+
+  const left = Math.min(Math.max(8, anchor.left + anchor.width - MENU_WIDTH), viewport.width - MENU_WIDTH - 8);
   const opensUp = anchor.top > viewport.height / 2;
+  const edge = opensUp ? "bottom" : "top";
   const edgeOffset = opensUp
     ? Math.max(POPOVER_GAP, viewport.height - anchor.top + POPOVER_GAP)
     : anchor.top + anchor.height + POPOVER_GAP;
+  const maxHeight = Math.max(0, viewport.height - edgeOffset - POPOVER_GAP);
   const style: CSSProperties = narrow
-    ? {
-        position: "fixed", left: 0, right: 0, bottom: viewport.visualBottom, zIndex: 50,
-        maxHeight: viewport.visualHeight === null ? "85vh" : viewport.visualHeight * 0.85,
-      }
-    : {
-        position: "fixed", left, width: popoverWidth, zIndex: 50,
-        [opensUp ? "bottom" : "top"]: edgeOffset,
-        maxHeight: Math.max(0, viewport.height - edgeOffset),
-      };
+    ? { position: "fixed", left: 0, right: 0, bottom: viewport.visualBottom, maxHeight: viewport.visualHeight === null ? "85vh" : viewport.visualHeight * 0.85 }
+    : { position: "fixed", left, width: MENU_WIDTH, [edge]: edgeOffset };
+  const submenuWidth = section === "models" ? MODEL_LIST_WIDTH : THINKING_LIST_WIDTH;
+  const roomLeft = left - 2 * POPOVER_GAP;
+  const roomRight = viewport.width - left - MENU_WIDTH - 2 * POPOVER_GAP;
+  const opensRight = (width: number) => narrow || roomRight >= width || roomRight >= roomLeft;
+  const submenuStyle: CSSProperties = narrow ? {} : {
+    position: "absolute",
+    [opensRight(submenuWidth) ? "left" : "right"]: MENU_WIDTH + POPOVER_GAP,
+    [edge]: 0,
+    width: Math.min(submenuWidth, Math.max(roomLeft, roomRight)),
+    maxHeight: Math.min(maxHeight, 400),
+  };
 
   return (
     <>
       {narrow ? (
-        <div
-          data-testid="model-sheet-backdrop"
-          onClick={onClose}
-          className="fixed inset-0 z-40 bg-black/50"
-          aria-hidden="true"
-        />
+        <div data-testid="model-sheet-backdrop" onClick={onClose} className="fixed inset-0 z-40 bg-black/50" aria-hidden="true" />
       ) : null}
-      <div
-        ref={rootRef}
-        role="dialog"
-        data-testid="model-panel"
-        aria-label="模型与思考级别"
-        aria-busy={pending || undefined}
-        style={style}
-        onKeyDown={handleKeyDown}
-        className={`flex flex-col overflow-x-hidden overflow-y-auto border border-[var(--mpi-border)] bg-[var(--mpi-surface)] text-[var(--mpi-strong)] shadow-2xl ${
-          narrow ? "rounded-t-2xl rounded-b-none border-x-0 border-b-0 pb-[env(safe-area-inset-bottom)]" : "rounded-xl"
-        }`}
-      >
-        {narrow ? (
-          <div
-            aria-hidden="true"
-            data-testid="model-sheet-grabber"
-            className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-[var(--mpi-muted)] opacity-40"
-          />
-        ) : null}
-        <div data-testid="model-panel-header" className="flex shrink-0 items-start gap-2 border-b border-[var(--mpi-border)] px-3 py-2">
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold tracking-tight">模型与思考级别</h2>
-            <p className="truncate text-[11px] text-[var(--mpi-muted)]">
-              {currentModel === null ? "未选择模型" : `${modelKey(currentModel)} · 下一轮生效`}
-            </p>
-          </div>
-          <button
-            type="button"
-            aria-label="关闭模型选择器"
-            onClick={onClose}
-            className="ml-auto shrink-0 rounded px-2 py-0.5 text-sm text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] hover:text-[var(--mpi-strong)]"
-          >
-            ×
-          </button>
-        </div>
-
-        {error === null ? null : (
-          <p role="alert" className="border-b border-red-900/50 bg-red-950/40 px-3 py-1.5 text-sm text-red-300">
-            {error}
-          </p>
-        )}
-
-        {state === null ? (
-          error === null ? <p className="px-3 py-6 text-sm text-[var(--mpi-muted)]">正在加载模型状态…</p> : null
-        ) : (
-          <>
-            {/* 矮视口由面板外层滚动，给搜索框和至少一行模型保留空间。 */}
-            <div className={`flex min-h-28 flex-1 flex-col ${narrow ? "" : "max-h-64"}`}>
-              <ModelList
-                models={models}
-                query={query}
-                unavailableLabel={unavailableLabel}
-                currentKey={currentModel === null ? null : modelIdentity(currentModel)}
-                defaultKey={newDefault === null ? null : modelIdentity(newDefault)}
-                highlightedKey={highlightedKey}
-                searchRef={searchRef}
-                active
-                onQueryChange={setQuery}
-                onHighlight={highlight}
-                onSelect={selectModel}
-                onActivate={() => undefined}
-              />
+      <div ref={rootRef} role="dialog" data-testid="model-panel" aria-label="模型与思考级别"
+        aria-busy={pending || undefined} style={style} className="z-50 text-[var(--mpi-strong)]">
+        <div ref={sheetRef} style={{ maxHeight: narrow ? style.maxHeight : maxHeight }} className={narrow
+          ? `${surface} overflow-y-auto rounded-b-none rounded-t-xl border-x-0 border-b-0 pb-[env(safe-area-inset-bottom)]`
+          : "contents"}>
+          {narrow ? (
+            <div aria-hidden="true" data-testid="model-sheet-grabber" className="mx-auto mt-2 h-1 w-9 rounded-full bg-[var(--mpi-muted)] opacity-40" />
+          ) : null}
+          {!narrow || section === undefined ? (
+            <div className={`${narrow ? "" : `${surface} overflow-y-auto`} p-1`} style={{ maxHeight: narrow ? undefined : maxHeight }}>
+              <button ref={modelRowRef} type="button" className={`${rowClass} ${narrow ? "min-h-11" : ""}`}
+                aria-label={`模型 ${modelValue}`} aria-expanded={section === "models"} aria-controls={section === "models" ? submenuId : undefined}
+                onClick={() => changeSection(section === "models" ? undefined : "models")}>
+                <span className="shrink-0 text-[var(--mpi-muted)]">模型</span>
+                <span title={unavailableLabel ?? modelValue} className={`ml-auto min-w-0 truncate ${unavailableLabel ? "text-amber-400" : ""}`}>{modelValue}</span>
+                <span aria-hidden="true" className="shrink-0 text-[var(--mpi-muted)]">{opensRight(MODEL_LIST_WIDTH) ? "›" : "‹"}</span>
+              </button>
+              <button ref={thinkingRowRef} type="button" disabled={!canChooseLevel} className={`${rowClass} ${narrow ? "min-h-11" : ""}`}
+                aria-label={`思考强度 ${levelValue}`} aria-expanded={section === "thinking"} aria-controls={section === "thinking" ? submenuId : undefined}
+                onClick={() => changeSection(section === "thinking" ? undefined : "thinking")}>
+                <span className="shrink-0 text-[var(--mpi-muted)]">思考强度</span>
+                <span className="ml-auto min-w-0 truncate">{levelValue}</span>
+                <span aria-hidden="true" className={`shrink-0 text-[var(--mpi-muted)] ${canChooseLevel ? "" : "invisible"}`}>{opensRight(THINKING_LIST_WIDTH) ? "›" : "‹"}</span>
+              </button>
+              {section === undefined && error !== null ? <ErrorNotice error={error} /> : null}
             </div>
-            <div data-testid="model-panel-levels" className="shrink-0 border-t border-[var(--mpi-border)]">
-              <ThinkingSlider
-                ref={sliderRef}
-                key={currentModel === null ? null : modelIdentity(currentModel)}
-                levels={currentLevels}
-                current={currentLevel}
-                pending={pending}
-                onCommit={selectLevel}
-              />
-            </div>
-          </>
-        )}
+          ) : null}
 
-        <div data-testid="model-panel-footer" className="flex shrink-0 items-center gap-2 border-t border-[var(--mpi-border)] px-3 py-2">
-          <button
-            type="button"
-            onClick={saveAsNewDefault}
-            disabled={defaultPending || currentModel === null}
-            className="rounded border border-[var(--mpi-border)] px-2 py-1 text-xs text-[var(--mpi-strong)] transition hover:bg-[var(--mpi-hover)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            设为新会话默认
-          </button>
-          <button
-            type="button"
-            onClick={followPiDefault}
-            disabled={defaultPending}
-            className="rounded px-2 py-1 text-xs text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] hover:text-[var(--mpi-strong)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            跟随 pi 默认
-          </button>
-          <span className="ml-auto truncate text-[11px] text-[var(--mpi-muted)]">
-            {newDefault === null
-              ? "新会话：跟随 pi 默认"
-              : `新会话：${modelKey(newDefault)}${newDefault.thinkingLevel === undefined ? "" : ` · ${newDefault.thinkingLevel}`}`}
-          </span>
+          {section === undefined ? null : (
+            <div id={submenuId} style={submenuStyle} className={narrow ? "" : `${surface} overflow-y-auto overscroll-contain`}>
+              {narrow ? (
+                <button ref={backRef} type="button" onClick={() => changeSection(undefined)} aria-label="返回模型与思考级别"
+                  className="flex min-h-10 w-full items-center gap-2 border-b border-[var(--mpi-border)] px-3 text-left text-sm hover:bg-[var(--mpi-hover)]">
+                  <span aria-hidden="true">‹</span>{section === "models" ? "模型" : "思考强度"}
+                </button>
+              ) : null}
+              {error !== null ? <ErrorNotice error={error} /> : null}
+              {!hasState ? (
+                error === null ? <p className="p-3 text-sm text-[var(--mpi-muted)]">正在加载模型状态…</p> : null
+              ) : section === "models" ? (
+                <>
+                  <ModelList models={models} query={query} unavailableLabel={unavailableLabel}
+                    currentKey={currentKey} defaultKey={newDefault === null ? null : modelIdentity(newDefault)}
+                    highlightedKey={activeKey} searchRef={searchRef} listRef={listRef} pending={pending}
+                    onQueryChange={(value) => { setQuery(value); setHighlightedKey(null); }}
+                    onSearchKeyDown={handleModelKeys} onHighlight={setHighlightedKey} onSelect={selectModel} />
+                  <details className="border-t border-[var(--mpi-border)] px-3 py-2 text-xs text-[var(--mpi-muted)]">
+                    <summary className="cursor-pointer rounded hover:text-[var(--mpi-strong)]">新会话默认</summary>
+                    <p className="mt-2 break-all">{newDefault === null ? "跟随 pi 默认" : `${modelKey(newDefault)}${newDefault.thinkingLevel === undefined ? "" : ` · ${newDefault.thinkingLevel}`}`}</p>
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      <button type="button" onClick={() => void writeDefault(false)} disabled={pending || defaultPending || currentModel === null}
+                        className="rounded px-2 py-2 text-[var(--mpi-strong)] hover:bg-[var(--mpi-hover)] disabled:opacity-50">设为新会话默认</button>
+                      <button type="button" onClick={() => void writeDefault(true)} disabled={pending || defaultPending}
+                        className="rounded px-2 py-2 hover:bg-[var(--mpi-hover)] disabled:opacity-50">跟随 pi 默认</button>
+                    </div>
+                  </details>
+                </>
+              ) : canChooseLevel ? (
+                <div ref={thinkingListRef} role="listbox" aria-label="思考强度" onKeyDown={handleThinkingKeys} className="p-1">
+                  {currentLevels.map((level) => (
+                    <button key={level} type="button" role="option" aria-selected={level === currentLevel}
+                      aria-disabled={pending || undefined} tabIndex={level === selectedLevel ? 0 : -1}
+                      onClick={() => selectLevel(level)} className={`${rowClass} ${narrow ? "min-h-11" : ""}`}>
+                      <span aria-hidden="true" className="w-4 shrink-0 text-center text-[var(--mpi-focus)]">{level === currentLevel ? "✓" : ""}</span>
+                      <span>{level}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : <p className="p-3 text-sm text-[var(--mpi-muted)]">{levelValue}</p>}
+            </div>
+          )}
         </div>
       </div>
     </>
   );
+}
+
+function ErrorNotice({ error }: { error: string }) {
+  return <p role="alert" className="px-3 py-2 text-sm text-red-300">{error}</p>;
 }

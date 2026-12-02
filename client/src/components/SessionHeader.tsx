@@ -93,6 +93,7 @@ export function SessionHeader({
           <button
             type="button"
             aria-label="模型与思考级别"
+            aria-haspopup="dialog"
             onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();
               onOpenModel({
@@ -100,6 +101,7 @@ export function SessionHeader({
                 left: rect.left,
                 width: rect.width,
                 height: rect.height,
+                trigger: event.currentTarget,
               });
             }}
             className="rounded-md border border-[var(--mpi-border)] px-2.5 py-1 text-xs text-neutral-200 transition hover:bg-[var(--mpi-hover)]"

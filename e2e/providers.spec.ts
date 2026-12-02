@@ -109,8 +109,8 @@ test("供应商设置：创建、拉取、保存、测试、切模型", async ({
   await page.getByRole("button", { name: "← 返回会话" }).click();
   await page.getByTestId("composer-model").click();
   const modelDialog = page.getByRole("dialog", { name: "模型与思考级别" });
-  await expect(modelDialog).toBeVisible();
-  await expect(modelDialog.getByText("e2e-relay/e2e-model")).toBeVisible();
+  await modelDialog.getByRole("button", { name: /^模型 / }).click();
+  await expect(modelDialog.getByRole("option", { name: /e2e-relay\/e2e-model/ })).toBeVisible();
 });
 
 test("接管预览：未管理文件的丢弃项在确认前可见", async ({ page }) => {

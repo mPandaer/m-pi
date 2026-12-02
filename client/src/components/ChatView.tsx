@@ -35,7 +35,7 @@ export interface ChatViewProps {
   /** 快照里合并后的命令，传给底部输入区的命令面板。 */
   commands?: CommandInfo[];
   onRunCommand?: (name: string, args: string) => void;
-  onOpenModel?: (anchor?: ModelAnchor) => void;
+  onOpenModel?: (anchor?: ModelAnchor, section?: "models") => void;
   onOpenThinking?: (anchor?: ModelAnchor) => void;
   contextUsage?: ContextUsage | null;
   /** 当前会话的停止状态；`null` 表示没有待确认的停止请求。 */

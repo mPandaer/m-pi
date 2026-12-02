@@ -229,8 +229,10 @@ it("选中会话时接入会话头、聊天、命令与模型选择器", async (
   // 命令路由到“打开模型选择器”。
   fireEvent.change(textarea, { target: { value: "/model" } });
   fireEvent.keyDown(textarea, { key: "Enter" });
-  expect(await screen.findByRole("dialog", { name: "模型与思考级别" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "关闭模型选择器" }));
+  const picker = await screen.findByRole("dialog", { name: "模型与思考级别" });
+  fireEvent.keyDown(picker, { key: "Escape" });
+  fireEvent.keyDown(picker, { key: "Escape" });
+  expect(picker).not.toBeInTheDocument();
 
   // 普通消息走 WebSocket prompt。
   fireEvent.change(textarea, { target: { value: "你好" } });

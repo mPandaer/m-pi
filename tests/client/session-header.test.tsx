@@ -127,7 +127,8 @@ it("点击「模型」按钮打开选择器并传递按钮位置", () => {
   const onOpenModel = vi.fn();
   renderHeader({ status: "completed-read", error: null, onOpenModel });
 
-  fireEvent.click(screen.getByRole("button", { name: "模型与思考级别" }));
+  const trigger = screen.getByRole("button", { name: "模型与思考级别" });
+  fireEvent.click(trigger);
 
   expect(onOpenModel).toHaveBeenCalledTimes(1);
   expect(onOpenModel.mock.calls[0]![0]).toEqual({
@@ -135,6 +136,7 @@ it("点击「模型」按钮打开选择器并传递按钮位置", () => {
     left: expect.any(Number),
     width: expect.any(Number),
     height: expect.any(Number),
+    trigger,
   });
 });
 

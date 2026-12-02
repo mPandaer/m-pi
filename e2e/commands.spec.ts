@@ -47,7 +47,7 @@ test("命令面板、模型选择器、终端命令提示与扩展确认", async
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
 
-  // `/model` 打开模型与思考级别选择器：模型列表在上，思考滑杆在下。
+  // `/model` 直达模型列表。
   await composer.fill("/model");
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
@@ -59,12 +59,20 @@ test("命令面板、模型选择器、终端命令提示与扩展确认", async
   await expect(
     modelList.getByRole("option", { name: /anthropic\/claude-sonnet-4/ }),
   ).toBeVisible();
-  await expect(modelDialog.getByRole("slider", { name: "思考强度" })).toBeVisible();
-  // 平铺列表应恰好包含三个模型选项，不出现独立的供应商标题行。
-  await expect(modelList.locator(':scope > [role="option"]')).toHaveCount(3);
-  await expect(modelList.locator(':scope > :not([role="option"])')).toHaveCount(0);
-  await modelDialog.getByRole("button", { name: "关闭模型选择器" }).click();
+  await expect(modelDialog.getByRole("listbox", { name: "思考强度" })).toBeHidden();
+  await expect(modelList.getByRole("option")).toHaveCount(3);
+  await page.keyboard.press("Escape");
+  await expect(modelList).toBeHidden();
+  await page.keyboard.press("Escape");
   await expect(modelDialog).toBeHidden();
+
+  await composer.fill("/thinking");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter");
+  await expect(modelDialog.getByRole("listbox", { name: "思考强度" })).toBeVisible();
+  await expect(modelList).toBeHidden();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
 
   await expect(page.getByRole("button", { name: /上下文/ })).toBeVisible();
 
@@ -101,20 +109,23 @@ test("150px 高的模型面板可滚动切换模型和思考强度", async ({ pa
   const trigger = page.getByTestId("composer-model");
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "模型与思考级别" });
+  await dialog.getByRole("button", { name: /^模型 / }).click();
+  await expect(dialog.getByRole("button", { name: "返回模型与思考级别" })).toBeInViewport();
   const current = dialog.getByRole("option", { name: /anthropic\/claude-sonnet-4/ });
   await current.scrollIntoViewIfNeeded();
   await expect(current).toBeInViewport({ ratio: 0.5 });
   const next = dialog.getByRole("option", { name: /openai\/gpt-5/ });
   await next.click();
-  await expect(next).toHaveAttribute("data-current", "true");
   await expect(trigger).toContainText("openai/gpt-5");
+  await expect(dialog.getByRole("button", { name: "模型 openai/gpt-5" })).toBeInViewport();
+  await expect(dialog.getByRole("listbox", { name: "模型" })).toBeHidden();
 
-  await dialog.getByRole("slider", { name: "思考强度" }).scrollIntoViewIfNeeded();
-  await dialog.getByRole("button", { name: "high" }).click();
+  await dialog.getByRole("button", { name: /^思考强度 / }).click();
+  await dialog.getByRole("option", { name: "high", exact: true }).click();
   await expect(trigger).toContainText("high");
 });
 
-test("思考强度提交期间保留滑杆和档位按钮的键盘焦点", async ({ page }) => {
+test("桌面模型菜单先显示两行，并用键盘选择思考强度", async ({ page }) => {
   await login(page);
   await ensureProject(page);
   await newSession(page);
@@ -122,24 +133,35 @@ test("思考强度提交期间保留滑杆和档位按钮的键盘焦点", async
   const trigger = page.getByTestId("composer-model");
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "模型与思考级别" });
-  const slider = dialog.getByRole("slider", { name: "思考强度" });
-  await slider.focus();
-  await page.keyboard.press("ArrowRight");
-  await expect(dialog).toHaveAttribute("aria-busy", "true");
-  await expect(slider).toBeFocused();
-  // 在回包等待中按键不会覆盖正在提交的档位或另发请求。
-  await page.keyboard.press("End");
-  await expect(trigger).toContainText("medium");
-  await expect(dialog).not.toHaveAttribute("aria-busy", "true");
-  await expect(slider).toBeFocused();
-  await page.keyboard.press("ArrowLeft");
-  await expect(trigger).toContainText("low");
+  const modelRow = dialog.getByRole("button", { name: "模型 anthropic/claude-sonnet-4" });
+  const levelRow = dialog.getByRole("button", { name: /^思考强度 / });
+  const modelList = dialog.getByRole("listbox", { name: "模型" });
+  const levels = dialog.getByRole("listbox", { name: "思考强度" });
+  await expect(modelRow).toBeFocused();
+  await expect(dialog.getByRole("button")).toHaveCount(2);
+  await expect(modelList).toBeHidden();
+  await expect(levels).toBeHidden();
 
-  const high = dialog.getByRole("button", { name: "high" });
-  await high.focus();
+  await modelRow.click();
+  await expect(modelList).toBeVisible();
+  const rowBox = (await modelRow.boundingBox())!;
+  const listBox = (await modelList.boundingBox())!;
+  expect(listBox.x + listBox.width <= rowBox.x || listBox.x >= rowBox.x + rowBox.width).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(modelRow).toBeFocused();
+  await levelRow.click();
+  await expect(modelList).toBeHidden();
+  const selected = levels.getByRole("option", { selected: true });
+  await expect(selected).toHaveAccessibleName("low");
+  await expect(selected).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(levels.getByRole("option", { name: "medium" })).toBeFocused();
+  await expect(trigger).toContainText("low");
   await page.keyboard.press("Enter");
-  await expect(dialog).toHaveAttribute("aria-busy", "true");
-  await expect(high).toBeFocused();
-  await expect(trigger).toContainText("high");
-  await expect(high).toBeFocused();
+  await expect(trigger).toContainText("medium");
+  await expect(levels).toBeHidden();
+  await expect(levelRow).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
 });

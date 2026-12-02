@@ -12,7 +12,7 @@ import { useSessionStore } from "../store/session.js";
 import { ChatView } from "./ChatView.js";
 import { EmptyState } from "./EmptyState.js";
 import { ExtensionModals } from "./ExtensionModals.js";
-import { ModelPicker, type ModelAnchor } from "./ModelPicker.js";
+import { ModelPicker, type ModelAnchor, type ModelPickerSection } from "./ModelPicker.js";
 import { ProjectDialog, type ProjectDialogSubmit } from "./ProjectDialog.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { Sidebar } from "./Sidebar.js";
@@ -183,7 +183,7 @@ export function AppShell() {
   const drawerOpenerRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
   const [pageView, setPageView] = useState<"sessions" | "settings">("sessions");
-  const [modelPickerAnchor, setModelPickerAnchor] = useState<ModelAnchor | null>(null);
+  const [modelPicker, setModelPicker] = useState<{ anchor: ModelAnchor; section?: ModelPickerSection } | null>(null);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [error, setError] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -228,12 +228,17 @@ export function AppShell() {
   }, [narrow, drawerOpen]);
 
   useEffect(() => {
-    setModelPickerAnchor(null);
+    setModelPicker(null);
   }, [selectedSessionId]);
 
-  function openModelPicker(anchor?: ModelAnchor): void {
-    // 命令触发时没有按钮位置：退化为页面顶部一角的锚点。
-    setModelPickerAnchor(anchor ?? { top: 64, left: 16, width: 0, height: 0 });
+  function openModelPicker(anchor?: ModelAnchor, section?: ModelPickerSection): void {
+    setModelPicker((open) => {
+      if (section === undefined && anchor?.trigger && open?.anchor.trigger === anchor.trigger) return null;
+      return {
+        anchor: anchor ?? { top: 64, left: 16, width: 0, height: 0 },
+        ...(section === undefined ? {} : { section }),
+      };
+    });
   }
 
   // 应用命令的结果由 SessionStore 按 requestId 还原出命令名，这里执行界面动作。
@@ -659,7 +664,7 @@ export function AppShell() {
               connected={viewReady}
               onRunCommand={runCommand}
               onOpenModel={openModelPicker}
-              onOpenThinking={openModelPicker}
+              onOpenThinking={(anchor) => openModelPicker(anchor, "thinking")}
             />
           ) : (
             <EmptyState className="flex-1" title="正在加载会话…" />
@@ -677,11 +682,13 @@ export function AppShell() {
         />
       )}
 
-      {modelPickerAnchor !== null && selectedSessionId !== null ? (
+      {modelPicker !== null && selectedSessionId !== null ? (
         <ModelPicker
+          key={`${selectedSessionId}:${modelPicker.section ?? "summary"}`}
           sessionId={selectedSessionId}
-          anchor={modelPickerAnchor}
-          onClose={() => setModelPickerAnchor(null)}
+          anchor={modelPicker.anchor}
+          {...(modelPicker.section === undefined ? {} : { initialSection: modelPicker.section })}
+          onClose={() => setModelPicker(null)}
         />
       ) : null}
 

@@ -96,6 +96,7 @@ function renderPicker(): ReturnType<typeof render> {
   return render(
     <ModelPicker
       sessionId="s1"
+      initialSection="models"
       anchor={{ top: 600, left: 320, width: 120, height: 20 }}
       onClose={vi.fn()}
     />,
@@ -140,6 +141,7 @@ it("「设为新会话默认」提交当前模型与思考级别", async () => {
   const user = userEvent.setup();
   renderPicker();
 
+  await user.click(screen.getByText("新会话默认", { selector: "summary" }));
   await user.click(screen.getByRole("button", { name: "设为新会话默认" }));
   await waitFor(() => expect(putCalls(calls)).toHaveLength(1));
   expect(JSON.parse(putCalls(calls)[0]!.body as string)).toEqual({
@@ -153,12 +155,13 @@ it("「跟随 pi 默认」提交 null 清除默认", async () => {
   const user = userEvent.setup();
   renderPicker();
 
+  await user.click(screen.getByText("新会话默认", { selector: "summary" }));
   await user.click(screen.getByRole("button", { name: "跟随 pi 默认" }));
   await waitFor(() => expect(putCalls(calls)).toHaveLength(1));
   expect(putCalls(calls)[0]!.body).toBe("null");
 });
 
-it("旧面板排队的保存不会覆盖之后发起的清空", async () => {
+it("关闭旧面板后，迟到的级别回包不会覆写新面板清空的默认值", async () => {
   const calls = stubFetch(() => ({ provider: "relay", modelId: "m0", thinkingLevel: "low" }));
   seed();
   let releaseLevel: () => void = () => undefined;
@@ -175,11 +178,17 @@ it("旧面板排队的保存不会覆盖之后发起的清空", async () => {
   const user = userEvent.setup();
 
   const first = renderPicker();
-  await user.click(screen.getByRole("button", { name: "high" }));
-  await user.click(screen.getByRole("button", { name: "设为新会话默认" }));
+  await user.click(screen.getByRole("button", { name: "思考强度 low" }));
+  await user.click(screen.getByRole("option", { name: "high" }));
+  await user.click(screen.getByRole("button", { name: "模型 relay/m0" }));
+  await user.click(screen.getByText("新会话默认", { selector: "summary" }));
+  const save = screen.getByRole("button", { name: "设为新会话默认" });
+  expect(save).toBeDisabled();
+  await user.click(save);
   first.unmount();
 
   renderPicker();
+  await user.click(screen.getByText("新会话默认", { selector: "summary" }));
   await user.click(screen.getByRole("button", { name: "跟随 pi 默认" }));
   await waitFor(() => expect(putCalls(calls).map((call) => call.body)).toEqual(["null"]));
   await act(async () => { releaseLevel(); });
@@ -207,6 +216,7 @@ it("保存默认期间仍可切换模型", async () => {
   const user = userEvent.setup();
   renderPicker();
 
+  await user.click(screen.getByText("新会话默认", { selector: "summary" }));
   await user.click(screen.getByRole("button", { name: "设为新会话默认" }));
   await waitFor(() => expect(calls.some((call) => call.method === "PUT")).toBe(true));
 
