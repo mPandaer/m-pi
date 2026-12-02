@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProvidersResponse } from "../../src/shared/providers.js";
 import { SettingsShell } from "../../client/src/components/settings/SettingsShell.js";
@@ -16,7 +16,24 @@ const OVERVIEW: ProvidersResponse = {
   }],
   external: [],
   backups: [],
+  sources: {},
+  builtinCatalog: { available: false, reason: "test" },
 };
+
+const OTHER_PROVIDER = { ...OVERVIEW.providers[0]!, id: "other", name: "Other" };
+
+function deferWrite(url: string, overview: ProvidersResponse = OVERVIEW) {
+  const { promise, resolve } = Promise.withResolvers<Response>();
+  const fetch = vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (input === url && init?.method !== "GET") return promise;
+    return Response.json(overview);
+  });
+  return { fetch, resolve };
+}
+
+function saveResult(): Response {
+  return Response.json({ file: OVERVIEW.file, warnings: [], affectedSessions: [] });
+}
 
 function resize(width: number): void {
   vi.stubGlobal("innerWidth", width);
@@ -95,4 +112,112 @@ it("窄屏详情点击编辑后才显示含保存和取消的固定底部操作�
   expect(within(actions).getByRole("button", { name: "保存" })).toBeEnabled();
   fireEvent.click(within(actions).getByRole("button", { name: "取消" }));
   expect(screen.queryByTestId("provider-actions")).not.toBeInTheDocument();
+});
+
+it("已配置的内置供应商仅显示 Key 状态和模型数量，不进入通用编辑器", async () => {
+  vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json({
+    ...OVERVIEW,
+    providers: [{
+      ...OVERVIEW.providers[0], id: "openai", name: "OpenAI", kind: "builtin", apiKey: "test-key", models: [],
+    }],
+    builtinCatalog: { available: true, providers: [{
+      id: "openai", name: "OpenAI", auth: ["apiKey"], configured: true, available: true, modelCount: 3,
+    }] },
+  } satisfies ProvidersResponse));
+  resize(390);
+  render(<SettingsShell onBack={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: /OpenAI/ }));
+
+  const detail = within(screen.getByTestId("provider-detail"));
+  expect(detail.getByText("API Key")).toBeInTheDocument();
+  expect(detail.getByText("已配置")).toBeInTheDocument();
+  expect(detail.queryByText("test-key")).not.toBeInTheDocument();
+  expect(detail.getByText("模型数量").nextElementSibling).toHaveTextContent("3");
+  expect(detail.getByText(/内置供应商分组/)).toBeInTheDocument();
+  expect(detail.getAllByRole("button")).toEqual([detail.getByRole("button", { name: "← 返回" })]);
+  expect(detail.queryByTestId("provider-actions")).not.toBeInTheDocument();
+});
+
+it("窄屏删除确认限制宽度并允许长供应商 ID 折行", async () => {
+  const id = "w".repeat(64);
+  vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json({
+    ...OVERVIEW,
+    providers: [{ ...OVERVIEW.providers[0], id }],
+  }));
+  const { row } = await openSettings(390);
+  fireEvent.click(row);
+  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+  fireEvent.click(screen.getByRole("button", { name: "删除供应商" }));
+
+  const confirm = screen.getByRole("alertdialog");
+  expect(confirm).toHaveClass("min-w-0", "max-w-full");
+  expect(within(confirm).getByText(new RegExp(id))).toHaveClass("wrap-anywhere");
+  expect(within(confirm).getByRole("button", { name: "确认删除" })).toBeEnabled();
+});
+
+it.each(["保存", "确认删除"])("窄屏%s等待写入时禁用返回，写入失败后可返回", async (action) => {
+  const { fetch, resolve } = deferWrite("/api/providers/relay");
+  const { row } = await openSettings(390);
+  fireEvent.click(row);
+  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+  const back = screen.getByRole("button", { name: "← 返回" });
+  if (action === "确认删除") {
+    fireEvent.click(screen.getByRole("button", { name: "删除供应商" }));
+    expect(back).toBeEnabled();
+  }
+  fireEvent.click(screen.getByRole("button", { name: action }));
+
+  await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/providers/relay", expect.objectContaining({
+    method: action === "保存" ? "PUT" : "DELETE",
+  })));
+  expect(back).toBeDisabled();
+  fireEvent.click(back);
+  expect(screen.queryByTestId("provider-list")).not.toBeInTheDocument();
+  resolve(Response.json({ error: { code: "test", message: "写入失败" } }, { status: 500 }));
+  expect(await screen.findByText("写入失败")).toBeInTheDocument();
+  expect(back).toBeEnabled();
+});
+
+it.each(["保存", "确认删除"])("%s完成前切到桌面并选择另一供应商，完成后不覆盖新的选择", async (action) => {
+  const { resolve } = deferWrite("/api/providers/relay", {
+    ...OVERVIEW, providers: [...OVERVIEW.providers, OTHER_PROVIDER],
+  });
+  const { row } = await openSettings(390);
+  fireEvent.click(row);
+  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+  if (action === "确认删除") fireEvent.click(screen.getByRole("button", { name: "删除供应商" }));
+  fireEvent.click(screen.getByRole("button", { name: action }));
+  resize(1280);
+  fireEvent.click(screen.getByRole("button", { name: /Other/ }));
+  resolve(saveResult());
+
+  expect(await screen.findByText(/新会话生效/)).toBeInTheDocument();
+  expect(within(screen.getByTestId("provider-detail")).getByRole("heading", { name: "Other" })).toBeInTheDocument();
+});
+
+it("桌面新建的 drift 覆盖完成时回到请求期间选中的最新供应商", async () => {
+  const overview = { ...OVERVIEW, providers: [...OVERVIEW.providers, OTHER_PROVIDER] };
+  const drift = { ...overview, file: { ...overview.file, state: "drift" } };
+  const { promise, resolve } = Promise.withResolvers<Response>();
+  let drifted = false;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (input === "/api/providers" && init?.method === "POST") {
+      drifted = true;
+      return Response.json({ error: { code: "drift", message: "文件已修改" } }, { status: 409 });
+    }
+    if (input === "/api/providers/overwrite") return promise;
+    return Response.json(drifted ? drift : overview);
+  });
+  const { row } = await openSettings(1280);
+  fireEvent.click(row);
+  fireEvent.click(screen.getByRole("button", { name: "新建供应商" }));
+  fireEvent.change(screen.getByLabelText("名称"), { target: { value: "New Relay" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  fireEvent.click(await screen.findByRole("button", { name: "覆盖" }));
+  fireEvent.click(screen.getByRole("button", { name: /Other/ }));
+  drifted = false;
+  resolve(saveResult());
+
+  expect(await screen.findByText(/已覆盖。新会话生效/)).toBeInTheDocument();
+  expect(within(screen.getByTestId("provider-detail")).getByRole("heading", { name: "Other" })).toBeInTheDocument();
 });

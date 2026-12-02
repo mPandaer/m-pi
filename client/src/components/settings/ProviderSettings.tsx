@@ -50,6 +50,11 @@ const CORE_PROVIDER_IDS: readonly string[] = [
 type ProviderView = { kind: "list" } | { kind: "provider"; key: string } | { kind: "create" };
 type ProviderBrowseView = Exclude<ProviderView, { kind: "create" }>;
 
+interface ProviderNavigation {
+  view: ProviderView;
+  viewBeforeCreate: ProviderBrowseView;
+}
+
 export interface ProviderSettingsProps {
   narrow?: boolean;
   /** 测试注入：读取 `GET /api/providers`。 */
@@ -192,20 +197,25 @@ export function ProviderSettings({
   const [data, setData] = useState<ProvidersResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<ProviderView>({ kind: "list" });
-  const [viewBeforeCreate, setViewBeforeCreate] = useState<ProviderBrowseView>({ kind: "list" });
+  const [{ view, viewBeforeCreate }, setNavigation] = useState<ProviderNavigation>({
+    view: { kind: "list" },
+    viewBeforeCreate: { kind: "list" },
+  });
+  const [pendingWrites, setPendingWrites] = useState(0);
   const [reloadToken, setReloadToken] = useState(0);
   const [takeover, setTakeover] = useState<TakeoverPreview | null>(null);
   const [showBackups, setShowBackups] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<SaveNotice | null>(null);
   const [pendingEdit, setPendingEdit] = useState<{
+    view: ProviderView;
     id: string;
     provider: ProviderConfig;
     sources: ProviderSources;
   } | null>(null);
   /** 新建表单的草稿；drift 重载会卸载表单，用它恢复并供「覆盖」提交。 */
   const [newDraft, setNewDraft] = useState<{
+    view: ProviderView;
     provider: ProviderConfig;
     sources: ProviderSources;
   } | null>(null);
@@ -267,6 +277,9 @@ export function ProviderSettings({
   const browseView = view.kind === "create" ? viewBeforeCreate : view;
   const selectedKey = browseView.kind === "provider" ? browseView.key : null;
   const subject = resolveSubject(data, selectedKey);
+  const builtinModelCount = data.builtinCatalog?.available && subject?.kind === "provider"
+    ? data.builtinCatalog.providers.find(({ id }) => id === subject.provider.id)?.modelCount
+    : undefined;
   const showList = !narrow || view.kind === "list";
   const showDetail = !narrow || view.kind !== "list";
   const revision = data.file.revision;
@@ -315,6 +328,20 @@ export function ProviderSettings({
     if (error instanceof ApiError && error.code === "drift") reload();
   }
 
+  async function withPendingWrite<T>(write: () => Promise<T>): Promise<T> {
+    setPendingWrites((count) => count + 1);
+    try {
+      return await write();
+    } finally {
+      setPendingWrites((count) => count - 1);
+    }
+  }
+
+  function navigateAfterWrite(next: (current: ProviderNavigation) => ProviderView): void {
+    // 比较发起请求时的视图实例；即使离开后又选中同一供应商，也不覆盖新的导航。
+    setNavigation((current) => current.view === view ? { ...current, view: next(current) } : current);
+  }
+
   async function saveNewProvider(
     provider: ProviderConfig,
     nextSources: ProviderSources,
@@ -322,9 +349,9 @@ export function ProviderSettings({
     if (revision === null) throw new Error("当前文件不可写");
     setNotice(null);
     try {
-      const result = await createProvider(provider, revision, nextSources);
-      setNewDraft(null);
-      setView({ kind: "provider", key: providerKey(provider.id) });
+      const result = await withPendingWrite(() => createProvider(provider, revision, nextSources));
+      setNewDraft((current) => current?.view === view ? null : current);
+      navigateAfterWrite(() => ({ kind: "provider", key: providerKey(provider.id) }));
       noticeFrom("已保存", result);
       reload();
       return result;
@@ -345,9 +372,9 @@ export function ProviderSettings({
     const originalId = subject.provider.id;
     setNotice(null);
     try {
-      const result = await updateProvider(originalId, provider, revision, nextSources);
-      setPendingEdit(null);
-      setView({ kind: "provider", key: providerKey(provider.id) });
+      const result = await withPendingWrite(() => updateProvider(originalId, provider, revision, nextSources));
+      setPendingEdit((current) => current?.view === view ? null : current);
+      navigateAfterWrite(() => ({ kind: "provider", key: providerKey(provider.id) }));
       noticeFrom("已保存", result);
       reload();
       return result;
@@ -362,11 +389,12 @@ export function ProviderSettings({
     if (subject?.kind !== "provider" || revision === null) {
       throw new Error("当前文件不可写");
     }
+    const id = subject.provider.id;
     setNotice(null);
     try {
-      const result = await deleteProvider(subject.provider.id, revision);
-      setPendingEdit(null);
-      setView({ kind: "list" });
+      const result = await withPendingWrite(() => deleteProvider(id, revision));
+      setPendingEdit((current) => current?.view === view ? null : current);
+      navigateAfterWrite(() => ({ kind: "list" }));
       noticeFrom("已删除", result);
       reload();
     } catch (deleteError) {
@@ -377,19 +405,20 @@ export function ProviderSettings({
 
   function selectProvider(key: string): void {
     const next: ProviderBrowseView = { kind: "provider", key };
-    if (view.kind === "create") setViewBeforeCreate(next);
-    else setView(next);
+    setNavigation((current) => current.view.kind === "create"
+      ? { ...current, viewBeforeCreate: next }
+      : { ...current, view: next });
     setPendingEdit(null);
     setNotice(null);
   }
 
   function cancelCreate(): void {
-    setView(viewBeforeCreate);
+    setNavigation((current) => ({ ...current, view: { ...current.viewBeforeCreate } }));
     setNewDraft(null);
   }
 
   function returnToList(): void {
-    setView({ kind: "list" });
+    setNavigation((current) => ({ ...current, view: { kind: "list" } }));
     setPendingEdit(null);
     setNewDraft(null);
   }
@@ -399,7 +428,7 @@ export function ProviderSettings({
     nextSources: ProviderSources,
   ): void {
     if (subject?.kind !== "provider") return;
-    setPendingEdit({ id: subject.provider.id, provider, sources: nextSources });
+    setPendingEdit({ view, id: subject.provider.id, provider, sources: nextSources });
   }
 
   async function overwriteDrift(): Promise<void> {
@@ -432,9 +461,12 @@ export function ProviderSettings({
       ? undefined
       : { [draftProviderId]: draftSources };
     try {
-      const result = await overwriteProviders(nextProviders, revision, nextSources);
-      setPendingEdit(null);
-      if (view.kind === "create") cancelCreate();
+      const result = await withPendingWrite(() => overwriteProviders(nextProviders, revision, nextSources));
+      setPendingEdit((current) => current === pendingEdit ? null : current);
+      if (view.kind === "create") {
+        setNewDraft((current) => current === newDraft ? null : current);
+        navigateAfterWrite((current) => ({ ...current.viewBeforeCreate }));
+      }
       noticeFrom("已覆盖", result);
       reload();
     } catch (overwriteError) {
@@ -466,8 +498,10 @@ export function ProviderSettings({
             <button
               type="button"
               onClick={() => {
-                if (view.kind !== "create") setViewBeforeCreate(view);
-                setView({ kind: "create" });
+                setNavigation((current) => current.view.kind === "create" ? current : {
+                  view: { kind: "create" },
+                  viewBeforeCreate: current.view,
+                });
                 setNewDraft(null);
                 setActionError(null);
               }}
@@ -563,7 +597,8 @@ export function ProviderSettings({
               <button
                 type="button"
                 onClick={returnToList}
-                className="mx-4 mt-2 min-h-11 rounded-md px-2 text-sm text-[var(--mpi-text)] transition hover:bg-[var(--mpi-hover)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)]"
+                disabled={pendingWrites > 0}
+                className="mx-4 mt-2 min-h-11 rounded-md px-2 text-sm text-[var(--mpi-text)] transition hover:bg-[var(--mpi-hover)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)] disabled:opacity-50"
               >
                 ← 返回
               </button>
@@ -579,7 +614,7 @@ export function ProviderSettings({
                 onSave={saveNewProvider}
                 onCancel={cancelCreate}
                 onDraftChange={(provider, draftSources) =>
-                  setNewDraft({ provider, sources: draftSources })}
+                  setNewDraft({ view, provider, sources: draftSources })}
               />
             ) : subject === null ? (
               <EmptyState title="选择一个供应商查看详情" />
@@ -588,6 +623,7 @@ export function ProviderSettings({
                 key={selectedKey ?? "none"}
                 subject={subject}
                 narrow={narrow}
+                builtinModelCount={builtinModelCount}
                 sources={sources}
                 reservedIds={reservedIds}
                 existingIds={existingIds}

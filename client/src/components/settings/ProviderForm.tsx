@@ -468,7 +468,7 @@ export function ProviderForm({
   }
 
   async function handleDelete(): Promise<void> {
-    if (onDelete === undefined) return;
+    if (onDelete === undefined || saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -763,8 +763,8 @@ export function ProviderForm({
         </div>
 
         {onDelete === undefined || initial === null ? null : confirmDelete ? (
-          <div role="alertdialog" className="flex flex-wrap items-center gap-2 text-xs text-red-200">
-            <span className="min-w-0 break-words">确认删除供应商「{initial.id}」？删除前会先备份。</span>
+          <div role="alertdialog" className="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs text-red-200">
+            <span className="min-w-0 wrap-anywhere">确认删除供应商「{initial.id}」？删除前会先备份。</span>
             <button
               type="button"
               onClick={() => void handleDelete()}
