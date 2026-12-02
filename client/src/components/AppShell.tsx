@@ -523,7 +523,7 @@ export function AppShell() {
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col">
-        {narrow ? (
+        {narrow && selectedSession === undefined ? (
           <div className="flex items-center gap-2 border-b border-[var(--mpi-border)] px-3 py-2">
             <button
               type="button"
@@ -623,6 +623,10 @@ export function AppShell() {
             onCloseProcess={() => handleHeaderCloseProcess(selectedSession)}
             onRemove={() => handleHeaderRemoveSession(selectedSession)}
             onExport={() => handleExportSession(selectedSession)}
+            narrow={narrow}
+            onOpenDrawer={() => setDrawerOpen(true)}
+            drawerOpenerRef={drawerOpenerRef}
+            drawerExpanded={drawerOpen}
           />
         )}
 
