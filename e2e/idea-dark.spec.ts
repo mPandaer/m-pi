@@ -8,6 +8,7 @@ test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
 test("窄屏内容块各自横滚且支持键盘操作", async ({ page, browserName }) => {
   await page.setViewportSize({ width: 390, height: 760 });
   await login(page);
+  await expect(page.getByTestId("mobile-shell")).toBeVisible();
   await page.getByRole("button", { name: "打开项目列表" }).click();
   await ensureProject(page);
   await newSession(page);

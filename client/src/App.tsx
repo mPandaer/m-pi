@@ -1,12 +1,15 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { AppShell } from "./desktop/AppShell.js";
 import { LoginPage } from "./desktop/LoginPage.js";
+import { MobileShell } from "./mobile/MobileShell.js";
+import { currentPlatform } from "./platform.js";
 import { useAppHeight } from "./core/hooks/useAppHeight.js";
 import { bootstrapAuth, signIn, useAuthStore } from "./core/store/auth.js";
 
 export function App() {
   useAppHeight();
   const status = useAuthStore((state) => state.status);
+  const platform = useMemo(() => currentPlatform(), []);
 
   useEffect(() => {
     void bootstrapAuth();
@@ -30,5 +33,5 @@ export function App() {
     return <LoginPage onSubmit={signIn} onSuccess={() => undefined} />;
   }
 
-  return <AppShell />;
+  return platform === "mobile" ? <MobileShell /> : <AppShell />;
 }
