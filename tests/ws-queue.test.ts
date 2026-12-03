@@ -369,3 +369,20 @@ it("运行中按别名立即执行扩展，模板仍排队", async () => {
     await ctx.close();
   }
 });
+
+
+it("WebSocket 拒绝给纯文本模型发送图片，并关联原请求", async () => {
+  const { ctx, server, socket, session } = await setup({ scenario: {
+    ...runningScenario(),
+    state: { sessionFile: "/tmp/m-pi-queue-ws.jsonl", model: { input: ["text"] } },
+  } });
+  try {
+    socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, clientMessageId: "img", text: "", images: [IMAGE] }));
+    const result = await nextMessage(socket);
+    expect(result).toMatchObject({ type: "error", requestId: "img", message: expect.stringMatching(/模型不支持图片/) });
+    expect(ctx.manager.getSnapshot(session.id)?.entries).toEqual([]);
+  } finally {
+    await server.close();
+    await ctx.close();
+  }
+});

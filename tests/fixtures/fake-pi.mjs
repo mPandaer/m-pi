@@ -287,7 +287,10 @@ function handleCommand(command) {
   const step = steps.find((candidate) => matchesStep(candidate, command));
   if (step !== undefined && step.repeat !== true) step.consumed = true;
   if (scenario.mutableModelState === true && step?.error === undefined) {
-    if (command.type === "set_model") state.model = { provider: command.provider, id: command.modelId };
+    if (command.type === "set_model") {
+      state.model = scenario.models?.find(({ provider, id }) => provider === command.provider && id === command.modelId)
+        ?? { provider: command.provider, id: command.modelId };
+    }
     if (command.type === "set_thinking_level") state.thinkingLevel = command.level;
   }
   if (command.type === "prompt") activePromptStep = step ?? null;

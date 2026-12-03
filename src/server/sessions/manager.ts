@@ -1235,6 +1235,16 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     return entryId;
   };
 
+  const checkImageCapability = async (session: RpcSession, images: ImageInput[] | undefined): Promise<void> => {
+    if (!images?.length) return;
+    const proc = session.proc;
+    if (proc === undefined || proc.exited || session.closing) throw new RpcClientClosedError();
+    const state = record(await proc.client.send<unknown>("get_state"));
+    if (session.proc !== proc || proc.exited || session.closing) throw new RpcClientClosedError();
+    const input = record(state?.model)?.input;
+    if (Array.isArray(input) && !input.includes("image")) throw new Error("当前模型不支持图片");
+  };
+
   /** pi 的成功回执是出队提交点。标题和元数据单独更新。 */
   const dispatchPrompt = async (
     session: RpcSession,
@@ -1340,6 +1350,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       }
       // 重建会回放启动事件。只有重开后仍空闲才允许发送。
       if (!canDrain(session) || session.proc === undefined || session.proc.exited) return;
+      try {
+        await checkImageCapability(session, selected.images);
+      } catch (error) {
+        session.queuePause = { entryId: selected.entryId, error: errorMessage(error) };
+        emitOps(session, true);
+        return;
+      }
+      if (!canDrain(session)) return;
       const item = session.queue.take(selected.entryId);
       if (item === undefined) return;
       session.promoteId = undefined;
@@ -1585,7 +1603,6 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       // 同一会话串行发送/入队并落库，避免并发操作交叉写元数据。
       return withPromptLock(sessionId, async () => {
         const session = await ensureRunning(sessionId);
-        const running = hasActiveTurn(session);
         const trimmed = text.trimStart();
         const token = /^\S+/.exec(trimmed)?.[0];
         const command = token?.startsWith("/") ? session.commands.find((item) =>
@@ -1594,6 +1611,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         const extension = command?.source === "extension" ? command : undefined;
         const images = extension === undefined ? options?.images : undefined;
         const send = options?.send ?? "auto";
+        await checkImageCapability(session, images);
+        const running = hasActiveTurn(session);
 
         // 运行中默认排队；direct 才是「停掉当前轮立刻发这一条」。
         if (running && extension === undefined) {
@@ -1847,12 +1866,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     },
 
     async setModel(sessionId, provider, modelId) {
-      const session = await ensureRunning(sessionId);
-      const proc = session.proc;
-      if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
-      await requestSetModel(proc.client, provider, modelId);
-      emitOps(session, true);
-      void refreshContextUsage(session);
+      await withPromptLock(sessionId, async () => {
+        const session = await ensureRunning(sessionId);
+        const proc = session.proc;
+        if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
+        await requestSetModel(proc.client, provider, modelId);
+        emitOps(session, true);
+        void refreshContextUsage(session);
+      });
     },
 
     async setThinkingLevel(sessionId, level) {

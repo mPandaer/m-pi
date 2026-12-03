@@ -41,7 +41,7 @@ const finishPrompt = {
   repeat: true,
 };
 
-async function context(steps: object[] = [firstTurn, finishPrompt]) {
+async function context(steps: object[] = [firstTurn, finishPrompt], scenario: object = {}) {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-queue-"));
   const projectPath = join(dir, "project");
   mkdirSync(projectPath);
@@ -54,6 +54,7 @@ async function context(steps: object[] = [firstTurn, finishPrompt]) {
     entries: [],
     promptsFile,
     steps,
+    ...scenario,
   }));
   const db = openDatabase(join(dir, "m.db"));
   insertProject(db, {
@@ -351,4 +352,30 @@ it.each([false, true])("空闲时排队请求立即投影，只有 pi 接受才�
   await settled;
   expect(entry("user-fallback")).toEqual(optimistic);
   expect(onAccepted).toHaveBeenCalledTimes(rejected ? 0 : 1);
+});
+
+
+it("队列图片出队前重新检查模型，切回视觉模型后可继续", async () => {
+  const { manager, sessionId, entry, snapshot, release, waitForPrompt, promptTexts } = await context([
+    firstTurn, finishPrompt,
+  ], {
+    mutableModelState: true,
+    models: [
+      { provider: "test", id: "text", input: ["text"] },
+      { provider: "test", id: "vision", input: ["text", "image"] },
+    ],
+  });
+  const images = [{ mimeType: "image/png" as const, data: "AAAA" }];
+  await manager.setModel(sessionId, "test", "vision");
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "排队图片", "c2", { images });
+  await manager.setModel(sessionId, "test", "text");
+  release("settle");
+  await vi.waitFor(() => expect(snapshot().state.error).toMatch(/模型不支持图片/));
+  expect(promptTexts()).toEqual(["先跑测试"]);
+  expect(entry("user-c2")?.queued).toBe(true);
+  await manager.setModel(sessionId, "test", "vision");
+  await manager.promoteQueued(sessionId, "user-c2");
+  await waitForPrompt(2);
+  expect(promptTexts()).toEqual(["先跑测试", "排队图片"]);
 });
