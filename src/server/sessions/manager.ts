@@ -1568,6 +1568,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           id: entryId,
           type: "user",
           text,
+          promptPending: true,
           ...(viewImages === undefined || viewImages.length === 0 ? {} : { images: viewImages }),
         };
         session.view.entries = mergeEntries(session.view.entries, [userEntry]);
@@ -1576,13 +1577,32 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         try {
           acceptedBy = await dispatchPrompt(session, entryId, text, images);
         } catch (error) {
+          session.view.entries = session.view.entries.filter((entry) => entry.id !== entryId);
+          session.pendingOps.push({ op: "entry.remove", id: entryId });
           // 普通 prompt 主动关闭时沿用原回执语义。
-          if (session.closing && error instanceof RpcClientClosedError) return;
+          if (session.closing && error instanceof RpcClientClosedError) {
+            emitOps(session, true);
+            return;
+          }
           session.view.error = errorMessage(error);
           emitOps(session, true);
           throw error;
         }
-        await persistAcceptedPrompt(session, acceptedBy, text);
+        // 保留 reducer 已回填的轮次归属和 imageRef；只有 pi 回执才能结束乐观状态。
+        const accepted = session.view.entries.find((entry) => entry.id === entryId);
+        if (accepted !== undefined) {
+          delete accepted.promptPending;
+          session.pendingOps.push({ op: "entry.upsert", entry: { ...accepted } });
+          emitOps(session, true);
+        }
+        try {
+          await persistAcceptedPrompt(session, acceptedBy, text);
+        } catch (error) {
+          // pi 已接受，不撤销确认；元数据错误仍需在会话视图里可见。
+          session.view.error = errorMessage(error);
+          emitOps(session, true);
+          throw error;
+        }
       });
     },
 

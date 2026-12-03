@@ -77,11 +77,11 @@ export function ChatView({
   onWithdraw,
 }: ChatViewProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
-  const [openImage, setOpenImage] = useState<{ sessionId: string; source: string | Blob; alt: string } | null>(null);
+  const [openImage, setOpenImage] = useState<{ sessionId: string; source: string | Blob; alt: string; trigger: HTMLButtonElement } | null>(null);
   const closeImage = useCallback(() => setOpenImage(null), []);
-  const handleOpenImage = useCallback((entryId: string, index: number, src: string) => {
+  const handleOpenImage = useCallback((entryId: string, index: number, src: string, trigger: HTMLButtonElement) => {
     const source = src.startsWith("blob:") ? localImageBlobs(entryId)?.[index] ?? src : src;
-    setOpenImage({ sessionId, source, alt: `图片 ${index + 1}` });
+    setOpenImage({ sessionId, source, alt: `图片 ${index + 1}`, trigger });
   }, [sessionId]);
   useLayoutEffect(closeImage, [sessionId, expectedSessionId, closeImage]);
   // 展开选择按会话与稳定条目 id 存在内存里：流式更新、虚拟行重挂、切换会话
@@ -296,7 +296,7 @@ export function ChatView({
       )}
 
       {openImage?.sessionId === sessionId ? (
-        <ImageLightbox source={openImage.source} alt={openImage.alt} onClose={closeImage} />
+        <ImageLightbox source={openImage.source} alt={openImage.alt} trigger={openImage.trigger} fallbackFocus={scrollRef} onClose={closeImage} />
       ) : null}
       {openPath !== null ? <PathFloat path={openPath} onClose={() => setOpenPath(null)} /> : null}
     </div>

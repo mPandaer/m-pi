@@ -235,7 +235,6 @@ it("标记已读后头部状态从已完成未读变为已完成已读", async (
   useSessionStore.setState({
     connection: "open",
     error: null,
-    pendingPromptUnknown: false,
     commandResult: null,
   });
   vi.spyOn(useAppStore.getState(), "loadLists").mockResolvedValue(undefined);

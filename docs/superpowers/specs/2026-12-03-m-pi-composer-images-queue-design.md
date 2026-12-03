@@ -131,6 +131,8 @@
 interface ChatEntry {
   /** 已排队、尚未发送的用户消息。 */
   queued?: boolean;
+  /** 空闲直发的乐观用户条目仍在等待 pi 回执。 */
+  promptPending?: true;
   /** 图片元数据；base64 不走 WS。 */
   images?: Array<{ mimeType: string; bytes: number; width?: number; height?: number }>;
   /** 这批图片在 pi 会话文件里的条目 id；刚发出、pi 还没确认时缺省。 */
@@ -179,7 +181,7 @@ interface ChatEntry {
 
 ### 输入区（`Composer.tsx`）
 
-- 附件状态：`attachments: Array<{ id: string; blob: Blob; previewUrl: string; width: number; height: number }>`，切换会话时清空并 `revokeObjectURL`。并行压缩前按导入顺序预留位置，缩略图和发送都沿用此顺序。
+- 附件状态：`attachments: Array<{ id: string; blob: Blob; previewUrl: string; width: number; height: number }>`，切换会话时清空并 `revokeObjectURL`。提交中的 Blob 由发起会话持有，回到该会话时可恢复。并行压缩前按导入顺序预留位置，缩略图和发送都沿用此顺序。
 - 发送：`text.trim() === ""` 但 `attachments.length > 0` 时也允许；发送时把 Blob 转 base64 一并交给 store。技能和提示模板仍走 `prompt` 并随请求发送图片，应用命令和扩展命令保留暂存图片。
 - HTML 的图片 CSP 为 `img-src 'self' data: blob:`，用于附件缩略图及 `Image` 备用解码所需的对象 URL。
 - 运行中不再 `readOnly`；`send()` 的 `running` 提前返回改成带 `send` 语义的分支（排队）。
@@ -192,14 +194,15 @@ interface ChatEntry {
 - 排队条目：虚线边框 + `排队中` 徽标 + 「立即发」+ `×` 撤回；撤回后文字回填草稿（通过 store 的 `withdrawQueued(entryId)` → 回执 → 写 localStorage 草稿并聚焦）。
 - 撤回的合并规则：输入框为空就填入；已经有草稿就换行追加到末尾，不覆盖用户正在写的东西。
 - 排队消息的图片：本标签页的 Blob 缓存里有副本，撤回时连图一起恢复；别的设备或刷新后撤回只有文字，并提示「N 张图片已丢弃」。
-- 图片浮层：复用 `PathFloat` 的浮层样式，新增 `ImageLightbox`，Esc 关闭、点击背景关闭。
+- 图片浮层：复用 `PathFloat` 的浮层样式，新增 `ImageLightbox`，焦点进入关闭按钮，Tab 留在浮层内。Esc、关闭按钮或点击背景关闭，焦点回到原缩略图按钮，虚拟行已卸载时回到对话记录。
 - 模型 chip：`modelState.current.label ?? modelId`，去掉思考级别。
 - chips 留白：在 `ChatView` 的 dock 内包一层带 `pt-[11px] pb-[10px]` 的容器。
 
 ### store（`store/session.ts`）
 
 - `sendMessage(text, images, send)`：空闲/运行两条路径；运行中默认发 `send: "queue"`。
-- 排队提交在匹配条目通过补丁或快照确认后清理草稿。拒绝沿用 `error`，用 `requestId: clientMessageId` 关联原提交，并在对应输入区提示。
+- 空闲和运行中的提交都按发起会话等待权威补丁或快照。入队行可直接确认。空闲直发先发布带 `promptPending` 的乐观行，pi 接受后通过 `entry.upsert` 清除标记，拒绝则移除该行。确认后只清理未修改的草稿和已提交的附件。拒绝沿用 `error`，用 `requestId: clientMessageId` 关联原提交，并在对应输入区提示。
+- 断线先释放未确认提交的气泡 URL，保留 Blob 供重连快照核对。确认期限为 15 秒，超时显示结果未知。未消费的反馈与被淘汰的排队视图图片副本最多再保留 60 秒，会话移除时立即清理。
 - `withdrawQueued(entryId)`、`promoteQueued(entryId)`：按 `requestId` 和 `sessionId` 匹配回执。离线或写入失败时提示未发送，写入后断线或超时则提示结果未知。撤回回填和焦点均按发起会话处理。
 - 排队条目直接来自快照/补丁，store 不另存队列。
 

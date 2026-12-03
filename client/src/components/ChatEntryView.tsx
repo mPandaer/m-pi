@@ -13,7 +13,7 @@ export interface ChatEntryViewProps {
   entry: ChatEntry;
   sessionId: string;
   onOpenPath?: (path: string) => void;
-  onOpenImage?: (entryId: string, index: number, src: string) => void;
+  onOpenImage?: (entryId: string, index: number, src: string, trigger: HTMLButtonElement) => void;
   /** 思考已归入执行过程时，正文里不再重复展示。 */
   showThinking?: boolean;
   /** 工具卡的展开选择；传入后由外部保存。 */
@@ -82,7 +82,7 @@ function UserBubble({ sessionId, entry, onPromote, onWithdraw, onOpenImage }: {
             <button
               key={index}
               type="button"
-              onClick={() => onOpenImage?.(entry.id, index, src)}
+              onClick={(event) => onOpenImage?.(entry.id, index, src, event.currentTarget)}
               className="rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--mpi-focus)]"
             >
               <img
@@ -187,7 +187,7 @@ export interface ChatRowViewProps {
   /** 保存展开选择：参数是要切换的行/条目 id 与目标状态。 */
   onToggle(id: string, open: boolean): void;
   onOpenPath?: (path: string) => void;
-  onOpenImage?: (entryId: string, index: number, src: string) => void;
+  onOpenImage?: (entryId: string, index: number, src: string, trigger: HTMLButtonElement) => void;
   /** 立即发送一条排队消息。 */
   onPromote?: (entryId: string) => void;
   /** 撤回一条排队消息。 */

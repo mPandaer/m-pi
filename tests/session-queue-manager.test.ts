@@ -334,3 +334,22 @@ it("重开期间启动新轮时，出队必须等重放的轮次收尾", async (
   await waitForPrompt(2);
   expect(promptTexts()).toEqual(["先跑测试", "排队消息"]);
 });
+
+it.each([false, true])("空闲时排队请求等 pi 回执后才确认乐观条目（拒绝：%s）", async (rejected) => {
+  const { manager, sessionId, entry, release, waitForPrompt } = await context([{
+    match: "prompt", responseGate: "reply",
+    ...(rejected ? { error: "pi 拒绝了消息" } : { response: { disposition: "handled" } }),
+  }]);
+  const result = manager.prompt(sessionId, "空闲回退", "fallback", { send: "queue" });
+  const settled = rejected ? expect(result).rejects.toThrow("pi 拒绝了消息") : expect(result).resolves.toBeUndefined();
+  await waitForPrompt(1);
+  expect(entry("user-fallback")).toMatchObject({ type: "user", promptPending: true });
+  expect(entry("user-fallback")?.queued).toBeUndefined();
+  release("reply");
+  await settled;
+  if (rejected) expect(entry("user-fallback")).toBeUndefined();
+  else {
+    expect(entry("user-fallback")).toMatchObject({ type: "user", text: "空闲回退" });
+    expect(entry("user-fallback")?.promptPending).toBeUndefined();
+  }
+});

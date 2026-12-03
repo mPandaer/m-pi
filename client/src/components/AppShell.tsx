@@ -138,7 +138,6 @@ export function AppShell() {
     state.visibleId === null ? null : state.views.get(state.visibleId) ?? null,
   );
   const protocol = useSessionStore((state) => state.protocol);
-  const pendingPromptUnknown = useSessionStore((state) => state.pendingPromptUnknown);
   const connectSession = useSessionStore((state) => state.connect);
   const subscribeSession = useSessionStore((state) => state.subscribe);
   const disconnectSession = useSessionStore((state) => state.disconnect);
@@ -559,12 +558,6 @@ export function AppShell() {
         {connectionNotice ? (
           <div role="status" className="bg-amber-950/70 px-4 py-2 text-sm text-amber-200">
             {connectionNotice}
-          </div>
-        ) : null}
-
-        {pendingPromptUnknown ? (
-          <div role="status" className="bg-amber-950/70 px-4 py-2 text-sm text-amber-200">
-            发送状态未知，重连后以快照为准
           </div>
         ) : null}
 

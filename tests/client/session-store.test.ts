@@ -108,7 +108,6 @@ beforeEach(() => {
     connection: "connecting",
     protocol: "connecting",
     error: null,
-    pendingPromptUnknown: false,
     commandResult: null,
     stopRequest: null,
     stopRequests: new Map(),
@@ -205,7 +204,6 @@ it("disconnect 关闭 socket、清空视图，下一次 connect 使用新 socket
     visibleId: null,
     hot: [],
     error: null,
-    pendingPromptUnknown: false,
   });
   expect(store.getState().views.size).toBe(0);
 
@@ -360,7 +358,11 @@ it("运行中也可发送，成功后返回乐观条目 id", () => {
     clientMessageId: expect.any(String),
   });
 
-  setStoreView(store, { ...makeSnapshot(2), state: { ...makeSnapshot(2).state, status: "completed-read" } });
+  const idle = makeSnapshot(2);
+  store.getState().handleMessage({ ...idle, type: "snapshot", protocolVersion: 3,
+    entries: [{ id: `user-${sent.find((message) => message.type === "prompt")!.clientMessageId}`, type: "user", text: "运行中", queued: true }],
+    state: { ...idle.state, status: "completed-read" },
+  });
   const entryId = store.getState().sendMessage("空闲");
   expect(entryId).toEqual(expect.any(String));
   expect(sent).toContainEqual({
@@ -379,7 +381,7 @@ it("图文提交绑定当前可见会话并带上发送方式", () => {
   store.setState({ connection: "open" });
   const images = [{ mimeType: "image/png" as const, data: "AQ==" }];
 
-  expect(store.getState().sendMessage("当前会话图文", images, "queue")).toBeInstanceOf(Promise);
+  expect(store.getState().sendMessage("当前会话图文", images, "queue")).toEqual(expect.any(String));
   store.getState().disconnect();
   expect(sent).toEqual([expect.objectContaining({ type: "prompt", sessionId: "s2", images, send: "queue" })]);
 });

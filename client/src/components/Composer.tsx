@@ -55,7 +55,7 @@ const MAX_TEXTAREA_HEIGHT = 208;
 export interface ComposerProps {
   sessionId: string;
   status: SessionStatus;
-  /** 排队发送等权威确认后再清理草稿；false 表示没有写入连接。 */
+  /** 返回提交条目 id 以等待权威确认；false 表示没有写入连接。 */
   onSend(text: string, images?: ImageInput[], send?: PromptSendMode, blobs?: readonly Blob[]): PromptSubmission | void;
   onStop(): void;
   /** 快照里合并后的命令；缺省只提供应用命令。 */
@@ -102,6 +102,8 @@ export function Composer({
   const creatingSession = useAppStore((store) => store.creatingSession);
   const modelState = useSessionStore((store) => store.modelStates.get(sessionId));
   const loadModelStateFromStore = useSessionStore((store) => store.loadModelState);
+  const submission = useSessionStore((store) => store.submissions.get(sessionId));
+  const submittedRef = useRef<{ entryId: string; attachments: readonly Attachment[] } | null>(null);
   const queueFeedback = useSessionStore((store) => store.queueFeedback.get(sessionId));
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
@@ -131,7 +133,8 @@ export function Composer({
     ? ""
     : (modelState.current.label ?? modelState.current.modelId);
   const modelSupportsImages = supportsImages(modelState);
-  const canSubmit = !stopping && connected && !creatingSession;
+  const awaitingSubmission = submission?.outcome === "pending" || submission?.outcome === "unknown";
+  const canSubmit = !stopping && connected && !creatingSession && !awaitingSubmission;
   const sendState = useRef({ canSubmit, onSend });
   useLayoutEffect(() => {
     sendState.current = { canSubmit, onSend };
@@ -148,6 +151,7 @@ export function Composer({
   // 在提交阶段同步作废旧会话的发送和压缩，不能等到被动 effect 清理。
   useLayoutEffect(() => {
     attachmentScope.current = { slots: [] };
+    submittedRef.current = null;
     composingRef.current = false;
     dismissedRef.current = null;
     pendingCaretRef.current = null;
@@ -191,6 +195,33 @@ export function Composer({
 
   useLayoutEffect(() => {
     const scope = attachmentScope.current;
+    if (submission === undefined || scope === null) return;
+    const submitted = submittedRef.current;
+    if (submission.outcome === "accepted") {
+      if (submitted?.entryId === submission.entryId) removeAttachments(submitted.attachments);
+      const draft = readDraft(sessionId);
+      draftRef.current = { text: draft };
+      setText(draft);
+      setNotice(null);
+      setPaletteOpen(false);
+    } else {
+      // 重挂时从原会话的提交恢复图片。同一个输入框保留用户在等待期间的附件修改。
+      if (submitted?.entryId !== submission.entryId) {
+        submittedRef.current = {
+          entryId: submission.entryId,
+          attachments: restoreAttachments(scope, submission.blobs),
+        };
+      }
+      if (typeof submission.outcome === "object") setNotice(submission.outcome.notice);
+    }
+    if (submission.outcome === "accepted" || typeof submission.outcome === "object") {
+      submittedRef.current = null;
+      useSessionStore.getState().takeSubmission(sessionId, submission.entryId);
+    }
+  }, [sessionId, submission]);
+
+  useLayoutEffect(() => {
+    const scope = attachmentScope.current;
     if (queueFeedback === undefined || scope === null) return;
     for (const feedback of useSessionStore.getState().takeQueueFeedback(sessionId)) {
       if ("notice" in feedback) {
@@ -200,11 +231,7 @@ export function Composer({
       const draft = readDraft(sessionId);
       draftRef.current = { text: draft };
       setText(draft);
-      const restored = feedback.blobs.slice(0, MAX_IMAGES_PER_MESSAGE - scope.slots.length);
-      scope.slots.push(...restored.map((blob) => ({
-        attachment: makeAttachment(blob, blob.type as ImageInput["mimeType"]),
-      })));
-      updateAttachments(scope);
+      const restored = restoreAttachments(scope, feedback.blobs);
       const missing = feedback.imageCount - restored.length;
       if (missing > 0) setNotice(`${missing} 张图片已丢弃`);
       if (feedback.focus && useSessionStore.getState().visibleId === sessionId) {
@@ -303,6 +330,16 @@ export function Composer({
     setAttachments(ready);
   }
 
+  function restoreAttachments(scope: AttachmentScope, blobs: readonly Blob[]): Attachment[] {
+    const restored = blobs.slice(0, MAX_IMAGES_PER_MESSAGE - scope.slots.length)
+      .map((blob) => makeAttachment(blob, blob.type as ImageInput["mimeType"]));
+    if (restored.length > 0) {
+      scope.slots.push(...restored.map((attachment) => ({ attachment })));
+      updateAttachments(scope);
+    }
+    return restored;
+  }
+
   function removeAttachments(removed: readonly Attachment[]): void {
     const scope = attachmentScope.current;
     if (scope === null) return;
@@ -372,22 +409,9 @@ export function Composer({
     return images === undefined ? fn(text) : fn(text, images);
   }
 
-  function reportSubmissionFailure(scope: AttachmentScope, error: string): void {
-    if (attachmentScope.current === scope) setNotice(error);
-  }
-
   function setSubmitting(value: boolean): void {
     sendingRef.current = value;
     setSending(value);
-  }
-
-  function finishPrompt(scope: AttachmentScope, draft: { text: string }, submittedAttachments: Attachment[]): void {
-    if (attachmentScope.current !== scope) {
-      if (useSessionStore.getState().visibleId !== sessionId && readDraft(sessionId) === draft.text) writeDraft(sessionId, "");
-      return;
-    }
-    removeAttachments(submittedAttachments);
-    if (draftRef.current === draft) finishSend();
   }
 
   function send(): void {
@@ -446,17 +470,12 @@ export function Composer({
             return;
           }
         }
-        const draft = draftRef.current;
         const result = submitSend(onSend, promptText, undefined, sendMode);
         if (result === false) {
           setNotice("未连接，消息未发送");
-        } else if (result instanceof Promise) {
-          setSubmitting(true);
-          void result.then((error) => {
-            if (attachmentScope.current === scope) setSubmitting(false);
-            if (error === null) finishPrompt(scope, draft, []);
-            else reportSubmissionFailure(scope, error);
-          });
+        } else if (typeof result === "string") {
+          submittedRef.current = { entryId: result, attachments: [] };
+          setNotice(null);
         } else {
           sent = true;
         }
@@ -501,9 +520,15 @@ export function Composer({
         return;
       }
       const result = submitSend(latest.onSend, text, images, sendMode, submittedAttachments.map(({ blob }) => blob));
-      const error = result === false ? "未连接，消息未发送" : result instanceof Promise ? await result : null;
-      if (error === null) finishPrompt(scope, draft, submittedAttachments);
-      else reportSubmissionFailure(scope, error);
+      if (result === false) {
+        setNotice("未连接，消息未发送");
+      } else if (typeof result === "string") {
+        submittedRef.current = { entryId: result, attachments: submittedAttachments };
+        setNotice(null);
+      } else {
+        removeAttachments(submittedAttachments);
+        finishSend();
+      }
     } finally {
       if (attachmentScope.current === scope) setSubmitting(false);
     }
@@ -555,7 +580,9 @@ export function Composer({
   }
 
   const actionNotice = modelSupportsImages && notice === IMAGE_MODEL_NOTICE ? null : notice;
-  const visibleNotice = actionNotice ?? (!modelSupportsImages && attachments.length > 0 ? IMAGE_MODEL_NOTICE : null);
+  const visibleNotice = actionNotice ?? (submission?.outcome === "unknown"
+    ? "发送状态未知，重连后以快照为准"
+    : !modelSupportsImages && attachments.length > 0 ? IMAGE_MODEL_NOTICE : null);
 
   return (
     <div ref={composerRef} data-testid="composer" className="flex min-h-0 flex-col py-3">
@@ -687,7 +714,7 @@ export function Composer({
                     aria-label="排队发送"
                     title="Enter 排队，本轮结束后发出"
                     onClick={send}
-                    disabled={(text.trim() === "" && attachments.length === 0) || !connected || creatingSession || sending}
+                    disabled={(text.trim() === "" && attachments.length === 0) || !canSubmit || sending}
                     className="inline-flex size-8 items-center justify-center rounded-md border border-[var(--mpi-focus)] bg-[var(--mpi-focus)]/15 text-[var(--mpi-focus)] transition hover:bg-[var(--mpi-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--mpi-border)] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
                   >
                     <SendIcon />
@@ -710,7 +737,7 @@ export function Composer({
                 aria-label="发送"
                 title="发送"
                 onClick={send}
-                disabled={(text.trim() === "" && attachments.length === 0) || !connected || creatingSession || sending}
+                disabled={(text.trim() === "" && attachments.length === 0) || !canSubmit || sending}
                 className="inline-flex size-8 items-center justify-center rounded-md bg-[var(--mpi-action)] text-white transition hover:bg-[#3c68bf] disabled:cursor-not-allowed disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
                 <SendIcon />

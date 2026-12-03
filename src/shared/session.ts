@@ -60,6 +60,8 @@ export interface ChatEntry {
   turnState?: TurnState;
   /** 已排队、尚未发送；由服务端队列投影，不是 pi 会话文件内容。 */
   queued?: boolean;
+  /** 乐观用户条目，仍在等待 pi 接受普通 prompt。 */
+  promptPending?: true;
   /** 本条消息附带的图片元数据。 */
   images?: ChatEntryImage[];
   /** pi 会话文件里承载图片的条目 id；按需取图片字节时使用。 */

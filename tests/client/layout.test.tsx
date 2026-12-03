@@ -112,7 +112,6 @@ beforeEach(() => {
     connection: "connecting",
     protocol: "connecting",
     error: null,
-    pendingPromptUnknown: false,
     commandResult: null,
   });
   loadLists = vi.spyOn(useAppStore.getState(), "loadLists").mockResolvedValue(undefined);
