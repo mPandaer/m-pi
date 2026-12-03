@@ -2,6 +2,10 @@
 
 
 :root {
+  /* 页面底色和 App 画布同一色：壳以外露出来的区域（视口偏移、橡皮筋、
+     缩放）不该是一条浏览器默认的白带。 */
+  color-scheme: dark;
+  background: var(--mpi-canvas);
   --mpi-canvas: #1e1f22;
   --mpi-sidebar: #2b2d30;
   --mpi-border: #393b40;
@@ -93,7 +97,9 @@ details[open] > summary > .mpi-disclosure {
 .mpi-composer-dock { padding-bottom: env(safe-area-inset-bottom, 0px); }
 
 .mpi-mobile-safe-area {
-  --mpi-safe-top: env(safe-area-inset-top, 0px);
+  /* 浏览器标签页里系统状态栏由浏览器自己让开，页面再吃一份顶部安全区就是一条
+     顶部留白；只有加到主屏 / 全屏时页面才铺到状态栏下面，那时才需要这份内边距。 */
+  --mpi-safe-top: 0px;
   --mpi-safe-bottom: env(safe-area-inset-bottom, 0px);
   --mpi-safe-left: env(safe-area-inset-left, 0px);
   --mpi-safe-right: env(safe-area-inset-right, 0px);
@@ -101,6 +107,10 @@ details[open] > summary > .mpi-disclosure {
   padding-bottom: var(--mpi-safe-bottom);
   left: var(--mpi-safe-left);
   right: var(--mpi-safe-right);
+}
+
+@media (display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui) {
+  .mpi-mobile-safe-area { --mpi-safe-top: env(safe-area-inset-top, 0px); }
 }
 
 /* 手机输入框默认最多 160px；112px 给会话头（44px）、工具行（44px）及边距留空间。

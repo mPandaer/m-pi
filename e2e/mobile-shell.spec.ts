@@ -243,6 +243,31 @@ test.describe("移动端固定壳", () => {
     expect(Math.round(backdrop.height)).toBe(resizedBounds.height);
   });
 
+  test("可视视口自报顶部偏移但没被键盘盖住时，会话头仍贴页面顶部", async ({ page }) => {
+    // 有的手机浏览器在页面没滚动时也报非零 offsetTop（相当于把地址栏算了两遍）。
+    // 这时壳不能跟着下移：顶上会露出一段不属于 App 的页面底色。
+    await page.addInitScript((bounds) => {
+      const fake = Object.assign(new EventTarget(), bounds);
+      Object.defineProperty(window, "visualViewport", { configurable: true, get: () => fake });
+    }, { height: viewport.height - 40, offsetTop: 40 });
+    await prepareOnDesktop(page);
+    await newSession(page);
+    await reloadInMobile(page, viewport);
+
+    const shell = page.getByTestId("mobile-shell");
+    const header = page.getByRole("heading", { level: 1 }).locator("xpath=..");
+    const [shellBox, headerBox] = await Promise.all([shell.boundingBox(), header.boundingBox()]);
+    expect(Math.round(shellBox!.y)).toBe(0);
+    expect(Math.round(headerBox!.y)).toBe(0);
+    // 壳仍然铺到页面底部：底边按可视视口补回，不会被 40px 的偏移偷走。
+    expect(Math.round(shellBox!.height)).toBe(viewport.height);
+    const composer = page.getByTestId("composer");
+    await expect.poll(async () => {
+      const box = await composer.boundingBox();
+      return Math.round(box!.y + box!.height);
+    }).toBe(viewport.height);
+  });
+
   test("竖屏缩到 390×420 滚到底，最后一行的 ⋯ 不被浮动新建盖住", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 420 });
     await login(page);

@@ -34,6 +34,26 @@ it("按 visualViewport 写入壳高度与顶部偏移，并在 resize 和 scroll
   expect(document.documentElement.style.getPropertyValue(APP_HEIGHT_VAR)).toBe("");
 });
 
+it("可视视口只比布局视口少一截工具栏时，不算软键盘：壳贴页面顶部，高度铺满页面", () => {
+  const vv = viewer(700, 40);
+  vi.stubGlobal("visualViewport", vv);
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 768 });
+  render(<Probe />);
+  // 浏览器自己报的 40px 顶部偏移在这里不可信：跟着移就会在顶上露出页面底色。
+  expect(document.documentElement.style.getPropertyValue(APP_TOP_VAR)).toBe("0px");
+  // 底边仍按可视视口补回：700 + 40 = 740，不足布局视口 768 时用布局视口。
+  expect(document.documentElement.style.getPropertyValue(APP_HEIGHT_VAR)).toBe("740px");
+});
+
+it("可视视口的偏移大于布局视口能容纳的范围时，高度不超过布局视口", () => {
+  const vv = viewer(760, 200);
+  vi.stubGlobal("visualViewport", vv);
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 768 });
+  render(<Probe />);
+  expect(document.documentElement.style.getPropertyValue(APP_TOP_VAR)).toBe("0px");
+  expect(document.documentElement.style.getPropertyValue(APP_HEIGHT_VAR)).toBe("768px");
+});
+
 it("没有 visualViewport 时不留壳高度并回落到 100dvh，顶部偏移归零，且不抛错", () => {
   vi.stubGlobal("visualViewport", undefined);
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 720 });

@@ -22,6 +22,8 @@ m-pi 是一个跑在 Linux 服务器上的**单用户 Web 控制台**：以本�
 
 **手机端独立前端已实现（2026-12-03）。** 窄屏不再复用桌面响应式：`client/src` 分 `core/`（store、socket、事件归约、共用叶子 UI）与 `desktop/`、`mobile/` 两套壳，`App.tsx` 按 `resolvePlatform(window.innerWidth)`（≤ 767 选手机壳）在加载时选一次壳，一次加载内不热切换（转屏、缩窗后需刷新）。手机壳覆盖登录、抽屉（项目/会话、浮动新建、设置）、一行会话头、对话流与「一次提问一张执行卡」投影、输入区（Enter 换行、点发送、图片、命令面板、运行中排队、子代理提示行）、模型 sheet、设置页与 magpie 嵌入页、扩展底部 sheet，以及图片大图预览、路径底部 sheet。桌面端原有的窄屏分支与窄屏测试已删除或改写为手机壳断言；共用叶子组件不再读 `hover`/`narrow`，平台差异由外壳通过 props 传入（如复制按钮的 `copyAlwaysVisible`）。软键盘、安全区与旋转的真机表现仍未在 iOS Safari 或 Android Chrome 上验证。详见[手机端前端设计](docs/superpowers/specs/2026-12-03-m-pi-mobile-frontend-design.md)。
 
+**手机壳顶部留白已修（2026-12-04）。** 真机浏览器会报一个并不存在的 `visualViewport.offsetTop`（把地址栏也算进可视视口偏移），壳无条件跟随后在会话头上方露出页面底色；浏览器标签页里再吃一份顶部安全区，就是第二条留白。现在只有“可视视口被压小超过 80px”（软键盘）才让壳下移并收缩，其余情况贴页面顶部、高度补回可视视口底边并用布局视口封顶；页面底色改为画布色，顶部安全区只在 standalone / fullscreen / minimal-ui 生效。软键盘行为不变。详见[顶部留白修复设计](docs/superpowers/specs/2026-12-04-m-pi-mobile-shell-top-gap-design.md)。
+
 **模型与供应商由 magpie 管理（可选）。** m-pi 在设置页嵌入 magpie 的界面，对 pi 的模型配置只读。未配置或停掉 magpie 时，设置页给出说明，会话仍可用。
 
 **输入区收尾、图片消息与运行中排队已实现（2026-12-03）。** 模型 chip 只显示模型名（`label` 优先，否则 `modelId`），思考级别只在选择器里看；子代理 chips 上下留白。一条消息最多 4 张图（粘贴/拖入/回形针），浏览器压缩成 WebP（GIF 不转码），随消息进入 pi 会话；气泡内缩略图经 `GET /api/sessions/<id>/images/<imageRef>/<i>` 按需读取，单张上限 1.5MB。会话运行中仍可输入，默认排队（本轮收尾后自动发出），排队气泡可「立即发」（停掉当前轮立刻发）或撤回（文字回填输入框）；排队状态属于会话，切换会话/关标签页不丢，停止后队列照常出队。协议版本升到 3。已知限制：队列在服务端内存里，服务重启丢失；排队消息的图片只有本标签页有本地副本，换设备或刷新后撤回只回文字。设计与实现见 [输入区收尾、图片消息与运行中排队设计](docs/superpowers/specs/2026-12-03-m-pi-composer-images-queue-design.md)。
