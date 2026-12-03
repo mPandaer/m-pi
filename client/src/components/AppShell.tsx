@@ -145,6 +145,8 @@ export function AppShell() {
   const clearSessionError = useSessionStore((state) => state.clearError);
   const sendExtensionResponse = useSessionStore((state) => state.sendExtensionResponse);
   const sendMessage = useSessionStore((state) => state.sendMessage);
+  const withdrawQueued = useSessionStore((state) => state.withdrawQueued);
+  const promoteQueued = useSessionStore((state) => state.promoteQueued);
   const abort = useSessionStore((state) => state.abort);
   const runCommand = useSessionStore((state) => state.runCommand);
   const loadModelState = useSessionStore((state) => state.loadModelState);
@@ -680,11 +682,13 @@ export function AppShell() {
               error={view.state.error}
               commands={view.commands}
               onReconnect={() => reconnectSession(selectedSession.id)}
-              onSend={(text, images) => (
+              onSend={(text, images, send) => (
                 useAppStore.getState().selectedSessionId === view.sessionId
-                && sendMessage(text, images, view.sessionId)
+                && sendMessage(text, images, send)
               )}
               onStop={abort}
+              onPromote={promoteQueued}
+              onWithdraw={withdrawQueued}
               stopStatus={stopStatus}
               connected={viewReady}
               onRunCommand={runCommand}

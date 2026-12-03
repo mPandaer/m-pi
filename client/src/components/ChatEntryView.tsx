@@ -1,26 +1,94 @@
 import { DisclosureIcon } from "./DisclosureIcon.js";
-import { memo } from "react";
+import { memo, useState } from "react";
 import type { ChatEntry } from "@shared/session.js";
 import type { ChatRow } from "../lib/chat-rows.js";
+import { imageSrcs } from "../lib/session-images.js";
 import { CopyButton } from "./CopyButton.js";
+import { ImageLightbox } from "./ImageLightbox.js";
 import { Markdown } from "./Markdown.js";
 import { ProcessEntryDetail, ProcessSummary } from "./ProcessSummary.js";
 import { ToolCard } from "./ToolCard.js";
 
 export interface ChatEntryViewProps {
   entry: ChatEntry;
+  sessionId: string;
   onOpenPath?: (path: string) => void;
   /** 思考已归入执行过程时，正文里不再重复展示。 */
   showThinking?: boolean;
   /** 工具卡的展开选择；传入后由外部保存。 */
   toolExpanded?: boolean;
   onToolToggle?: (open: boolean) => void;
+  /** 立即发送一条排队消息。 */
+  onPromote?: (entryId: string) => void;
+  /** 撤回一条排队消息。 */
+  onWithdraw?: (entryId: string) => void;
 }
 
-function UserBubble({ entry }: { entry: ChatEntry }) {
+function UserBubble({ sessionId, entry, onPromote, onWithdraw }: {
+  sessionId: string;
+  entry: ChatEntry;
+  onPromote?: (entryId: string) => void;
+  onWithdraw?: (entryId: string) => void;
+}) {
+  const [lightbox, setLightbox] = useState<number | null>(null);
+  const queued = entry.queued === true;
+  const srcs = imageSrcs(sessionId, entry);
   return (
-    <article className="group relative ml-auto w-fit max-w-[90%] rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2">
-      <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--mpi-strong)]">{entry.text}</div>
+    <article
+      className={
+        queued
+          ? "group relative ml-auto w-fit max-w-[90%] rounded-xl border border-dashed border-[var(--mpi-focus)] bg-[var(--mpi-bubble)] px-3 py-2"
+          : "group relative ml-auto w-fit max-w-[90%] rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2"
+      }
+    >
+      {queued ? (
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <span className="shrink-0 rounded border border-dashed border-[var(--mpi-focus)] px-1.5 py-0.5 text-xs text-[var(--mpi-focus)]">
+            排队中
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-label="立即发"
+              title="停掉当前轮并立即发送"
+              onClick={() => onPromote?.(entry.id)}
+              className="rounded border border-[var(--mpi-focus)] px-1.5 py-0.5 text-xs text-[var(--mpi-focus)] transition hover:bg-[var(--mpi-focus)]/15"
+            >
+              立即发
+            </button>
+            <button
+              type="button"
+              aria-label="撤回排队消息"
+              title="撤回排队消息"
+              onClick={() => onWithdraw?.(entry.id)}
+              className="inline-flex size-6 items-center justify-center rounded text-neutral-400 transition hover:bg-[var(--mpi-hover)] hover:text-[var(--mpi-strong)]"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {srcs.length === 0 ? null : (
+        <div className={`mb-1 flex gap-1 ${srcs.length > 1 ? "flex-wrap" : ""}`}>
+          {srcs.map((src, index) => (
+            <button
+              key={index}
+              type="button"
+              onClick={() => setLightbox(index)}
+              className="rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--mpi-focus)]"
+            >
+              <img
+                src={src}
+                alt={`图片 ${index + 1}`}
+                className="max-w-[180px] rounded object-contain"
+              />
+            </button>
+          ))}
+        </div>
+      )}
+      {entry.text === "" ? null : (
+        <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--mpi-strong)]">{entry.text}</div>
+      )}
       <div
         data-testid="user-copy"
         className="absolute top-1/2 -translate-y-1/2 whitespace-nowrap opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
@@ -28,20 +96,30 @@ function UserBubble({ entry }: { entry: ChatEntry }) {
       >
         <CopyButton text={entry.text} label="复制消息" />
       </div>
+      {lightbox === null ? null : (
+        <ImageLightbox
+          src={srcs[lightbox]}
+          alt={`图片 ${lightbox + 1}`}
+          onClose={() => setLightbox(null)}
+        />
+      )}
     </article>
   );
 }
 
 export const ChatEntryView = memo(function ChatEntryView({
   entry,
+  sessionId,
   onOpenPath,
   showThinking = true,
   toolExpanded,
   onToolToggle,
+  onPromote,
+  onWithdraw,
 }: ChatEntryViewProps) {
   switch (entry.type) {
     case "user":
-      return <UserBubble entry={entry} />;
+      return <UserBubble sessionId={sessionId} entry={entry} onPromote={onPromote} onWithdraw={onWithdraw} />;
 
     case "assistant":
       return (
@@ -101,14 +179,19 @@ export const ChatEntryView = memo(function ChatEntryView({
 
 export interface ChatRowViewProps {
   row: ChatRow;
+  sessionId: string;
   expanded: ReadonlySet<string>;
   /** 保存展开选择：参数是要切换的行/条目 id 与目标状态。 */
   onToggle(id: string, open: boolean): void;
   onOpenPath?: (path: string) => void;
+  /** 立即发送一条排队消息。 */
+  onPromote?: (entryId: string) => void;
+  /** 撤回一条排队消息。 */
+  onWithdraw?: (entryId: string) => void;
 }
 
 /** 渲染一行：执行过程摘要、过程子行、运行状态记录，或普通条目。 */
-export function ChatRowView({ row, expanded, onToggle, onOpenPath }: ChatRowViewProps) {
+export function ChatRowView({ row, sessionId, expanded, onToggle, onOpenPath, onPromote, onWithdraw }: ChatRowViewProps) {
   if (row.kind === "process") {
     return <ProcessSummary row={row} onToggle={(open) => onToggle(row.id, open)} />;
   }
@@ -140,10 +223,13 @@ export function ChatRowView({ row, expanded, onToggle, onOpenPath }: ChatRowView
   return (
     <ChatEntryView
       entry={row.entry}
+      sessionId={sessionId}
       {...(onOpenPath === undefined ? {} : { onOpenPath })}
       showThinking={row.thinkingInProcess !== true}
       toolExpanded={expanded.has(row.entry.id)}
       onToolToggle={(open) => onToggle(row.entry.id, open)}
+      {...(onPromote === undefined ? {} : { onPromote })}
+      {...(onWithdraw === undefined ? {} : { onWithdraw })}
     />
   );
 }

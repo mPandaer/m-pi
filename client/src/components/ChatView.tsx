@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatEntry, CommandInfo, ContextUsage, ImageInput, SessionStatus, SubagentInfo } from "@shared/session.js";
+import type { PromptSendMode } from "@shared/ws.js";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import { useScrollActivity } from "../hooks/useScrollActivity.js";
 import { useAutoScroll } from "../hooks/useAutoScroll.js";
@@ -30,9 +31,13 @@ export interface ChatViewProps {
   onOpenPath?: (path: string) => void;
   /** 会话状态；未传入时按空闲处理。 */
   status?: SessionStatus;
-  /** 传入时在底部渲染输入区；返回 false 表示消息未真正发出。 */
-  onSend?: (text: string, images?: ImageInput[]) => boolean | void;
+  /** 传入时在底部渲染输入区；返回 false 表示消息未真正发出，成功返回乐观条目 id。 */
+  onSend?: (text: string, images?: ImageInput[], send?: PromptSendMode) => string | false | void;
   onStop?: () => void;
+  /** 立即发送一条排队消息。 */
+  onPromote?: (entryId: string) => void;
+  /** 撤回一条排队消息。 */
+  onWithdraw?: (entryId: string) => void;
   /** 快照里合并后的命令，传给底部输入区的命令面板。 */
   commands?: CommandInfo[];
   onRunCommand?: (name: string, args: string) => void;
@@ -66,6 +71,8 @@ export function ChatView({
   subagents,
   stopStatus = null,
   connected = true,
+  onPromote,
+  onWithdraw,
 }: ChatViewProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
   // 展开选择按会话与稳定条目 id 存在内存里：流式更新、虚拟行重挂、切换会话
@@ -165,10 +172,10 @@ export function ChatView({
   // 也不要把旧快照挂到新会话头下面。hooks 必须始终调用，故在声明后返回。
   if (!snapshotMatches) return null;
 
-  function handleSend(text: string, images?: ImageInput[]): boolean | void {
+  function handleSend(text: string, images?: ImageInput[], send?: PromptSendMode): string | false | void {
     // 发送新消息后恢复贴底（即使此前用户上滚）。
     scrollToBottom();
-    return onSend?.(text, images);
+    return onSend?.(text, images, send);
   }
 
   const empty = all.length === 0;
@@ -183,6 +190,7 @@ export function ChatView({
             ) : useVirtual ? (
               <VirtualEntries
                 rows={rows}
+                sessionId={sessionId}
                 {...(seed === undefined ? {} : { initialMeasurements: seed })}
                 expanded={expanded}
                 onToggle={toggleRow}
@@ -192,6 +200,8 @@ export function ChatView({
                 onOpenPath={handleOpenPath}
                 onContentResize={contentResized}
                 onWindowChange={windowChanged}
+                {...(onPromote === undefined ? {} : { onPromote })}
+                {...(onWithdraw === undefined ? {} : { onWithdraw })}
               />
             ) : (
               <div ref={ordinaryRef} data-testid="chat-entries" className="space-y-3">
@@ -203,9 +213,12 @@ export function ChatView({
                   >
                     <ChatRowView
                       row={row}
+                      sessionId={sessionId}
                       expanded={expanded}
                       onToggle={toggleRow}
                       onOpenPath={handleOpenPath}
+                      {...(onPromote === undefined ? {} : { onPromote })}
+                      {...(onWithdraw === undefined ? {} : { onWithdraw })}
                     />
                   </div>
                 ))}
@@ -247,9 +260,11 @@ export function ChatView({
         <div className="mpi-composer-dock flex min-h-0 flex-col border-t border-[var(--mpi-border)] bg-[var(--mpi-canvas)] px-[calc(1rem+var(--mpi-chat-gutter,0px))]">
           <div data-testid="composer-column" className="mx-auto flex min-h-0 w-full max-w-[var(--mpi-content-width)] flex-col">
             {subagents === undefined || subagents.length === 0 ? null : (
-              // 展开态是行的本地状态；换会话必须重挂，不能沿用上一个会话的展开选择。
-              // key 与同级的 Composer 区分，避免同一父级下重复 key。
-              <SubagentActivity key={`subagents:${sessionId}`} subagents={subagents} />
+              <div className="pt-[11px] pb-[10px]">
+                {/* 展开态是行的本地状态；换会话必须重挂，不能沿用上一个会话的展开选择。
+                    key 与同级的 Composer 区分，避免同一父级下重复 key。 */}
+                <SubagentActivity key={`subagents:${sessionId}`} subagents={subagents} />
+              </div>
             )}
             <Composer
               key={sessionId}

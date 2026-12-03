@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry, SessionSnapshot, TurnState } from "@shared/session.js";
 import type { SessionSummary } from "@shared/types.js";
@@ -346,16 +347,22 @@ it("subscribe 保留已有视图，并带上 knownRevision", () => {
   expect(sent).toContainEqual({ type: "subscribe", sessionId: "s1", knownRevision: 7 });
 });
 
-it("运行中的会话不发送 prompt，空闲时发送", () => {
+it("运行中也可发送，成功后返回乐观条目 id", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);
   store.setState({ connection: "open" });
   store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshot(1) });
-  expect(store.getState().sendMessage("运行中")).toBe(false);
-  expect(sent.filter((message) => message.type === "prompt")).toEqual([]);
+  expect(store.getState().sendMessage("运行中")).toEqual(expect.any(String));
+  expect(sent).toContainEqual({
+    type: "prompt",
+    sessionId: "s1",
+    text: "运行中",
+    clientMessageId: expect.any(String),
+  });
 
   setStoreView(store, { ...makeSnapshot(2), state: { ...makeSnapshot(2).state, status: "completed-read" } });
-  expect(store.getState().sendMessage("空闲")).toBe(true);
+  const entryId = store.getState().sendMessage("空闲");
+  expect(entryId).toEqual(expect.any(String));
   expect(sent).toContainEqual({
     type: "prompt",
     sessionId: "s1",
@@ -364,7 +371,7 @@ it("运行中的会话不发送 prompt，空闲时发送", () => {
   });
 });
 
-it("图文提交绑定起始会话，已切到另一同步会话时拒绝发送", () => {
+it("图文提交绑定当前可见会话并带上发送方式", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);
   const snapshot = makeSnapshot();
@@ -372,10 +379,8 @@ it("图文提交绑定起始会话，已切到另一同步会话时拒绝发送"
   store.setState({ connection: "open" });
   const images = [{ mimeType: "image/png" as const, data: "AQ==" }];
 
-  expect(store.getState().sendMessage("旧会话图文", images, "s1")).toBe(false);
-  expect(sent).toHaveLength(0);
-  expect(store.getState().sendMessage("当前会话图文", images, "s2")).toBe(true);
-  expect(sent).toEqual([expect.objectContaining({ type: "prompt", sessionId: "s2", images })]);
+  expect(store.getState().sendMessage("当前会话图文", images, "queue")).toEqual(expect.any(String));
+  expect(sent).toEqual([expect.objectContaining({ type: "prompt", sessionId: "s2", images, send: "queue" })]);
 });
 
 it("图片数据未通过共享校验时不提交 prompt", () => {
@@ -538,7 +543,7 @@ it("连接恢复但还没确认视图时不能发送或停止", () => {
 
   store.getState().handleMessage({ type: "subscribed", sessionId: "s1", revision: 1 });
   expect(store.getState().views.get("s1")?.status).toBe("synced");
-  expect(store.getState().sendMessage("恢复后")).toBe(true);
+  expect(store.getState().sendMessage("恢复后")).toEqual(expect.any(String));
 });
 
 it("没有视图的会话不能发送", () => {
@@ -572,7 +577,7 @@ it("切回缓存会话时视图要等服务器确认才可操作", () => {
 
   store.getState().handleMessage({ type: "subscribed", sessionId: "s2", revision: 1 });
   expect(store.getState().views.get("s2")?.status).toBe("synced");
-  expect(store.getState().sendMessage("切回就发")).toBe(true);
+  expect(store.getState().sendMessage("切回就发")).toEqual(expect.any(String));
 });
 
 it("其他会话的权威同步不会解除等待中的停止", () => {
@@ -707,4 +712,72 @@ it.each([false, true])("权威快照使用同会话唯一调用证据迁移展�
   } finally {
     resetChatDisclosure();
   }
+});
+
+it("withdrawQueued 发送 queue.withdraw 且带 requestId，回执写入草稿并聚焦", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  setStoreView(store, makeSnapshot(1));
+  store.setState({ connection: "open" });
+  localStorage.setItem("m-pi:draft:s1", "已有草稿");
+  const input = document.createElement("textarea");
+  input.setAttribute("aria-label", "输入消息");
+  document.body.appendChild(input);
+
+  store.getState().withdrawQueued("user-c2");
+  const request = sent.find((message) => message.type === "queue.withdraw");
+  if (request?.type !== "queue.withdraw") throw new Error("未发送 queue.withdraw");
+  expect(request).toMatchObject({ sessionId: "s1", entryId: "user-c2", requestId: expect.any(String) });
+
+  store.getState().handleMessage({
+    type: "commandResult",
+    sessionId: "s1",
+    requestId: request.requestId,
+    ok: true,
+    data: { text: "撤回的文字", imageCount: 1 },
+  });
+
+  expect(localStorage.getItem("m-pi:draft:s1")).toBe("已有草稿\n撤回的文字");
+  expect(document.activeElement).toBe(input);
+});
+
+it("撤回回填时草稿为空则直接填入", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  setStoreView(store, makeSnapshot(1));
+  store.setState({ connection: "open" });
+  localStorage.removeItem("m-pi:draft:s1");
+  const input = document.createElement("textarea");
+  input.setAttribute("aria-label", "输入消息");
+  document.body.appendChild(input);
+
+  store.getState().withdrawQueued("user-c2");
+  const request = sent.find((message) => message.type === "queue.withdraw");
+  if (request?.type !== "queue.withdraw") throw new Error("未发送 queue.withdraw");
+
+  store.getState().handleMessage({
+    type: "commandResult",
+    sessionId: "s1",
+    requestId: request.requestId,
+    ok: true,
+    data: { text: "撤回的文字", imageCount: 0 },
+  });
+
+  expect(localStorage.getItem("m-pi:draft:s1")).toBe("撤回的文字");
+});
+
+it("promoteQueued 发送 queue.promote 且带 requestId", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  setStoreView(store, makeSnapshot(1));
+  store.setState({ connection: "open" });
+
+  store.getState().promoteQueued("user-c2");
+
+  expect(sent).toEqual([expect.objectContaining({
+    type: "queue.promote",
+    sessionId: "s1",
+    entryId: "user-c2",
+    requestId: expect.any(String),
+  })]);
 });

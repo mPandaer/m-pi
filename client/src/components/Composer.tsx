@@ -1,17 +1,19 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, JSX, KeyboardEvent } from "react";
 import type { CommandInfo, ContextUsage, ImageInput, ModelState, SessionStatus } from "@shared/session.js";
+import type { PromptSendMode } from "@shared/ws.js";
 import { APP_COMMANDS } from "@shared/commands.js";
 import { MAX_IMAGES_PER_MESSAGE } from "@shared/images.js";
 import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
+import { readDraft, writeDraft } from "../lib/draft.js";
 import { attachmentToInput, compressImage, type Attachment } from "../lib/image-attach.js";
+import { rememberLocalImages } from "../lib/session-images.js";
 import { useAppStore } from "../store/app.js";
 import { useSessionStore, type StopStatus } from "../store/session.js";
 import { CommandPalette } from "./CommandPalette.js";
 import { ContextRing } from "./composer/ContextRing.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 
-const DRAFT_PREFIX = "m-pi:draft:";
 const IMAGE_MODEL_NOTICE = "当前模型不支持图片，请移除图片或切换到支持图片的模型";
 
 interface AttachmentSlot {
@@ -51,27 +53,11 @@ function PaperclipIcon(): JSX.Element {
 }
 const MAX_TEXTAREA_HEIGHT = 208;
 
-function draftKey(sessionId: string): string {
-  return `${DRAFT_PREFIX}${sessionId}`;
-}
-
-function readDraft(sessionId: string): string {
-  if (typeof localStorage === "undefined") return "";
-  return localStorage.getItem(draftKey(sessionId)) ?? "";
-}
-
-function writeDraft(sessionId: string, value: string): void {
-  if (typeof localStorage === "undefined") return;
-  const key = draftKey(sessionId);
-  if (value === "") localStorage.removeItem(key);
-  else localStorage.setItem(key, value);
-}
-
 export interface ComposerProps {
   sessionId: string;
   status: SessionStatus;
-  /** 返回 false 表示消息没有真正发出（如连接未打开），输入、草稿与附件必须保留。 */
-  onSend(text: string, images?: ImageInput[]): boolean | void;
+  /** 返回 false 表示消息没有真正发出（如连接未打开），输入、草稿与附件必须保留。成功返回乐观条目 id。 */
+  onSend(text: string, images?: ImageInput[], send?: PromptSendMode): string | false | void;
   onStop(): void;
   /** 快照里合并后的命令；缺省只提供应用命令。 */
   commands?: CommandInfo[];
@@ -117,6 +103,7 @@ export function Composer({
   const creatingSession = useAppStore((store) => store.creatingSession);
   const modelState = useSessionStore((store) => store.modelStates.get(sessionId));
   const loadModelStateFromStore = useSessionStore((store) => store.loadModelState);
+  const commandResult = useSessionStore((store) => store.commandResult);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -134,6 +121,7 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const chipRef = useRef<HTMLButtonElement | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
+  const withdrawResultRef = useRef<string | null>(null);
   const running = status === "running";
   // 停止请求待确认时不能再发送或重复停止；断线后只能显示结果未知。
   const stopping = stopStatus !== null;
@@ -145,7 +133,7 @@ export function Composer({
     ? ""
     : (modelState.current.label ?? modelState.current.modelId);
   const modelSupportsImages = supportsImages(modelState);
-  const canSubmit = !running && !stopping && connected && !creatingSession;
+  const canSubmit = !stopping && connected && !creatingSession;
   const sendState = useRef({ canSubmit, onSend });
   useLayoutEffect(() => {
     sendState.current = { canSubmit, onSend };
@@ -202,6 +190,17 @@ export function Composer({
       cancelled = true;
     };
   }, [sessionId, modelState, loadModelState, loadModelStateFromStore]);
+
+  // 撤回回填由 store 写入 localStorage；这里把合并后的草稿同步回输入框并聚焦末尾。
+  useEffect(() => {
+    if (commandResult === null || commandResult.name !== "queue.withdraw" || !commandResult.ok) return;
+    if (withdrawResultRef.current === commandResult.requestId) return;
+    withdrawResultRef.current = commandResult.requestId;
+    const draft = readDraft(sessionId);
+    draftRef.current = { text: draft };
+    setText(draft);
+    focusAtEnd();
+  }, [commandResult, sessionId]);
 
   function anchorRect(): ModelAnchor | undefined {
     const element = chipRef.current ?? composerRef.current;
@@ -354,6 +353,13 @@ export function Composer({
     addFiles(imageFilesFrom(event.dataTransfer.files));
   }
 
+  function submitSend(fn: typeof onSend, text: string, images?: ImageInput[], send?: PromptSendMode): string | false | void {
+    if (send === undefined) {
+      return images === undefined ? fn(text) : fn(text, images);
+    }
+    return fn(text, images, send);
+  }
+
   function send(): void {
     const scope = attachmentScope.current;
     if (scope === null || sendingRef.current || !canSubmit || useAppStore.getState().creatingSession) return;
@@ -379,6 +385,9 @@ export function Composer({
       return;
     }
 
+    // 运行中普通文字与图片默认排队；/ 命令仍走现有路由，能执行的立即执行。
+    const sendMode: PromptSendMode | undefined = running ? "queue" : undefined;
+
     let sent = false;
     routeInput(text, commands, {
       runApp: (name, args) => {
@@ -403,11 +412,11 @@ export function Composer({
             return;
           }
           if (attachmentsRef.current.length > 0) {
-            void sendImages(promptText, scope);
+            void sendImages(promptText, scope, sendMode);
             return;
           }
         }
-        if (onSend(promptText) === false) {
+        if (submitSend(onSend, promptText, undefined, sendMode) === false) {
           setNotice("未连接，消息未发送");
           return;
         }
@@ -422,7 +431,7 @@ export function Composer({
     else setPaletteOpen(false);
   }
 
-  async function sendImages(text: string, scope: AttachmentScope): Promise<void> {
+  async function sendImages(text: string, scope: AttachmentScope, sendMode?: PromptSendMode): Promise<void> {
     if (!supportsImages(useSessionStore.getState().modelStates.get(sessionId))) {
       setNotice(IMAGE_MODEL_NOTICE);
       return;
@@ -449,9 +458,17 @@ export function Composer({
         return;
       }
       const latest = sendState.current;
-      if (!latest.canSubmit || useAppStore.getState().creatingSession || latest.onSend(text, images) === false) {
+      if (!latest.canSubmit || useAppStore.getState().creatingSession) {
         setNotice("未连接，消息未发送");
         return;
+      }
+      const entryId = submitSend(latest.onSend, text, images, sendMode);
+      if (entryId === false) {
+        setNotice("未连接，消息未发送");
+        return;
+      }
+      if (typeof entryId === "string") {
+        rememberLocalImages(entryId, submittedAttachments.map((attachment) => attachment.blob));
       }
       if (attachmentScope.current !== scope) return;
       removeAttachments(submittedAttachments);
@@ -505,7 +522,7 @@ export function Composer({
     if (event.key !== "Enter" || event.shiftKey) return;
     if (composingRef.current || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    if (running || stopping) return;
+    if (stopping) return;
     send();
   }
 
@@ -553,7 +570,7 @@ export function Composer({
           ref={textareaRef}
           value={text}
           rows={1}
-          readOnly={running || stopping}
+          readOnly={stopping}
           aria-label="输入消息"
           placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"
           onPaste={onPaste}
@@ -636,16 +653,28 @@ export function Composer({
                   {stopLabel}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  aria-label="停止"
-                  title="停止"
-                  onClick={onStop}
-                  disabled={!connected}
-                  className="inline-flex size-8 items-center justify-center rounded-md border border-red-800 bg-red-950/60 text-red-200 transition hover:bg-red-900 disabled:cursor-not-allowed disabled:border-[var(--mpi-border)] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
-                >
-                  <StopIcon />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    aria-label="排队发送"
+                    title="Enter 排队，本轮结束后发出"
+                    onClick={send}
+                    disabled={(text.trim() === "" && attachments.length === 0) || !connected || creatingSession || sending}
+                    className="inline-flex size-8 items-center justify-center rounded-md border border-[var(--mpi-focus)] bg-[var(--mpi-focus)]/15 text-[var(--mpi-focus)] transition hover:bg-[var(--mpi-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--mpi-border)] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
+                  >
+                    <SendIcon />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="停止"
+                    title="停止"
+                    onClick={onStop}
+                    disabled={!connected}
+                    className="inline-flex size-8 items-center justify-center rounded-md border border-red-800 bg-red-950/60 text-red-200 transition hover:bg-red-900 disabled:cursor-not-allowed disabled:border-[var(--mpi-border)] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
+                  >
+                    <StopIcon />
+                  </button>
+                </>
               )
             ) : (
               <button

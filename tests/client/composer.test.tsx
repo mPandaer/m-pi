@@ -146,17 +146,18 @@ it("草稿按会话保存，发送后清除，切换会话恢复对应草稿", (
   expect(restored.value).toBe("");
 });
 
-it("运行中按钮显示停止、点击调 onStop，输入框保留内容但不可发送", () => {
+it("运行中按钮显示排队发送与停止，Enter 走排队，停止调 onStop", () => {
   localStorage.setItem(DRAFT_KEY, "等运行结束");
   const { onSend, onStop, textarea } = setup({ status: "running" });
 
   expect(textarea.value).toBe("等运行结束");
-  expect(textarea.readOnly).toBe(true);
+  expect(textarea.readOnly).toBe(false);
+  expect(screen.getByRole("button", { name: "排队发送" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "停止" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "发送" })).not.toBeInTheDocument();
 
   fireEvent.keyDown(textarea, { key: "Enter" });
-  expect(onSend).not.toHaveBeenCalled();
+  expect(onSend).toHaveBeenCalledWith("等运行结束", undefined, "queue");
 
   fireEvent.click(screen.getByRole("button", { name: "停止" }));
   expect(onStop).toHaveBeenCalledTimes(1);

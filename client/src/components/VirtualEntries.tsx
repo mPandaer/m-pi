@@ -18,6 +18,7 @@ export interface VirtualEntriesController {
 export interface VirtualEntriesProps {
   /** 与普通列表相同的投影行。 */
   rows: ChatRow[];
+  sessionId: string;
   expanded: ReadonlySet<string>;
   onToggle(id: string, open: boolean): void;
   /** ChatView 的滚动容器，虚拟列表与自动贴底共用。 */
@@ -32,10 +33,15 @@ export interface VirtualEntriesProps {
   onContentResize?: () => void;
   /** 仅窗口成员变化，用于完成待挂载锚点。 */
   onWindowChange?: () => void;
+  /** 立即发送一条排队消息。 */
+  onPromote?: (entryId: string) => void;
+  /** 撤回一条排队消息。 */
+  onWithdraw?: (entryId: string) => void;
 }
 
 export function VirtualEntries({
   rows,
+  sessionId,
   expanded,
   onToggle,
   scrollRef,
@@ -45,6 +51,8 @@ export function VirtualEntries({
   onOpenPath,
   onContentResize,
   onWindowChange,
+  onPromote,
+  onWithdraw,
 }: VirtualEntriesProps) {
   const seeded = useRef(initialMeasurements !== undefined);
   const virtualizer = useVirtualizer({
@@ -141,9 +149,12 @@ export function VirtualEntries({
           >
             <ChatRowView
               row={row}
+              sessionId={sessionId}
               expanded={expanded}
               onToggle={onToggle}
               {...(onOpenPath === undefined ? {} : { onOpenPath })}
+              {...(onPromote === undefined ? {} : { onPromote })}
+              {...(onWithdraw === undefined ? {} : { onWithdraw })}
             />
           </div>
         );
