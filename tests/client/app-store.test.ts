@@ -228,12 +228,18 @@ it.each([204, 404])("DELETE 返回 %i 时立即移除该行和选择，刷新失
   expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBeNull();
 });
 
-it("确认删除项目后立即清理该项目的乐观会话和选择，不等待刷新", async () => {
+it("确认删除项目后立即剪掉项目行与该项目的全部会话和选择，不等待刷新", async () => {
   const draft = summary("s-draft", "2026-12-02T00:00:00.000Z");
   const secondDraft = { ...draft, id: "s-second" };
   const saved = { ...draft, id: "s-saved", sessionFile: "/p/a/s-saved.jsonl" };
   const otherDraft = { ...draft, id: "s-other", projectPath: "/p/b" };
-  useAppStore.setState({ sessions: [saved] });
+  useAppStore.setState({
+    sessions: [saved],
+    projects: [
+      { path: "/p/a", name: "a", trustProject: false, addedAt: "2026-12-01T00:00:00.000Z" },
+      { path: "/p/b", name: "b", trustProject: false, addedAt: "2026-12-01T00:00:00.000Z" },
+    ],
+  });
   useAppStore.getState().addSession(draft);
   useAppStore.getState().addSession(secondDraft);
   useAppStore.getState().addSession(otherDraft);
@@ -242,8 +248,10 @@ it("确认删除项目后立即清理该项目的乐观会话和选择，不等�
 
   await useAppStore.getState().removeProject(draft.projectPath);
   expect(fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([["/api/projects/%2Fp%2Fa", "DELETE"]]);
-  expect(useAppStore.getState().sessions).toEqual([saved, otherDraft]);
+  // 服务端连带删掉该项目的会话行，本地立刻同步：抽屉不再显示点了就 404 的行。
+  expect(useAppStore.getState().sessions).toEqual([otherDraft]);
   expect(useAppStore.getState().optimisticIds).toEqual([otherDraft.id]);
+  expect(useAppStore.getState().projects.map((project) => project.path)).toEqual(["/p/b"]);
   expect(useAppStore.getState().selectedProjectPath).toBeNull();
   expect(useAppStore.getState().selectedSessionId).toBeNull();
   expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBeNull();

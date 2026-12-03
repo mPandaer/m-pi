@@ -221,7 +221,6 @@ export function Drawer({
           project={topLayer.layer.kind === "project-actions" ? topLayer.layer.project : null}
           onClose={topLayer.close}
           onCreateSessionIn={createSessionIn}
-          reloadLists={reloadLists}
         />
       ) : null}
       <ProjectPicker

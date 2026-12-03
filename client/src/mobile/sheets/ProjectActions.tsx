@@ -9,11 +9,10 @@ interface ProjectActionsProps {
   project: Project | null;
   onClose(): void;
   onCreateSessionIn(path: string): void;
-  reloadLists(): Promise<void>;
 }
 
 /** 添加、编辑与移除共用一个浮层。关闭后把焦点还给抽屉里的入口。 */
-export function ProjectActions({ project, onClose, onCreateSessionIn, reloadLists }: ProjectActionsProps) {
+export function ProjectActions({ project, onClose, onCreateSessionIn }: ProjectActionsProps) {
   const [mode, setMode] = useState<"add" | "menu" | "edit" | "remove">(project === null ? "add" : "menu");
   const [path, setPath] = useState(project?.path ?? "");
   const [name, setName] = useState(project?.name ?? "");
@@ -47,10 +46,8 @@ export function ProjectActions({ project, onClose, onCreateSessionIn, reloadList
       const store = useAppStore.getState();
       if (project === null) await store.createProject({ path: trimmedPath, trustProject });
       else if (mode === "edit") await store.updateProject(project.path, { name: trimmedName, trustProject });
-      else {
-        await store.removeProject(project.path);
-        await reloadLists();
-      }
+      // 移除项目时 store 已同步剪掉项目行与会话行，不再依赖列表刷新。
+      else await store.removeProject(project.path);
       if (mounted.current) onClose();
     } catch (cause) {
       if (mounted.current) {

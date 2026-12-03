@@ -258,5 +258,33 @@ it("移除项目需要二次确认，取消不会删除，失败可在表内重�
   fireEvent.click(confirm);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(removeProject).toHaveBeenLastCalledWith(PROJECT.path);
-  expect(loadLists).toHaveBeenCalledTimes(2);
+  // 移除成功后不再触发列表刷新：项目行由 store 本地剪掉。
+  expect(loadLists).toHaveBeenCalledTimes(1);
+});
+
+it("移除项目成功后项目行与会话行立即消失，刷新失败也不会留下点了就 404 的行", async () => {
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    requests.push(`${init?.method ?? "GET"} ${url}`);
+    if (init?.method === "DELETE") return new Response(null, { status: 204 });
+    // 列表装载持续失败：错误条必须可见，且移除不能依赖刷新。
+    throw new Error("列表暂不可用");
+  });
+  useAppStore.setState({ projects: [PROJECT], sessions: [RUNNING] });
+  render(<MobileShell />);
+  const drawer = openDrawer();
+
+  // 刷新失败不静默：抽屉里给出错误与重试入口。
+  expect(await within(drawer).findByRole("alert")).toHaveTextContent("列表暂不可用");
+
+  fireEvent.click(within(drawer).getByRole("button", { name: "项目操作：m-pi" }));
+  fireEvent.click(screen.getByRole("button", { name: "移除项目" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认移除" }));
+
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(within(drawer).queryByRole("button", { name: "项目操作：m-pi" })).toBeNull();
+  expect(within(drawer).queryByRole("button", { name: /^加一个导出按钮/ })).toBeNull();
+  expect(requests.filter((line) => line.startsWith("DELETE")))
+    .toEqual([`DELETE /api/projects/${encodeURIComponent(PROJECT.path)}`]);
 });

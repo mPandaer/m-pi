@@ -202,11 +202,14 @@ export const useAppStore = create<AppStore>()((set, get) => ({
 
   async removeProject(path) {
     await api<void>("DELETE", projectUrl(path));
+    // 服务端删除项目时级联删掉该项目的全部会话行；本地同步剪掉，
+    // 这样抽屉不依赖随后的列表刷新——刷新失败也不会留下点了就 404 的项目行。
     const state = get();
     const ids = new Set(state.sessions
-      .filter((session) => session.projectPath === path && state.optimisticIds.includes(session.id))
+      .filter((session) => session.projectPath === path)
       .map((session) => session.id));
     set({
+      projects: state.projects.filter((project) => project.path !== path),
       ...removeConfirmedSessionRows(state, ids),
       ...(state.selectedProjectPath === path ? { selectedProjectPath: null } : {}),
     });
