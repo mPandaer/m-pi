@@ -20,7 +20,9 @@ m-pi 是一个跑在 Linux 服务器上的**单用户 Web 控制台**：以本�
 
 **移动端固定壳与两项会话选择修复已实现（2026-12-02）。** 窄屏会话头合为一行并贴顶，抽屉按钮并入会话头；页面本身不滚动，工作区跟随可视视口高度，输入区贴底、留安全区并随软键盘弹出上移。软键盘与安全区表现尚未在 iOS Safari 或 Android Chrome 真机验证。列表刷新保留尚未落库的新建会话和草稿；首次加载没有有效的已存选择时，默认选中最近活动的已落库会话。详见[移动端固定壳与新建会话选择修复设计](docs/superpowers/specs/2026-12-02-m-pi-mobile-shell-and-session-selection-design.md)。
 
-**模型与供应商由 magpie 管理（可选）。** m-pi 在设置页嵌入 magpie 的界面，对 pi 的模型配置只读。未配置或停掉 magpie 时，设置页给出说明，会话仍可用。部署步骤见 [magpie 集成](docs/deploy.md#12-magpie-集成可选)。
+**模型与供应商由 magpie 管理（可选）。** m-pi 在设置页嵌入 magpie 的界面，对 pi 的模型配置只读。未配置或停掉 magpie 时，设置页给出说明，会话仍可用。
+
+部署、验证、故障排查与回滚见专题手册 [docs/deploy-magpie.md](docs/deploy-magpie.md)；通用部署见 [docs/deploy.md](docs/deploy.md) 第 12 节的摘要与指针。
 
 先读这两份，它们是最新且权威的：
 
@@ -48,7 +50,7 @@ npm run smoke:pi:model # 真实 provider 冒烟：模型调用、bash 工具与 
 
 新增命令时同步更新本节。
 
-部署步骤见 [docs/deploy.md](docs/deploy.md)；V1 验收清单与实测结果见 [docs/acceptance.md](docs/acceptance.md)。
+部署步骤见 [docs/deploy.md](docs/deploy.md)，magpie 集成见 [docs/deploy-magpie.md](docs/deploy-magpie.md)；V1 验收清单与实测结果见 [docs/acceptance.md](docs/acceptance.md)。
 
 ## 目录
 

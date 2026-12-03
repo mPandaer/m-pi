@@ -283,65 +283,11 @@ npm run smoke:pi:model
 
 ## 12. magpie 集成（可选）
 
-magpie 管理模型与供应商。m-pi 的设置页嵌入 magpie 界面，对 pi 配置只读。未配置 magpie 或 magpie 停止时，m-pi 仍可启动和使用会话。通过 magpie 新增的模型在新建或重开 pi 进程后生效。
+magpie 管理模型与供应商；m-pi 的设置页嵌入 magpie 的界面，对 pi 的模型配置只读。未配置或 magpie 停止时，m-pi 仍可启动和使用会话。
 
-### 升级前备份
+**完整步骤见专题手册：[magpie 集成部署手册](deploy-magpie.md)**（安装、systemd 单元、页面密钥、`set-magpie`、验证、SSH 隧道、故障排查、升级与回滚、验收清单）。
 
-先确认 m-pi 启动的 pi 实际使用哪个 agent 目录。m-pi 配置中的 `piAgentDir` 优先于服务环境中的 `PI_CODING_AGENT_DIR`，两者都未设置时使用服务账户的 `~/.pi/agent`。升级前，将该目录下实际使用的 `models.json` 备份到只有服务账户能读的位置，因为文件可能含有明文 API key。
+两步必须记住的前提：
 
-将 magpie 中 pi agent 的配置目录也指向同一路径。magpie 首次改写 `models.json` 和 `settings.json` 前会在原目录保存已有文件的副本 `models.json.before-magpie` 和 `settings.json.before-magpie`。原有供应商仍由 pi 读取，m-pi 对模型配置只读。
-
-旧版的 `~/.local/state/m-pi/models-state.json` 和 `~/.local/state/m-pi/backups/` 会保留在磁盘上，新版不再读取。确认不再需要旧备份后，可以手动删除。
-
-### 启动与配置
-
-安装 magpie 后，按下面的样例创建 `/etc/systemd/system/magpie.service`。用与 m-pi 相同的普通账户运行，以便 magpie 与 pi 使用同一个 agent 配置目录。替换账户、路径与 `MAGPIE_WEB_KEY` 占位值（至少 16 个字符，仅限英文字母、数字和 `. _ ~ -`），页面端口只绑定回环地址。
-
-```ini
-[Unit]
-Description=magpie
-After=network.target
-
-[Service]
-User=lwh
-Environment=HOME=/home/lwh
-Environment=MAGPIE_WEB_KEY=…
-ExecStart=/usr/local/bin/magpie serve --web=127.0.0.1:3430
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now magpie
-```
-
-以 m-pi 服务账户运行以下命令。从标准输入提供与 `MAGPIE_WEB_KEY` 相同的密钥。示例使用仅服务账户可读的密钥文件，避免把密钥放入命令参数。
-
-```bash
-cd /opt/m-pi
-npm run set-magpie -- --page-url http://127.0.0.1:3430 --page-key - < /path/to/page-key
-sudo systemctl restart m-pi
-```
-
-命令写入 `~/.config/m-pi/config.json`。如果服务指定了 `M_PI_CONFIG`，为命令设置相同路径。修改 `magpie` 配置后需要重启 m-pi，修改 `MAGPIE_WEB_KEY` 后也要重启 magpie 并更新 m-pi 中保存的密钥。
-
-浏览器应通过同一主机名访问 m-pi 和反代。主端口为 `8787` 时，反代端口默认为 `8788`，监听所有 IPv4 地址。防火墙应将两个端口限制在 VPN 或指定访问范围内，上游 `3430` 不应对外开放。**任何能登录 m-pi 的人都能在设置页修改 magpie 的供应商与密钥。**
-
-### 通过 SSH 隧道访问
-
-1. 将服务端 `~/.config/m-pi/config.json` 的 `host` 设为 `127.0.0.1`。两条转发都指向服务端回环地址。
-2. 从客户端转发主端口和反代端口。
-
-   ```bash
-   ssh -N -L 18787:127.0.0.1:8787 -L 18788:127.0.0.1:8788 <user>@<server>
-   ```
-
-3. 保持 `magpie.pageUrl` 为服务端上游 `http://127.0.0.1:3430`，将 `magpie.publicOrigin` 设为 `http://127.0.0.1:18788` 后重启 m-pi。默认 iframe 地址使用请求主机名和服务端反代端口，即未在客户端转发的 `127.0.0.1:8788`。
-4. 浏览器打开 `http://127.0.0.1:18787`。`publicOrigin` 必须与浏览器打开的页面使用同一主机名（这里是 `127.0.0.1`），因为登录 Cookie 按主机作用且使用 `SameSite=Lax`。
-
-### HTTPS 限制
-
-本版本不支持在前方终止 TLS 的 HTTPS 部署里使用 magpie iframe。内置反代是 HTTP，浏览器会拦截混合内容，`Secure` 登录 Cookie 也不会随普通 HTTP 请求发送。在 `secureCookie: true` 的部署中，设置页会提示暂不支持嵌入，会话功能照常。
+1. 升级前按[手册第 3 节](deploy-magpie.md#3-升级前先备份-pi-的模型配置)确认 pi 实际使用的 agent 目录并备份 `models.json`（可能含明文 key）。
+2. 浏览器必须用同一主机名访问主端口与反代端口；主端口 8787 时反代默认 8788。反代端口只走 VPN 或 SSH 隧道，**任何能登录 m-pi 的人都能在设置页修改 magpie 的供应商与密钥**；上游 3430、3425 不得对外开放。
