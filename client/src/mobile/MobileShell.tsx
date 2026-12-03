@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { SessionSummary } from "@shared/types.js";
 import type { SessionStatus } from "@shared/session.js";
+import { useCommandResults } from "../core/hooks/useCommandResults.js";
 import { useWorkspaceSession } from "../core/hooks/useWorkspaceSession.js";
 import { useAppStore } from "../core/store/app.js";
 import { useSessionStore } from "../core/store/session.js";
@@ -19,6 +20,7 @@ export function MobileShell() {
   const sessions = useAppStore((state) => state.sessions);
   const selectedSessionId = useAppStore((state) => state.selectedSessionId);
   const selectSession = useAppStore((state) => state.selectSession);
+  const addSession = useAppStore((state) => state.addSession);
   const createSession = useAppStore((state) => state.createSession);
   const view = useSessionStore((state) =>
     state.visibleId === null ? null : state.views.get(state.visibleId) ?? null,
@@ -27,6 +29,7 @@ export function MobileShell() {
   const withdrawQueued = useSessionStore((state) => state.withdrawQueued);
   const reconnectSession = useSessionStore((state) => state.reconnectSession);
   const sendMessage = useSessionStore((state) => state.sendMessage);
+  const runCommand = useSessionStore((state) => state.runCommand);
   const abort = useSessionStore((state) => state.abort);
   const connection = useSessionStore((state) => state.connection);
   const stopRequest = useSessionStore((state) => state.stopRequest);
@@ -35,7 +38,17 @@ export function MobileShell() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [actionsSession, setActionsSession] = useState<SessionSummary | null>(null);
+  const [commandNotice, setCommandNotice] = useState<string | null>(null);
   const openerRef = useRef<HTMLButtonElement | null>(null);
+
+  // 应用命令的结果和桌面壳同一套还原逻辑，提示先显示在输入区里。
+  useCommandResults({
+    onNewSession: (session) => {
+      addSession(session);
+      selectSession(session.id);
+    },
+    onNotice: setCommandNotice,
+  });
 
   const selectedSession = selectedSessionId === null
     ? undefined
@@ -106,6 +119,9 @@ export function MobileShell() {
               sessionId={syncedView.sessionId}
               status={status}
               onSend={sendMessage}
+              onRunCommand={runCommand}
+              commandNotice={commandNotice}
+              onDismissCommandNotice={() => setCommandNotice(null)}
               onStop={() => { abort(); }}
               stopStatus={stopRequest?.status ?? null}
               connected={connection === "open"}

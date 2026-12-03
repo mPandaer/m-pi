@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, JSX } from "react";
-import type { ContextUsage, ImageInput, ModelState, SessionStatus } from "@shared/session.js";
+import type { CommandInfo, ContextUsage, ImageInput, ModelState, SessionStatus } from "@shared/session.js";
 import type { PromptSendMode } from "@shared/ws.js";
 import { MAX_IMAGES_PER_MESSAGE } from "@shared/images.js";
+import { commandQuery, recordRecentCommand, routeInput } from "../core/commands.js";
 import { readDraft, writeDraft } from "../core/draft.js";
 import { attachmentToInput, compressImage, type Attachment } from "../core/image-attach.js";
 import { useSessionStore, type PromptSubmission, type StopStatus } from "../core/store/session.js";
 import { ContextRing } from "../core/ui/ContextRing.js";
+import { MobileCommandPalette } from "./CommandPalette.js";
 
 /** 输入框自增高上限；超出后内部滚动。 */
 const MAX_TEXTAREA_HEIGHT = 160;
@@ -15,6 +17,14 @@ const ATTACHMENT_ROW_HEIGHT = 68;
 const IMAGE_LIMIT_NOTICE = "一条消息最多 4 张图片";
 const IMAGE_MODEL_NOTICE = "当前模型不支持图片";
 const SYNC_NOTICE = "会话尚未同步，发送、排队与停止暂不可用";
+/** 会话视图尚未到达时的命令来源；保持常量引用，避免每次渲染都换新数组。 */
+const NO_COMMANDS: CommandInfo[] = [];
+/** 命令面板底边与输入区上沿的间距。 */
+const PALETTE_GAP = 6;
+/** 命令面板顶边至少离可视区顶部这么远，避免贴边。 */
+const PALETTE_MARGIN = 8;
+/** 命令面板最多占可视高度的比例。 */
+const PALETTE_MAX_RATIO = 0.45;
 
 interface SendState {
   canSend: boolean;
@@ -33,6 +43,13 @@ export interface ComposerProps {
   connected?: boolean;
   /** 当前会话视图是否已同步；未同步时 store 会拒绝发送、排队与停止。 */
   synced?: boolean;
+  /** 执行应用命令；缺省时只提示未接入，不把命令当普通消息发送。 */
+  onRunCommand?(name: string, args: string): void;
+  /** 打开模型/思考级别 sheet；Task 9 之前允许为空实现，但命令不能当成 prompt 发出。 */
+  onOpenModel?(): void;
+  /** 壳层命令结果提示（/new、/copy、/help 等）；用户继续输入时清掉。 */
+  commandNotice?: string | null;
+  onDismissCommandNotice?(): void;
   /** 当前上下文占用；缺省时不渲染上下文环。 */
   contextUsage?: ContextUsage | null;
   /** 测试注入：读取模型状态；缺省使用共享 store 的 `loadModelState`。 */
@@ -41,6 +58,46 @@ export interface ComposerProps {
 
 function supportsImages(modelState: ModelState | undefined): boolean {
   return modelState?.current?.input?.includes("image") === true;
+}
+
+/** 去掉行首空白后的第一个 token。 */
+function firstToken(value: string): string {
+  const trimmed = value.replace(/^\s+/, "");
+  let end = 0;
+  while (end < trimmed.length && !/\s/.test(trimmed[end])) end += 1;
+  return trimmed.slice(0, end);
+}
+
+interface ComposerMetrics {
+  /** 输入区上沿到可视区顶部的可用距离。 */
+  availableAbove: number;
+  /** 面板贴输入区上方时的 `position: fixed` bottom 值。 */
+  paletteBottom: number;
+  /** 可视区高度；面板按它取 45% 上限。 */
+  viewportHeight: number;
+}
+
+/** 读根部写入可视区尺寸的 CSS 变量（软键盘弹起时它比 `window.innerHeight` 准）。 */
+function appVar(element: HTMLElement, name: string, fallback: number): number {
+  const parsed = Number.parseFloat(getComputedStyle(element).getPropertyValue(name));
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+/** 量一次输入区的可用上方空间；面板不在内容区里，所以按视口定位。 */
+function readComposerMetrics(element: HTMLElement): ComposerMetrics {
+  const rect = element.getBoundingClientRect();
+  const viewportTop = appVar(element, "--mpi-app-top", 0);
+  const viewportHeight = appVar(element, "--mpi-app-height", window.innerHeight);
+  return {
+    availableAbove: Math.max(0, rect.top - viewportTop),
+    paletteBottom: window.innerHeight - rect.top + PALETTE_GAP,
+    viewportHeight,
+  };
+}
+
+/** 面板最大高度：45% 可视高度与输入区上方剩余空间取小，至少给顶边留 8px。 */
+function paletteMaxHeight({ availableAbove, viewportHeight }: ComposerMetrics): number {
+  return Math.max(0, Math.min(viewportHeight * PALETTE_MAX_RATIO, availableAbove - PALETTE_MARGIN));
 }
 
 function PaperclipIcon(): JSX.Element {
@@ -63,10 +120,16 @@ export function Composer({
   stopStatus = null,
   connected = true,
   synced = true,
+  onRunCommand,
+  onOpenModel,
+  commandNotice = null,
+  onDismissCommandNotice,
   contextUsage,
   loadModelState,
 }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(sessionId));
+  // 当前行首 `/` 后的查询；`null` 表示命令面板收起。
+  const [commandSearch, setCommandSearch] = useState<string | null>(null);
   const draftRef = useRef({ text });
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const attachmentsRef = useRef<Attachment[]>([]);
@@ -74,6 +137,13 @@ export function Composer({
   // 提示区实测高度：文案会换行、「清除未确认的发送」按钮会多占一行。
   const [noticeHeight, setNoticeHeight] = useState(0);
   const noticeRef = useRef<HTMLDivElement | null>(null);
+  // 命令面板按输入区上沿到可视区顶部的可用距离定位与限高。
+  const [metrics, setMetrics] = useState<ComposerMetrics>({
+    availableAbove: 0,
+    paletteBottom: 0,
+    viewportHeight: 0,
+  });
+  const composerRef = useRef<HTMLDivElement | null>(null);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const submittedRef = useRef<{ entryId: string; attachments: readonly Attachment[] } | null>(null);
@@ -83,6 +153,7 @@ export function Composer({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const commands = useSessionStore((store) => store.views.get(sessionId)?.commands) ?? NO_COMMANDS;
   const modelState = useSessionStore((store) => store.modelStates.get(sessionId));
   const loadModelStateFromStore = useSessionStore((store) => store.loadModelState);
   const submission = useSessionStore((store) => store.submissions.get(sessionId));
@@ -107,7 +178,7 @@ export function Composer({
   const modelHint = modelState?.current != null && !modelSupportsImages ? IMAGE_MODEL_NOTICE : null;
   // 视图未同步时 store 会拒绝操作，先禁用并说明原因。
   const syncHint = connected && !synced ? SYNC_NOTICE : null;
-  const visibleNotice = notice ?? syncHint ?? modelHint;
+  const visibleNotice = notice ?? commandNotice ?? syncHint ?? modelHint;
 
   const sendState = useRef<SendState>({ canSend, onSend });
   useLayoutEffect(() => {
@@ -122,6 +193,7 @@ export function Composer({
     sendingRef.current = false;
     setSending(false);
     setNotice(null);
+    setCommandSearch(null);
     const draft = readDraft(sessionId);
     draftRef.current = { text: draft };
     setText(draft);
@@ -210,6 +282,24 @@ export function Composer({
     setNoticeHeight((current) => (current === next ? current : next));
   });
 
+  // 输入区高度与位置只受输入框、提示区与附件行影响；面板是 fixed，不会反过来拉高它。
+  useLayoutEffect(() => {
+    syncComposerMetrics();
+  });
+
+  // 软键盘弹起、旋转或窗口缩放会改变可视区与输入区位置，重算一次。
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    window.addEventListener("resize", syncComposerMetrics);
+    viewport?.addEventListener("resize", syncComposerMetrics);
+    viewport?.addEventListener("scroll", syncComposerMetrics);
+    return () => {
+      window.removeEventListener("resize", syncComposerMetrics);
+      viewport?.removeEventListener("resize", syncComposerMetrics);
+      viewport?.removeEventListener("scroll", syncComposerMetrics);
+    };
+  }, []);
+
   useLayoutEffect(() => {
     const element = inputRef.current;
     const caret = pendingCaretRef.current;
@@ -219,11 +309,37 @@ export function Composer({
     element.setSelectionRange(caret, caret);
   }, [text, queueFeedback]);
 
-  function updateText(value: string): void {
+  /** 量一次输入区的可用上方空间；值不变时不触发重新渲染。 */
+  function syncComposerMetrics(): void {
+    const element = composerRef.current;
+    if (element === null) return;
+    const next = readComposerMetrics(element);
+    setMetrics((current) => current.availableAbove === next.availableAbove
+      && current.paletteBottom === next.paletteBottom
+      && current.viewportHeight === next.viewportHeight
+      ? current
+      : next);
+  }
+
+  /** 只有光标处在行首 `/` token 内时才浮出命令面板。 */
+  function syncCommandSearch(value: string, caret: number): void {
+    setCommandSearch(commandQuery(value, caret)?.query ?? null);
+  }
+
+  function updateText(value: string, caret: number = value.length): void {
     draftRef.current = { text: value };
     setText(value);
     writeDraft(sessionId, value);
     setNotice(null);
+    onDismissCommandNotice?.();
+    syncCommandSearch(value, caret);
+  }
+
+  /** 点选命令：把「命令名 + 空格」填进输入框，光标回到末尾，面板随之收起。 */
+  function pickCommand(command: CommandInfo): void {
+    const value = `${command.name} `;
+    pendingCaretRef.current = value.length;
+    updateText(value);
   }
 
   /** 放弃核对结果未知的提交：释放它持有的图片与发送锁，之后迟到的回执不再处理。 */
@@ -323,11 +439,50 @@ export function Composer({
     updateText("");
   }
 
+  /** 应用命令在本地执行；pi 命令、未知 `/` 文本与普通文本沿原路径发给 pi。 */
   function send(): void {
     if (!canSend || sendingRef.current) return;
     const value = draftRef.current.text;
     const sentAttachments = attachmentsRef.current;
     if (value.trim() === "" && sentAttachments.length === 0) return;
+
+    const token = firstToken(value);
+    const tokenCommand = commands.find(
+      (command) => command.name === token || (command.aliases ?? []).includes(token),
+    );
+    if (tokenCommand?.disabledReason !== undefined) {
+      setNotice(`命令 ${tokenCommand.name} 不可用：${tokenCommand.disabledReason}`);
+      return;
+    }
+    if (token === "/model" || token === "/thinking") {
+      if (onOpenModel === undefined) {
+        setNotice("模型选择器尚未接入");
+        return;
+      }
+      onOpenModel();
+      updateText("");
+      return;
+    }
+
+    routeInput(value, commands, {
+      runApp: (name, args) => {
+        if (onRunCommand === undefined) {
+          setNotice(`命令 ${name} 尚未接入`);
+          return;
+        }
+        recordRecentCommand(name);
+        onRunCommand(name, args);
+        updateText("");
+      },
+      sendPrompt: () => sendPrompt(value, sentAttachments),
+      unsupported: (name) => {
+        setNotice(`命令 ${name} 在 Web 端暂不支持`);
+      },
+    });
+  }
+
+  /** 普通文本与 pi 命令的发送路径：图片先编码，运行中默认排队。 */
+  function sendPrompt(value: string, sentAttachments: readonly Attachment[]): void {
     if (sentAttachments.length > 0 && !supportsImages(modelState)) {
       setNotice(IMAGE_MODEL_NOTICE);
       return;
@@ -383,19 +538,33 @@ export function Composer({
 
   return (
     <div
+      ref={composerRef}
       data-testid="composer"
+      // 命令面板贴在这个容器上方，按实测的视口位置定位；容器本身不吃高度预算。
+      className="relative shrink-0 border-t border-[var(--mpi-border)] px-3 pb-2 pt-2"
       // 可视高度不足时输入框按提示区与附件行的高度收缩，保证工具行与发送键留在可视区内。
       style={{
         "--mpi-composer-attachments": `${attachments.length === 0 ? 0 : ATTACHMENT_ROW_HEIGHT}px`,
         "--mpi-composer-notice": `${noticeHeight}px`,
+        "--mpi-palette-bottom": `${metrics.paletteBottom}px`,
+        "--mpi-palette-max-height": `${paletteMaxHeight(metrics)}px`,
       } as CSSProperties}
-      className="shrink-0 border-t border-[var(--mpi-border)] px-3 pb-2 pt-2"
     >
+      {commandSearch === null || stopping ? null : (
+        <MobileCommandPalette
+          commands={commands}
+          query={commandSearch}
+          onPick={pickCommand}
+          onClose={() => setCommandSearch(null)}
+        />
+      )}
       {visibleNotice === null && unknownNotice === null ? null : (
         <div ref={noticeRef} data-testid="composer-notice" className="px-1 pb-1 text-xs">
           <div role="status" className="text-amber-400">
             {visibleNotice === null ? null : (
-              <div className={notice === null ? "text-[var(--mpi-muted)]" : undefined}>{visibleNotice}</div>
+              <div className={notice === null && commandNotice === null ? "text-[var(--mpi-muted)]" : undefined}>
+                {visibleNotice}
+              </div>
             )}
             {unknownNotice === null ? null : <div>{unknownNotice}</div>}
           </div>
@@ -441,7 +610,14 @@ export function Composer({
           readOnly={stopping}
           aria-label="输入消息"
           placeholder="输入消息…（Enter 换行，点发送才发出）"
-          onChange={(event) => updateText(event.target.value)}
+          onChange={(event) => {
+            const { value, selectionStart } = event.target;
+            updateText(value, selectionStart ?? value.length);
+          }}
+          onSelect={(event) => {
+            const { value, selectionStart } = event.currentTarget;
+            syncCommandSearch(value, selectionStart ?? value.length);
+          }}
           className="mpi-composer-input mpi-mobile-composer-input block w-full resize-none overflow-y-auto bg-transparent px-3 py-2 text-[15px] leading-relaxed text-[var(--mpi-strong)] outline-none placeholder:text-[var(--mpi-muted)] read-only:text-[var(--mpi-muted)]"
         />
       </div>

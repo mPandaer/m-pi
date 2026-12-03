@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { ImageInput, ModelState } from "../../../src/shared/session.js";
+import type { CommandInfo, ImageInput, ModelState, SessionSnapshot } from "../../../src/shared/session.js";
 import { mergeDraft } from "../../../client/src/core/draft.js";
 import { useSessionStore } from "../../../client/src/core/store/session.js";
 import type { SessionStore } from "../../../client/src/core/store/session.js";
 import { Composer } from "../../../client/src/mobile/Composer.js";
+import { setVisibleView } from "../view.js";
 
 const imageAttachMock = vi.hoisted(() => ({
   compressImage: vi.fn(),
@@ -41,6 +42,27 @@ function imageFile(name: string): File {
   return new File([new Uint8Array(8)], name, { type: "image/png" });
 }
 
+/** 把带命令的快照装成当前可见视图；输入区从视图里取命令表。 */
+function setCommands(commands: CommandInfo[]): void {
+  const snapshot: SessionSnapshot = {
+    sessionId: "s1",
+    revision: 1,
+    state: {
+      status: "completed-read",
+      title: "会话",
+      lastActivityAt: "2026-01-02T00:00:00.000Z",
+      lastCompletedAt: "2026-01-02T00:00:00.000Z",
+      lastReadAt: null,
+      error: null,
+      needsAction: false,
+    },
+    entries: [],
+    pendingExtensions: [],
+    commands,
+  };
+  setVisibleView(snapshot);
+}
+
 type SubmissionState = NonNullable<ReturnType<SessionStore["submissions"]["get"]>>;
 
 /** 直接摆一份 store 里的待确认提交：超时（unknown）与迟到回执（accepted）都由它模拟。 */
@@ -72,6 +94,7 @@ function fileInput(container: HTMLElement): HTMLInputElement {
 beforeEach(() => {
   localStorage.clear();
   useSessionStore.setState({
+    views: new Map(),
     modelStates: new Map(),
     submissions: new Map(),
     queueFeedback: new Map(),
@@ -129,6 +152,38 @@ it("点发送才发出，发送后清空", () => {
   expect(onSend).toHaveBeenCalledExactlyOnceWith("你好", undefined, undefined);
   expect(input.value).toBe("");
   expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+});
+
+it("应用命令走 runCommand，pi 命令与普通文本仍作为 prompt 发送", () => {
+  setCommands([
+    { name: "/new", source: "app", action: "new", description: "新建会话" },
+    { name: "/model", source: "app", action: "model", description: "切换模型" },
+    { name: "/review", source: "prompt", description: "代码审查" },
+  ]);
+  const onSend = vi.fn();
+  const onRunCommand = vi.fn();
+  const onOpenModel = vi.fn();
+  const { input } = setup({ onSend, onRunCommand, onOpenModel });
+
+  fireEvent.change(input, { target: { value: "/new" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(onRunCommand).toHaveBeenCalledExactlyOnceWith("/new", "");
+  expect(onSend).not.toHaveBeenCalled();
+  expect(input.value).toBe("");
+
+  // /model 打开模型选择器，不能当成 prompt 发给 pi。
+  fireEvent.change(input, { target: { value: "/model" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(onOpenModel).toHaveBeenCalledTimes(1);
+  expect(onRunCommand).toHaveBeenCalledTimes(1);
+  expect(onSend).not.toHaveBeenCalled();
+  expect(input.value).toBe("");
+
+  // pi 命令（模板/技能/扩展）走 sendMessage，参数原样带上。
+  fireEvent.change(input, { target: { value: "/review 看下" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(onSend).toHaveBeenCalledExactlyOnceWith("/review 看下", undefined, undefined);
+  expect(onRunCommand).toHaveBeenCalledTimes(1);
 });
 
 it("运行中显示排队与停止两个按钮，排队走 queue 模式", () => {
