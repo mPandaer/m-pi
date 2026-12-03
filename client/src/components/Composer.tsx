@@ -562,7 +562,11 @@ export function Composer({
         return;
       }
       if (attachmentScope.current !== scope) return;
-      if (draftRef.current !== draft || submittedAttachments !== attachmentsRef.current) {
+      if (scope.slots.length > MAX_IMAGES_PER_MESSAGE) {
+        setNotice(IMAGE_LIMIT_NOTICE);
+        return;
+      }
+      if (draftRef.current !== draft || !submittedAttachments.every((image) => attachmentsRef.current.includes(image))) {
         setNotice("草稿或待发送图片已修改，请重新发送");
         return;
       }
