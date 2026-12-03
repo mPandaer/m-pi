@@ -213,3 +213,24 @@ it("运行中手动输入被禁用的命令直接提示且不排队", async () =
   await server.close();
   await ctx.close();
 });
+
+it("队列已满时用原 clientMessageId 关联第六条的 error", async () => {
+  const { ctx, server, socket, session } = await setup({ running: true });
+  try {
+    for (let index = 1; index <= 5; index += 1) {
+      const clientMessageId = `queued-${index}`;
+      socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: `排队 ${index}`, clientMessageId, send: "queue" }));
+      await nextEntryUpsert(socket, `user-${clientMessageId}`);
+    }
+    socket.send(JSON.stringify({
+      type: "prompt", sessionId: session.id, text: "第六条", clientMessageId: "queued-6", images: [IMAGE], send: "queue",
+    }));
+    expect(await nextOfType(socket, "error")).toMatchObject({
+      type: "error", sessionId: session.id, requestId: "queued-6", message: "本轮已排 5 条，等一条发完再加",
+    });
+    expect(ctx.manager.getSnapshot(session.id)!.entries.filter((entry) => entry.queued)).toHaveLength(5);
+  } finally {
+    await server.close();
+    await ctx.close();
+  }
+});

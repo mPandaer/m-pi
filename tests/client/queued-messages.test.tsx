@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
-import type { ChatEntry } from "../../src/shared/session.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ChatEntry, SessionSnapshot } from "../../src/shared/session.js";
 import { ChatRowView } from "../../client/src/components/ChatEntryView.js";
 import { ChatView } from "../../client/src/components/ChatView.js";
 import { Composer } from "../../client/src/components/Composer.js";
-import { rememberLocalImages } from "../../client/src/lib/session-images.js";
+import { forgetLocalImages, localImageUrls, rememberLocalImages } from "../../client/src/lib/session-images.js";
 import type { ChatRow } from "../../client/src/lib/chat-rows.js";
-import { useSessionStore } from "../../client/src/store/session.js";
+import { useSessionStore, viewFromSnapshot } from "../../client/src/store/session.js";
+
+import { createSessionSocket } from "../../client/src/lib/socket.js";
+import type { ClientMessage, ServerMessage } from "../../src/shared/ws.js";
+
+vi.mock("../../client/src/lib/socket.js", () => ({ createSessionSocket: vi.fn() }));
 
 function queuedRow(): ChatRow {
   return {
@@ -30,7 +35,7 @@ function imageEntry(): ChatEntry {
 
 beforeEach(() => {
   localStorage.clear();
-  useSessionStore.setState({ modelStates: new Map() });
+  useSessionStore.getState().disconnect();
   Object.defineProperty(URL, "createObjectURL", {
     configurable: true,
     value: vi.fn((_blob: Blob) => `blob:local-${Math.random()}`),
@@ -128,4 +133,207 @@ it("子代理行与输入区之间有留白", () => {
   const wrapper = activity.parentElement!;
   expect(wrapper.className).toContain("pt-[11px]");
   expect(wrapper.className).toContain("pb-[10px]");
+});
+
+
+afterEach(() => {
+  useSessionStore.getState().disconnect();
+  forgetLocalImages("user-img");
+});
+
+const imageModel = {
+  models: [], current: { provider: "test", modelId: "image", input: ["image" as const] },
+  thinkingLevels: [], currentThinkingLevel: null,
+};
+
+function sessionHarness(entries: ChatEntry[] = []) {
+  const sent: ClientMessage[] = [];
+  const snapshot: SessionSnapshot = {
+    sessionId: "s1", revision: 1, entries,
+    state: {
+      status: "running", title: "会话", lastActivityAt: "", lastCompletedAt: null,
+      lastReadAt: null, error: null, needsAction: false,
+    },
+    commands: [], pendingExtensions: [],
+  };
+  vi.mocked(createSessionSocket).mockReturnValue({
+    connect() {}, close() {}, subscribe() {}, unsubscribe() {},
+    send(message) { sent.push(message); return true; },
+  });
+  useSessionStore.setState({
+    visibleId: "s1", connection: "open",
+    views: new Map([["s1", viewFromSnapshot(snapshot)]]),
+    modelStates: new Map([["s1", imageModel], ["s2", imageModel]]),
+  });
+  const store = useSessionStore.getState();
+  function receive(message: ServerMessage) {
+    act(() => store.handleMessage(message));
+  }
+  function withdraw(entryId: string, data: { text: string; imageCount: number }, beforeReceipt?: () => void) {
+    act(() => store.withdrawQueued(entryId));
+    const request = sent.find((message) => message.type === "queue.withdraw")!;
+    beforeReceipt?.();
+    receive({ type: "commandResult", sessionId: "s1", requestId: request.requestId, ok: true, data });
+  }
+  function composer(sessionId = "s1", onStop = vi.fn()) {
+    return <Composer sessionId={sessionId} status="running" onSend={store.sendMessage} onStop={onStop} />;
+  }
+  return { sent, receive, withdraw, composer };
+}
+
+function queuedImage(text: string): ChatEntry {
+  return { ...imageEntry(), id: "user-withdraw-image", text, queued: true, imageRef: undefined };
+}
+
+it.each(["撤回的文字", ""])("同标签页撤回图文或纯图（%j），删除气泡补丁先到也能恢复 Blob", (text) => {
+  const entry = queuedImage(text);
+  const { composer, receive, sent, withdraw } = sessionHarness();
+  const blob = new Blob(["image data"], { type: "image/png" });
+  const submission = useSessionStore.getState().sendMessage(text, [{ mimeType: "image/png", data: "eA==" }], "queue", [blob]);
+  const trackedEntry = { ...entry, id: `user-${sent.find((message) => message.type === "prompt")!.clientMessageId}` };
+  receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{ op: "entry.upsert", entry: trackedEntry }] });
+  expect(submission).toBeInstanceOf(Promise);
+  const bubbleUrl = localImageUrls(trackedEntry.id)![0];
+  render(composer());
+  const input = screen.getByRole("textbox");
+  if (text !== "") fireEvent.change(input, { target: { value: "正在写" } });
+  withdraw(trackedEntry.id, { text, imageCount: 1 }, () => {
+    receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 2, revision: 3, ops: [{ op: "entry.remove", id: trackedEntry.id }] });
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith(bubbleUrl);
+  });
+  expect(input).toHaveValue(text === "" ? "" : `正在写\n${text}`);
+  expect(input).toHaveFocus();
+  expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
+  expect(URL.createObjectURL).toHaveBeenLastCalledWith(blob);
+  expect(screen.queryByText(/图片已丢弃/)).not.toBeInTheDocument();
+});
+
+it("撤回没有本地副本的图片时按回执的 imageCount 提示", () => {
+  const { composer, withdraw } = sessionHarness();
+  render(composer());
+  withdraw("user-remote", { text: "从别处发的", imageCount: 2 });
+  expect(screen.getByRole("textbox")).toHaveValue("从别处发的");
+  expect(screen.getByRole("status")).toHaveTextContent("2 张图片已丢弃");
+});
+
+it("服务器拒绝第六条图文消息时保留原输入，在 composer 提示，停止按钮仍可用", async () => {
+  // 本地仅看到四条，第五条可能来自另一客户端。服务端拒绝仍须保留草稿。
+  const entries = Array.from({ length: 4 }, (_, i): ChatEntry => ({ id: `user-${i}`, type: "user", text: `排队 ${i}`, queued: true }));
+  const { composer, receive, sent } = sessionHarness(entries);
+  const stop = vi.fn();
+  render(composer("s1", stop));
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "第六条" } });
+  fireEvent.paste(input, { clipboardData: { files: [new File(["gif"], "test.gif", { type: "image/gif" })] } });
+  await screen.findByAltText("已添加的图片");
+  fireEvent.click(screen.getByRole("button", { name: "排队发送" }));
+  await waitFor(() => expect(sent.some((message) => message.type === "prompt")).toBe(true));
+  const prompt = sent.find((message) => message.type === "prompt")!;
+  const bubbleUrl = localImageUrls(`user-${prompt.clientMessageId}`)![0];
+  fireEvent.click(screen.getByRole("button", { name: "停止" }));
+  expect(stop).toHaveBeenCalledOnce();
+  const notice = "本轮已排 5 条，等一条发完再加";
+  receive({ type: "error", code: "internal", sessionId: "s1", requestId: prompt.clientMessageId!, message: notice });
+  expect(input).toHaveValue("第六条");
+  expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
+  expect(await within(screen.getByTestId("composer")).findByRole("status")).toHaveTextContent(notice);
+  expect(useSessionStore.getState().error).toBeNull();
+  expect(localImageUrls(`user-${prompt.clientMessageId}`)).toBeUndefined();
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith(bubbleUrl);
+});
+
+it("切换已挂载的 composer 后，撤回回执只更新发起会话的草稿，不抢焦点", () => {
+  const { composer, withdraw } = sessionHarness();
+  const { rerender } = render(composer());
+  const outside = document.createElement("button");
+  document.body.append(outside);
+  try {
+    withdraw("user-c2", { text: "回到 s1", imageCount: 0 }, () => {
+      act(() => useSessionStore.setState({ visibleId: "s2" }));
+      rerender(composer("s2"));
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "s2 草稿" } });
+      outside.focus();
+    });
+    expect(screen.getByRole("textbox")).toHaveValue("s2 草稿");
+    expect(outside).toHaveFocus();
+    expect(localStorage.getItem("m-pi:draft:s1")).toBe("回到 s1");
+  } finally {
+    outside.remove();
+  }
+});
+
+it("虚拟行滚出窗口后大图仍可用且可用 Esc 关闭", async () => {
+  const entries: ChatEntry[] = [imageEntry(), ...Array.from({ length: 239 }, (_, index): ChatEntry => ({
+    type: "user", id: `user-scroll-${index}`, text: `消息 ${index}`,
+  }))];
+  const clientHeight = vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.testid === "chat-scroll" ? 400 : 0;
+  });
+  const offsetHeight = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(96);
+  try {
+    render(<ChatView sessionId="s1" expectedSessionId="s1" entries={entries} />);
+    const feed = screen.getByTestId("chat-scroll");
+    fireEvent.scroll(feed, { target: { scrollTop: 0 } });
+    fireEvent.click(await screen.findByRole("button", { name: "图片 1" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    fireEvent.scroll(feed, { target: { scrollTop: 12_000 } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "图片 1" })).not.toBeInTheDocument());
+    const dialog = screen.getByRole("dialog");
+    expect(feed).not.toContainElement(dialog);
+    expect(within(dialog).getByRole("img")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  } finally {
+    offsetHeight.mockRestore();
+    clientHeight.mockRestore();
+  }
+});
+
+it("纯图消息无图片来源时，显示图片数量占位", () => {
+  const entry = { ...queuedImage(""), id: "user-unavailable" };
+  render(<ChatView sessionId="s1" expectedSessionId="s1" entries={[entry]} />);
+  expect(screen.getByText("含 1 张图片")).toBeInTheDocument();
+});
+
+it("排队接受后清除已提交内容，回读可用后释放气泡 URL，已打开的大图仍可用", async () => {
+  const { composer, receive, sent } = sessionHarness();
+  const { rerender } = render(composer());
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "排队图片" } });
+  fireEvent.paste(input, { clipboardData: { files: [new File(["gif"], "test.gif", { type: "image/gif" })] } });
+  await screen.findByAltText("已添加的图片");
+  fireEvent.click(screen.getByRole("button", { name: "排队发送" }));
+  await waitFor(() => expect(sent.some((message) => message.type === "prompt")).toBe(true));
+  expect(input).toHaveValue("排队图片");
+  const prompt = sent.find((message) => message.type === "prompt")!;
+  const entry = { ...queuedImage("排队图片"), id: `user-${prompt.clientMessageId}` };
+  receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{ op: "entry.upsert", entry }] });
+  await waitFor(() => expect(input).toHaveValue(""));
+  expect(screen.queryByAltText("已添加的图片")).not.toBeInTheDocument();
+  const chat = (message: ChatEntry) => <ChatView sessionId="s1" expectedSessionId="s1" entries={[message]} />;
+  rerender(chat(entry));
+  const bubbleUrl = localImageUrls(entry.id)![0];
+  expect(screen.getByRole("img")).toHaveAttribute("src", bubbleUrl);
+  fireEvent.click(screen.getByRole("button", { name: "图片 1" }));
+  const dialog = screen.getByRole("dialog");
+  const lightboxUrl = within(dialog).getByRole("img").getAttribute("src");
+  expect(lightboxUrl).toMatch(/^blob:/);
+  expect(lightboxUrl).not.toBe(bubbleUrl);
+  const confirmed = { ...entry, queued: false, imageRef: "persisted" };
+  receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 2, revision: 3, ops: [{ op: "entry.upsert", entry: confirmed }] });
+  rerender(chat(confirmed));
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith(bubbleUrl);
+  expect(localImageUrls(entry.id)).toBeUndefined();
+  expect(screen.getByRole("button", { name: "图片 1" }).querySelector("img")).toHaveAttribute("src", "/api/sessions/s1/images/persisted/0");
+  expect(within(dialog).getByRole("img")).toHaveAttribute("src", lightboxUrl);
+  expect(URL.revokeObjectURL).not.toHaveBeenCalledWith(lightboxUrl);
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith(lightboxUrl);
+});
+
+it("HTTP 图片加载失败时显示图片数量占位", () => {
+  render(<ChatView sessionId="s1" expectedSessionId="s1" entries={[{ ...imageEntry(), text: "" }]} />);
+  fireEvent.error(screen.getByRole("img"));
+  expect(screen.getByText("含 1 张图片")).toBeInTheDocument();
+  expect(screen.queryByRole("img")).not.toBeInTheDocument();
 });

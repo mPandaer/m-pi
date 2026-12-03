@@ -199,7 +199,8 @@ interface ChatEntry {
 ### store（`store/session.ts`）
 
 - `sendMessage(text, images, send)`：空闲/运行两条路径；运行中默认发 `send: "queue"`。
-- `withdrawQueued(entryId)`、`promoteQueued(entryId)`：发对应消息，等回执正确处理（401/离线时提示，不乐观删本地条目）。
+- 排队提交在匹配条目通过补丁或快照确认后清理草稿。拒绝沿用 `error`，用 `requestId: clientMessageId` 关联原提交，并在对应输入区提示。
+- `withdrawQueued(entryId)`、`promoteQueued(entryId)`：按 `requestId` 和 `sessionId` 匹配回执。离线或写入失败时提示未发送，写入后断线或超时则提示结果未知。撤回回填和焦点均按发起会话处理。
 - 排队条目直接来自快照/补丁，store 不另存队列。
 
 ## 评审问题与处理

@@ -9,8 +9,10 @@ import {
   setChatDisclosure,
   subscribeChatDisclosure,
 } from "../lib/chat-disclosure.js";
+import { localImageBlobs } from "../lib/session-images.js";
+import { ImageLightbox } from "./ImageLightbox.js";
 import { projectChatRows } from "../lib/chat-rows.js";
-import type { StopStatus } from "../store/session.js";
+import type { PromptSubmission, StopStatus } from "../store/session.js";
 import { ChatRowView } from "./ChatEntryView.js";
 import { Composer } from "./Composer.js";
 import { PathFloat } from "./PathFloat.js";
@@ -31,8 +33,8 @@ export interface ChatViewProps {
   onOpenPath?: (path: string) => void;
   /** 会话状态；未传入时按空闲处理。 */
   status?: SessionStatus;
-  /** 传入时在底部渲染输入区；返回 false 表示消息未真正发出，成功返回乐观条目 id。 */
-  onSend?: (text: string, images?: ImageInput[], send?: PromptSendMode) => string | false | void;
+  /** 传入时渲染底部输入区，排队提交等待权威确认。 */
+  onSend?: (text: string, images?: ImageInput[], send?: PromptSendMode, blobs?: readonly Blob[]) => PromptSubmission | void;
   onStop?: () => void;
   /** 立即发送一条排队消息。 */
   onPromote?: (entryId: string) => void;
@@ -75,6 +77,13 @@ export function ChatView({
   onWithdraw,
 }: ChatViewProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
+  const [openImage, setOpenImage] = useState<{ sessionId: string; source: string | Blob; alt: string } | null>(null);
+  const closeImage = useCallback(() => setOpenImage(null), []);
+  const handleOpenImage = useCallback((entryId: string, index: number, src: string) => {
+    const source = src.startsWith("blob:") ? localImageBlobs(entryId)?.[index] ?? src : src;
+    setOpenImage({ sessionId, source, alt: `图片 ${index + 1}` });
+  }, [sessionId]);
+  useLayoutEffect(closeImage, [sessionId, expectedSessionId, closeImage]);
   // 展开选择按会话与稳定条目 id 存在内存里：流式更新、虚拟行重挂、切换会话
   // 再返回（AppShell 会把 ChatView 移出树）都不丢。
   const expanded = useSyncExternalStore(
@@ -172,10 +181,10 @@ export function ChatView({
   // 也不要把旧快照挂到新会话头下面。hooks 必须始终调用，故在声明后返回。
   if (!snapshotMatches) return null;
 
-  function handleSend(text: string, images?: ImageInput[], send?: PromptSendMode): string | false | void {
+  function handleSend(text: string, images?: ImageInput[], send?: PromptSendMode, blobs?: readonly Blob[]): PromptSubmission | void {
     // 发送新消息后恢复贴底（即使此前用户上滚）。
     scrollToBottom();
-    return onSend?.(text, images, send);
+    return onSend?.(text, images, send, blobs);
   }
 
   const empty = all.length === 0;
@@ -198,6 +207,7 @@ export function ChatView({
                 isTouchScrolling={isTouchScrolling}
                 controllerRef={virtualRef}
                 onOpenPath={handleOpenPath}
+                onOpenImage={handleOpenImage}
                 onContentResize={contentResized}
                 onWindowChange={windowChanged}
                 {...(onPromote === undefined ? {} : { onPromote })}
@@ -217,6 +227,7 @@ export function ChatView({
                       expanded={expanded}
                       onToggle={toggleRow}
                       onOpenPath={handleOpenPath}
+                      onOpenImage={handleOpenImage}
                       {...(onPromote === undefined ? {} : { onPromote })}
                       {...(onWithdraw === undefined ? {} : { onWithdraw })}
                     />
@@ -284,6 +295,9 @@ export function ChatView({
         </div>
       )}
 
+      {openImage?.sessionId === sessionId ? (
+        <ImageLightbox source={openImage.source} alt={openImage.alt} onClose={closeImage} />
+      ) : null}
       {openPath !== null ? <PathFloat path={openPath} onClose={() => setOpenPath(null)} /> : null}
     </div>
   );

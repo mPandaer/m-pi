@@ -65,7 +65,7 @@ function nextAttachmentId(): string {
   return `att-${Date.now()}-${attachmentCounter}`;
 }
 
-function makeAttachment(blob: Blob, mimeType: ImageMimeType): Attachment {
+export function makeAttachment(blob: Blob, mimeType: ImageMimeType): Attachment {
   return {
     id: nextAttachmentId(),
     blob,

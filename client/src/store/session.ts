@@ -14,6 +14,7 @@ import type { PatchFrame, PromptSendMode, ServerMessage } from "@shared/ws.js";
 import { fetchModelState } from "../lib/api.js";
 import { migrateChatRebuild } from "../lib/chat-rebuild.js";
 import { mergeDraft } from "../lib/draft.js";
+import { forgetLocalImages, localImageBlobs, localImageUrls, releaseLocalImageUrls, rememberLocalImages } from "../lib/session-images.js";
 import {
   createSessionSocket,
   type ConnectionStatus,
@@ -46,6 +47,8 @@ export interface SessionStore {
   error: string | null;
   pendingPromptUnknown: boolean;
   commandResult: CommandResultState | null;
+  queueFeedback: Map<string, QueueFeedback[]>;
+  takeQueueFeedback(sessionId: string): QueueFeedback[];
   /**
    * 当前可见会话待确认的停止；`null` 表示没有。它是 `stopRequests` 的投影。
    * 断线或视图未同步时为 `unknown`，同步后按同一轮的服务器状态清理。
@@ -60,9 +63,9 @@ export interface SessionStore {
   subscribe(sessionId: string): void;
   /** 把一个会话加入热集合（LRU，最多 5 个），并向服务端同步 watch。 */
   touchHot(sessionId: string): void;
-  /** 返回 false 表示消息未发出；成功返回乐观条目 id（`user-<clientMessageId>`）。异步准备的消息须绑定原会话。 */
-  sendMessage(text: string, images?: ImageInput[], send?: PromptSendMode): string | false;
-  /** 撤回一条排队消息；回执到达后把文字回填到草稿并聚焦输入框。 */
+  /** 排队提交等待条目同步或拒绝，直发保持现有语义。 */
+  sendMessage(text: string, images?: ImageInput[], send?: PromptSendMode, blobs?: readonly Blob[]): PromptSubmission;
+  /** 撤回后合并会话草稿，并将附件和提示交给该会话的输入区。 */
   withdrawQueued(entryId: string): void;
   /** 立即发送一条排队消息（运行中会先停止当前轮）。 */
   promoteQueued(entryId: string): void;
@@ -218,10 +221,25 @@ interface PendingModelRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
+export const QUEUE_REQUEST_TIMEOUT_MS = 15_000;
+
+export type PromptSubmission = string | false | Promise<string | null>;
+
+export type QueueFeedback =
+  | { notice: string }
+  | { blobs: readonly Blob[]; imageCount: number; focus: boolean };
+
 interface PendingQueueReceipt {
   sessionId: string;
-  entryId: string;
   kind: "withdraw" | "promote";
+  blobs: readonly Blob[];
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface PendingQueuePrompt {
+  sessionId: string;
+  resolve(error: string | null): void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 function newClientMessageId(): string {
@@ -233,13 +251,6 @@ function newClientMessageId(): string {
     // 非安全上下文没有 randomUUID，退回时间戳 + 随机数。
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-/** 把焦点还给当前可见的输入框；撤回回填后光标落在合并后的草稿末尾。 */
-function focusComposerInput(): void {
-  if (typeof document === "undefined") return;
-  const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="输入消息"]');
-  input?.focus();
 }
 
 /** 视图里最后一个已发布的停止轮次；服务器把本轮标成 stopping 后的权威依据。 */
@@ -269,11 +280,87 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
   let socket: SessionSocket | null = null;
   let pendingPromptAt: number | null = null;
-  const pendingCommands = new Map<string, string>();
+  const pendingCommands = new Map<string, { name: string; sessionId: string }>();
   const pendingModelRequests = new Map<string, PendingModelRequest>();
   const pendingQueueReceipts = new Map<string, PendingQueueReceipt>();
+  const pendingQueuePrompts = new Map<string, PendingQueuePrompt>();
+  const localImageEntries = new Map<string, string>();
 
   return create<SessionStore>()((set, get) => {
+    function addQueueFeedback(sessionId: string, feedback: QueueFeedback): void {
+      const queueFeedback = new Map(get().queueFeedback);
+      queueFeedback.set(sessionId, [...(queueFeedback.get(sessionId) ?? []), feedback]);
+      set({ queueFeedback });
+    }
+
+    function forgetPromptImages(entryId: string): void {
+      localImageEntries.delete(entryId);
+      forgetLocalImages(entryId);
+    }
+
+    function finishQueuePrompt(requestId: string, error: string | null): void {
+      const pending = pendingQueuePrompts.get(requestId);
+      if (pending === undefined) return;
+      pendingQueuePrompts.delete(requestId);
+      clearTimeout(pending.timer);
+      if (error !== null) forgetPromptImages(`user-${requestId}`);
+      pending.resolve(error);
+    }
+
+    function takeQueueReceipt(requestId: string): PendingQueueReceipt | undefined {
+      const pending = pendingQueueReceipts.get(requestId);
+      if (pending !== undefined) {
+        pendingQueueReceipts.delete(requestId);
+        clearTimeout(pending.timer);
+      }
+      return pending;
+    }
+
+    function retireQueueRequests(): void {
+      for (const [requestId, pending] of pendingQueueReceipts) {
+        takeQueueReceipt(requestId);
+        addQueueFeedback(pending.sessionId, { notice: "连接已断开，排队操作结果未知" });
+      }
+      for (const requestId of pendingQueuePrompts.keys()) {
+        finishQueuePrompt(requestId, "连接已断开，排队发送结果未知");
+      }
+    }
+
+    function requestQueueAction(kind: PendingQueueReceipt["kind"], entryId: string): void {
+      const { visibleId: sessionId, connection, views } = get();
+      if (sessionId === null) return;
+      if (connection !== "open" || views.get(sessionId)?.status !== "synced") {
+        addQueueFeedback(sessionId, { notice: "连接不可用，排队操作未发送" });
+        return;
+      }
+      const requestId = `queue-${newClientMessageId()}`;
+      const timer = setTimeout(() => {
+        takeQueueReceipt(requestId);
+        addQueueFeedback(sessionId, { notice: "等待排队操作回执超时，结果未知" });
+      }, QUEUE_REQUEST_TIMEOUT_MS);
+      // 删除气泡的补丁可能先于回执到达，单独保留 Blob 直至本次撤回结束。
+      const blobs = kind === "withdraw" ? localImageBlobs(entryId) ?? [] : [];
+      pendingQueueReceipts.set(requestId, { sessionId, kind, blobs, timer });
+      if (!getSocket().send({ type: `queue.${kind}`, sessionId, entryId, requestId })) {
+        takeQueueReceipt(requestId);
+        addQueueFeedback(sessionId, { notice: "连接不可用，排队操作未发送" });
+      }
+    }
+
+    function confirmPromptEntry(sessionId: string, entry: ChatEntry): void {
+      if (entry.type !== "user" || !entry.id.startsWith("user-")) return;
+      const requestId = entry.id.slice(5);
+      if (pendingQueuePrompts.get(requestId)?.sessionId === sessionId) finishQueuePrompt(requestId, null);
+      // imageRef 由权威视图提供。队列中的图片仍需要本地副本来撤回。
+      if (localImageEntries.get(entry.id) !== sessionId) return;
+      if (!entry.queued && entry.imageRef !== undefined) {
+        forgetPromptImages(entry.id);
+      } else if (localImageUrls(entry.id) === undefined) {
+        const blobs = localImageBlobs(entry.id);
+        if (blobs !== undefined) rememberLocalImages(entry.id, blobs);
+      }
+    }
+
     function applyConnectionStatus(status: ConnectionStatus): void {
       const pending = pendingPromptAt !== null;
       const previous = get().connection;
@@ -283,7 +370,10 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           status === "reconnecting" && pending ? true : state.pendingPromptUnknown,
       }));
       // 已建立的连接断开后缓存视图仍在，但在服务器再次确认之前不能操作，停止结果也未知。
-      if (previous === "open" && status !== "open") markViewsUnconfirmed();
+      if (previous === "open" && status !== "open") {
+        markViewsUnconfirmed();
+        retireQueueRequests();
+      }
       if (status !== "open" && get().stopRequests.size > 0) {
         setStopRequests((next) => {
           for (const [id, pendingStop] of next) {
@@ -509,9 +599,19 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       error: null,
       pendingPromptUnknown: false,
       commandResult: null,
+      queueFeedback: new Map(),
       stopRequest: null,
       stopRequests: new Map(),
       modelStates: new Map(),
+
+      takeQueueFeedback(sessionId) {
+        const feedback = get().queueFeedback.get(sessionId);
+        if (feedback === undefined) return [];
+        const queueFeedback = new Map(get().queueFeedback);
+        queueFeedback.delete(sessionId);
+        set({ queueFeedback });
+        return feedback;
+      },
 
       connect() {
         if (get().connection === "taken-over") return;
@@ -529,6 +629,11 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           case "snapshot": {
             const view = viewFromSnapshot(snapshotOf(message));
             clearPendingPrompt();
+            for (const entry of view.entries) confirmPromptEntry(view.sessionId, entry);
+            for (const [entryId, sessionId] of localImageEntries) {
+              if (sessionId === view.sessionId && !view.entriesById.has(entryId)
+                && !pendingQueuePrompts.has(entryId.slice(5))) forgetPromptImages(entryId);
+            }
             const views = new Map(get().views);
             const previous = views.get(view.sessionId);
             if (previous !== undefined) {
@@ -550,6 +655,15 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
               return;
             }
             const result = applyPatch(existing, message);
+            if (result !== "resync") {
+              for (const op of message.ops) {
+                if (op.op === "entry.upsert" || op.op === "entry.finalize" || op.op === "entry.replace") {
+                  confirmPromptEntry(message.sessionId, op.entry);
+                } else if (op.op === "entry.remove" && localImageEntries.get(op.id) === message.sessionId) {
+                  forgetPromptImages(op.id);
+                }
+              }
+            }
             updateViews({ ...existing, lastUsedAt: Date.now() });
             useAppStore.getState().setNeedsAction(existing.sessionId, existing.state.needsAction);
             reconcileStop(existing);
@@ -612,7 +726,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
           case "error": {
             if (message.code === "taken-over") {
-              set({ connection: "taken-over" });
+              applyConnectionStatus("taken-over");
               return;
             }
             if (message.code === "protocol-mismatch") {
@@ -622,6 +736,27 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
             if (message.requestId !== undefined
               && rejectModelRequest(message.requestId, new Error(message.message))) {
               return;
+            }
+            if (message.requestId?.startsWith("queue-")) {
+              const pending = pendingQueueReceipts.get(message.requestId);
+              if (pending !== undefined && pending.sessionId === message.sessionId) {
+                takeQueueReceipt(message.requestId);
+                addQueueFeedback(pending.sessionId, { notice: message.message });
+              }
+              return;
+            }
+            if (message.requestId?.startsWith("prompt-queue-")) {
+              const pending = pendingQueuePrompts.get(message.requestId);
+              if (pending !== undefined && pending.sessionId === message.sessionId) {
+                finishQueuePrompt(message.requestId, message.message);
+              }
+              return;
+            }
+            if (message.requestId?.startsWith("prompt-")) {
+              const entryId = `user-${message.requestId}`;
+              if (message.sessionId !== undefined && localImageEntries.get(entryId) === message.sessionId) {
+                forgetPromptImages(entryId);
+              }
             }
             if (message.code === "session-not-found" && message.sessionId !== undefined) {
               // hub 把所有 open 失败都转成这个 code；只有这两条表示草稿不能再打开。
@@ -652,32 +787,29 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           }
 
           case "commandResult": {
-            const name = pendingCommands.get(message.requestId) ?? null;
-            pendingCommands.delete(message.requestId);
-            const receipt = pendingQueueReceipts.get(message.requestId);
-            pendingQueueReceipts.delete(message.requestId);
-            if (receipt !== undefined) {
-              if (receipt.kind === "withdraw" && message.ok) {
-                const data = message.data as { text?: unknown } | null | undefined;
-                const text = typeof data?.text === "string" ? data.text : "";
-                mergeDraft(receipt.sessionId, text);
-                focusComposerInput();
+            if (message.requestId.startsWith("queue-")) {
+              const receipt = pendingQueueReceipts.get(message.requestId);
+              if (receipt === undefined || receipt.sessionId !== message.sessionId) return;
+              takeQueueReceipt(message.requestId);
+              if (!message.ok) {
+                addQueueFeedback(receipt.sessionId, { notice: message.error ?? "排队操作失败" });
+              } else if (receipt.kind === "withdraw") {
+                const data = message.data as { text?: unknown; imageCount?: unknown } | null | undefined;
+                mergeDraft(receipt.sessionId, typeof data?.text === "string" ? data.text : "");
+                const imageCount = typeof data?.imageCount === "number" ? data.imageCount : 0;
+                addQueueFeedback(receipt.sessionId, {
+                  imageCount, blobs: receipt.blobs.slice(0, imageCount), focus: get().visibleId === receipt.sessionId,
+                });
               }
-              set({
-                commandResult: {
-                  requestId: message.requestId,
-                  name: receipt.kind === "withdraw" ? "queue.withdraw" : "queue.promote",
-                  ok: message.ok,
-                  data: message.data,
-                  error: message.error ?? null,
-                },
-              });
               return;
             }
+            const command = pendingCommands.get(message.requestId);
+            if (command === undefined || command.sessionId !== message.sessionId) return;
+            pendingCommands.delete(message.requestId);
             set({
               commandResult: {
                 requestId: message.requestId,
-                name,
+                name: command.name,
                 ok: message.ok,
                 data: message.data,
                 error: message.error ?? null,
@@ -722,13 +854,19 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           const idle = pool.filter((id) => views.get(id)?.state.status !== "running");
           const victim = (idle.length > 0 ? idle : pool)[0]!;
           hot.splice(hot.indexOf(victim), 1);
+          const view = views.get(victim);
+          for (const [entryId, owner] of localImageEntries) {
+            if (owner !== victim || pendingQueuePrompts.has(entryId.slice(5))) continue;
+            if (view?.entriesById.get(entryId)?.queued === true) releaseLocalImageUrls(entryId);
+            else forgetPromptImages(entryId);
+          }
           views.delete(victim);
         }
         startTransition(() => set({ hot, views }));
         sendWatch();
       },
 
-      sendMessage(text, images, send) {
+      sendMessage(text, images, send, blobs) {
         const sessionId = get().visibleId;
         if (sessionId === null) return false;
         if (get().connection !== "open" || useAppStore.getState().creatingSession) return false;
@@ -738,7 +876,21 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         // 只有本会话待确认的停止会拦住发送，其他会话的停止与它无关。
         if (get().stopRequests.has(sessionId)) return false;
         if (!validateImageInputs(images).ok) return false;
-        const clientMessageId = newClientMessageId();
+        const clientMessageId = `prompt-${send === "queue" ? "queue-" : ""}${newClientMessageId()}`;
+        const entryId = `user-${clientMessageId}`;
+        let confirmation: Promise<string | null> | undefined;
+        if (send === "queue") {
+          confirmation = new Promise((resolve) => {
+            const timer = setTimeout(() => {
+              finishQueuePrompt(clientMessageId, "等待排队发送确认超时，结果未知");
+            }, QUEUE_REQUEST_TIMEOUT_MS);
+            pendingQueuePrompts.set(clientMessageId, { sessionId, resolve, timer });
+          });
+        }
+        if (blobs !== undefined && blobs.length > 0) {
+          rememberLocalImages(entryId, blobs);
+          localImageEntries.set(entryId, sessionId);
+        }
         const sent = getSocket().send({
           type: "prompt",
           sessionId,
@@ -747,27 +899,23 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           ...(images === undefined || images.length === 0 ? {} : { images }),
           ...(send === undefined ? {} : { send }),
         });
-        if (sent) {
-          pendingPromptAt = Date.now();
-          set({ pendingPromptUnknown: false });
+        if (!sent) {
+          finishQueuePrompt(clientMessageId, "未连接，消息未发送");
+          forgetPromptImages(entryId);
+          return false;
         }
-        return sent ? `user-${clientMessageId}` : false;
+        if (confirmation !== undefined) return confirmation;
+        pendingPromptAt = Date.now();
+        set({ pendingPromptUnknown: false });
+        return entryId;
       },
 
       withdrawQueued(entryId) {
-        const sessionId = get().visibleId;
-        if (sessionId === null || get().connection !== "open") return;
-        const requestId = newClientMessageId();
-        pendingQueueReceipts.set(requestId, { sessionId, entryId, kind: "withdraw" });
-        getSocket().send({ type: "queue.withdraw", sessionId, entryId, requestId });
+        requestQueueAction("withdraw", entryId);
       },
 
       promoteQueued(entryId) {
-        const sessionId = get().visibleId;
-        if (sessionId === null || get().connection !== "open") return;
-        const requestId = newClientMessageId();
-        pendingQueueReceipts.set(requestId, { sessionId, entryId, kind: "promote" });
-        getSocket().send({ type: "queue.promote", sessionId, entryId, requestId });
+        requestQueueAction("promote", entryId);
       },
 
       abort() {
@@ -822,7 +970,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         const sessionId = get().visibleId ?? null;
         if (sessionId === null) return;
         const requestId = nextCommandRequestId();
-        pendingCommands.set(requestId, name);
+        pendingCommands.set(requestId, { name, sessionId });
         getSocket().send({
           type: "runCommand",
           sessionId,
@@ -850,6 +998,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       reconnect() {
         const client = getSocket();
         client.close();
+        retireQueueRequests();
         pendingPromptAt = null;
         set({ connection: "connecting", protocol: "connecting", error: null, pendingPromptUnknown: false });
         client.connect();
@@ -858,7 +1007,8 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       disconnect() {
         pendingPromptAt = null;
         pendingCommands.clear();
-        pendingQueueReceipts.clear();
+        retireQueueRequests();
+        for (const entryId of localImageEntries.keys()) forgetPromptImages(entryId);
         for (const pending of pendingModelRequests.values()) {
           clearTimeout(pending.timer);
           pending.reject(new Error("连接已断开"));
@@ -879,6 +1029,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           error: null,
           pendingPromptUnknown: false,
           commandResult: null,
+          queueFeedback: new Map(),
           stopRequest: null,
           stopRequests: new Map(),
           modelStates: new Map(),

@@ -484,7 +484,7 @@ it("同批图片逆序压缩完成时，缩略图和发送仍按导入顺序", a
   expect(onSend).toHaveBeenCalledExactlyOnceWith("", [
     { mimeType: "image/png", data: "MQ==" },
     { mimeType: "image/png", data: "Mg==" },
-  ]);
+  ], undefined, [firstPage, secondPage]);
   expect(previews).toEqual(["blob:test-page-1.png", "blob:test-page-2.png"]);
 });
 
@@ -521,7 +521,7 @@ it("编码期间锁定重复提交，原图发送成功后保留新增附件", a
   await waitFor(() => expect(screen.getAllByAltText("已添加的图片")).toHaveLength(2));
   await act(async () => bytes.resolve(new Uint8Array([1]).buffer));
 
-  expect(onSend).toHaveBeenCalledExactlyOnceWith("原始文字", [{ mimeType: "image/png", data: "AQ==" }]);
+  expect(onSend).toHaveBeenCalledExactlyOnceWith("原始文字", [{ mimeType: "image/png", data: "AQ==" }], undefined, [expect.any(Blob)]);
   expect(screen.getByAltText("已添加的图片")).toHaveAttribute("src", "blob:test-later.png");
   expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:test-sending.png");
 });
@@ -616,7 +616,7 @@ it.each([
   fireEvent.change(textarea, { target: { value: prompt } });
   await act(async () => { fireEvent.keyDown(textarea, { key: "Enter" }); });
 
-  expect(onSend).toHaveBeenCalledExactlyOnceWith(prompt, [{ mimeType: "image/png", data: "MQ==" }]);
+  expect(onSend).toHaveBeenCalledExactlyOnceWith(prompt, [{ mimeType: "image/png", data: "MQ==" }], undefined, [expect.any(Blob)]);
   expect(onRunCommand).not.toHaveBeenCalled();
   expect(textarea.value).toBe("");
   expect(screen.queryByAltText("已添加的图片")).not.toBeInTheDocument();

@@ -1,13 +1,21 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { createPortal } from "react-dom";
 
 export interface ImageLightboxProps {
-  src: string;
+  source: string | Blob;
   alt: string;
   onClose(): void;
 }
 
 /** 图片大图浮层：Esc 关闭、点击背景关闭，复用 PathFloat 的固定遮罩样式。 */
-export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
+export function ImageLightbox({ source, alt, onClose }: ImageLightboxProps) {
+  const [objectUrl, setObjectUrl] = useState<string>();
+  useLayoutEffect(() => {
+    if (typeof source === "string") return;
+    const url = URL.createObjectURL(source);
+    setObjectUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [source]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -16,7 +24,7 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
-  return (
+  return createPortal(
     <div
       role="presentation"
       onClick={onClose}
@@ -30,11 +38,12 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
         className="max-h-full max-w-full"
       >
         <img
-          src={src}
+          src={typeof source === "string" ? source : objectUrl}
           alt={alt}
           className="max-h-full max-w-full rounded-lg object-contain"
         />
       </figure>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -4,7 +4,7 @@ import type { ChatEntry } from "@shared/session.js";
 import type { ChatRow } from "../lib/chat-rows.js";
 import { imageSrcs } from "../lib/session-images.js";
 import { CopyButton } from "./CopyButton.js";
-import { ImageLightbox } from "./ImageLightbox.js";
+
 import { Markdown } from "./Markdown.js";
 import { ProcessEntryDetail, ProcessSummary } from "./ProcessSummary.js";
 import { ToolCard } from "./ToolCard.js";
@@ -13,6 +13,7 @@ export interface ChatEntryViewProps {
   entry: ChatEntry;
   sessionId: string;
   onOpenPath?: (path: string) => void;
+  onOpenImage?: (entryId: string, index: number, src: string) => void;
   /** 思考已归入执行过程时，正文里不再重复展示。 */
   showThinking?: boolean;
   /** 工具卡的展开选择；传入后由外部保存。 */
@@ -24,15 +25,18 @@ export interface ChatEntryViewProps {
   onWithdraw?: (entryId: string) => void;
 }
 
-function UserBubble({ sessionId, entry, onPromote, onWithdraw }: {
+function UserBubble({ sessionId, entry, onPromote, onWithdraw, onOpenImage }: {
   sessionId: string;
   entry: ChatEntry;
   onPromote?: (entryId: string) => void;
   onWithdraw?: (entryId: string) => void;
+  onOpenImage?: ChatEntryViewProps["onOpenImage"];
 }) {
-  const [lightbox, setLightbox] = useState<number | null>(null);
+  const [failedSources, setFailedSources] = useState<ReadonlySet<string>>(() => new Set());
   const queued = entry.queued === true;
   const srcs = imageSrcs(sessionId, entry);
+  const imageCount = entry.images?.length ?? 0;
+  const hasImages = srcs.some((src) => !failedSources.has(src));
   return (
     <article
       className={
@@ -68,17 +72,22 @@ function UserBubble({ sessionId, entry, onPromote, onWithdraw }: {
           </div>
         </div>
       ) : null}
-      {srcs.length === 0 ? null : (
+      {imageCount === 0 ? null : !hasImages ? (
+        <div className="text-xs text-[var(--mpi-muted)]">含 {imageCount} 张图片</div>
+      ) : (
         <div className={`mb-1 flex gap-1 ${srcs.length > 1 ? "flex-wrap" : ""}`}>
-          {srcs.map((src, index) => (
+          {srcs.map((src, index) => failedSources.has(src) ? (
+            <span key={index} className="text-xs text-[var(--mpi-muted)]">图片 {index + 1} 不可用</span>
+          ) : (
             <button
               key={index}
               type="button"
-              onClick={() => setLightbox(index)}
+              onClick={() => onOpenImage?.(entry.id, index, src)}
               className="rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--mpi-focus)]"
             >
               <img
                 src={src}
+                onError={() => setFailedSources((failed) => new Set([...failed, src]))}
                 alt={`图片 ${index + 1}`}
                 className="max-w-[180px] rounded object-contain"
               />
@@ -96,13 +105,6 @@ function UserBubble({ sessionId, entry, onPromote, onWithdraw }: {
       >
         <CopyButton text={entry.text} label="复制消息" />
       </div>
-      {lightbox === null ? null : (
-        <ImageLightbox
-          src={srcs[lightbox]}
-          alt={`图片 ${lightbox + 1}`}
-          onClose={() => setLightbox(null)}
-        />
-      )}
     </article>
   );
 }
@@ -111,6 +113,7 @@ export const ChatEntryView = memo(function ChatEntryView({
   entry,
   sessionId,
   onOpenPath,
+  onOpenImage,
   showThinking = true,
   toolExpanded,
   onToolToggle,
@@ -119,7 +122,7 @@ export const ChatEntryView = memo(function ChatEntryView({
 }: ChatEntryViewProps) {
   switch (entry.type) {
     case "user":
-      return <UserBubble sessionId={sessionId} entry={entry} onPromote={onPromote} onWithdraw={onWithdraw} />;
+      return <UserBubble sessionId={sessionId} entry={entry} onOpenImage={onOpenImage} onPromote={onPromote} onWithdraw={onWithdraw} />;
 
     case "assistant":
       return (
@@ -184,6 +187,7 @@ export interface ChatRowViewProps {
   /** 保存展开选择：参数是要切换的行/条目 id 与目标状态。 */
   onToggle(id: string, open: boolean): void;
   onOpenPath?: (path: string) => void;
+  onOpenImage?: (entryId: string, index: number, src: string) => void;
   /** 立即发送一条排队消息。 */
   onPromote?: (entryId: string) => void;
   /** 撤回一条排队消息。 */
@@ -191,7 +195,7 @@ export interface ChatRowViewProps {
 }
 
 /** 渲染一行：执行过程摘要、过程子行、运行状态记录，或普通条目。 */
-export function ChatRowView({ row, sessionId, expanded, onToggle, onOpenPath, onPromote, onWithdraw }: ChatRowViewProps) {
+export function ChatRowView({ row, sessionId, expanded, onToggle, onOpenPath, onOpenImage, onPromote, onWithdraw }: ChatRowViewProps) {
   if (row.kind === "process") {
     return <ProcessSummary row={row} onToggle={(open) => onToggle(row.id, open)} />;
   }
@@ -225,6 +229,7 @@ export function ChatRowView({ row, sessionId, expanded, onToggle, onOpenPath, on
       entry={row.entry}
       sessionId={sessionId}
       {...(onOpenPath === undefined ? {} : { onOpenPath })}
+      {...(onOpenImage === undefined ? {} : { onOpenImage })}
       showThinking={row.thinkingInProcess !== true}
       toolExpanded={expanded.has(row.entry.id)}
       onToolToggle={(open) => onToggle(row.entry.id, open)}

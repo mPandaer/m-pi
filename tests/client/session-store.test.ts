@@ -5,7 +5,7 @@ import type { SessionSummary } from "@shared/types.js";
 import type { ClientMessage } from "@shared/ws.js";
 import { useAppStore } from "../../client/src/store/app.js";
 import { chatDisclosureFor, resetChatDisclosure, setChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
-import { createSessionStore, useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
+import { createSessionStore, QUEUE_REQUEST_TIMEOUT_MS, useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
 import type { ConnectionStatus, SessionSocket, SocketHandlers } from "../../client/src/lib/socket.js";
 
 function setStoreView(
@@ -379,7 +379,8 @@ it("图文提交绑定当前可见会话并带上发送方式", () => {
   store.setState({ connection: "open" });
   const images = [{ mimeType: "image/png" as const, data: "AQ==" }];
 
-  expect(store.getState().sendMessage("当前会话图文", images, "queue")).toEqual(expect.any(String));
+  expect(store.getState().sendMessage("当前会话图文", images, "queue")).toBeInstanceOf(Promise);
+  store.getState().disconnect();
   expect(sent).toEqual([expect.objectContaining({ type: "prompt", sessionId: "s2", images, send: "queue" })]);
 });
 
@@ -714,15 +715,12 @@ it.each([false, true])("权威快照使用同会话唯一调用证据迁移展�
   }
 });
 
-it("withdrawQueued 发送 queue.withdraw 且带 requestId，回执写入草稿并聚焦", () => {
+it("withdrawQueued 发送 queue.withdraw 且带 requestId，回执写入对应会话草稿", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);
   setStoreView(store, makeSnapshot(1));
   store.setState({ connection: "open" });
   localStorage.setItem("m-pi:draft:s1", "已有草稿");
-  const input = document.createElement("textarea");
-  input.setAttribute("aria-label", "输入消息");
-  document.body.appendChild(input);
 
   store.getState().withdrawQueued("user-c2");
   const request = sent.find((message) => message.type === "queue.withdraw");
@@ -738,7 +736,7 @@ it("withdrawQueued 发送 queue.withdraw 且带 requestId，回执写入草稿�
   });
 
   expect(localStorage.getItem("m-pi:draft:s1")).toBe("已有草稿\n撤回的文字");
-  expect(document.activeElement).toBe(input);
+  expect(store.getState().takeQueueFeedback("s1")).toEqual([{ imageCount: 1, blobs: [], focus: true }]);
 });
 
 it("撤回回填时草稿为空则直接填入", () => {
@@ -747,9 +745,6 @@ it("撤回回填时草稿为空则直接填入", () => {
   setStoreView(store, makeSnapshot(1));
   store.setState({ connection: "open" });
   localStorage.removeItem("m-pi:draft:s1");
-  const input = document.createElement("textarea");
-  input.setAttribute("aria-label", "输入消息");
-  document.body.appendChild(input);
 
   store.getState().withdrawQueued("user-c2");
   const request = sent.find((message) => message.type === "queue.withdraw");
@@ -780,4 +775,81 @@ it("promoteQueued 发送 queue.promote 且带 requestId", () => {
     entryId: "user-c2",
     requestId: expect.any(String),
   })]);
+  store.getState().disconnect();
+});
+
+
+it("重连后的迟到队列回执不回填草稿，也不覆盖当前应用命令结果", () => {
+  const sent: ClientMessage[] = [];
+  const { store, status } = createStoreWithStatus(sent);
+  setStoreView(store, makeSnapshot(1));
+  store.setState({ connection: "open" });
+  localStorage.removeItem("m-pi:draft:s1");
+  store.getState().withdrawQueued("user-c2");
+  const withdraw = sent.find((message) => message.type === "queue.withdraw")!;
+  status.current?.("reconnecting");
+  expect(store.getState().takeQueueFeedback("s1")).toEqual([{ notice: "连接已断开，排队操作结果未知" }]);
+  status.current?.("open");
+  store.getState().runCommand("/help", "");
+  const command = sent.find((message) => message.type === "runCommand")!;
+  store.getState().handleMessage({ type: "commandResult", sessionId: "s1", requestId: command.requestId, ok: true });
+  const validResult = store.getState().commandResult;
+  store.getState().handleMessage({
+    type: "commandResult", sessionId: "s1", requestId: withdraw.requestId, ok: true,
+    data: { text: "过期回执", imageCount: 0 },
+  });
+  expect(store.getState().commandResult).toBe(validResult);
+  expect(localStorage.getItem("m-pi:draft:s1")).toBeNull();
+});
+
+it.each(["withdrawQueued", "promoteQueued"] as const)("%s 未连接或发送失败时提示且忽略回执", (action) => {
+  const sent: ClientMessage[] = [];
+  const store = createSessionStore({ createSocket: () => ({
+    ...fakeSocket(sent), send(message) { sent.push(message); return false; },
+  }) });
+  setStoreView(store, makeSnapshot(1));
+  store.getState()[action]("user-c2");
+  expect(sent).toHaveLength(0);
+  expect(store.getState().takeQueueFeedback("s1")).toEqual([{ notice: "连接不可用，排队操作未发送" }]);
+  store.setState({ connection: "open" });
+  store.getState()[action]("user-c2");
+  const request = sent.find((message) => message.type === "queue.withdraw" || message.type === "queue.promote")!;
+  expect(store.getState().takeQueueFeedback("s1")).toEqual([{ notice: "连接不可用，排队操作未发送" }]);
+  store.getState().handleMessage({ type: "commandResult", sessionId: "s1", requestId: request.requestId, ok: false });
+  expect(store.getState().commandResult).toBeNull();
+  expect(store.getState().takeQueueFeedback("s1")).toEqual([]);
+});
+
+it("队列操作回执必须匹配会话，已消费和超时的回执都忽略", () => {
+  vi.useFakeTimers();
+  try {
+    const sent: ClientMessage[] = [];
+    const store = createStore(sent);
+    setStoreView(store, makeSnapshot(1));
+    store.setState({ connection: "open" });
+    localStorage.removeItem("m-pi:draft:s1");
+    store.getState().withdrawQueued("user-c2");
+    const request = sent.find((message) => message.type === "queue.withdraw")!;
+    const response = {
+      type: "commandResult" as const, sessionId: "s1", requestId: request.requestId,
+      ok: true, data: { text: "撤回的文字", imageCount: 0 },
+    };
+    store.getState().handleMessage({ ...response, sessionId: "s2" });
+    expect(localStorage.getItem("m-pi:draft:s1")).toBeNull();
+    store.getState().handleMessage(response);
+    store.getState().handleMessage({ ...response, ok: false, error: "重复回执" });
+    expect(localStorage.getItem("m-pi:draft:s1")).toBe("撤回的文字");
+    expect(store.getState().takeQueueFeedback("s1")).toHaveLength(1);
+    expect(store.getState().commandResult).toBeNull();
+    store.getState().promoteQueued("user-c3");
+    const promote = sent.find((message) => message.type === "queue.promote")!;
+    vi.advanceTimersByTime(QUEUE_REQUEST_TIMEOUT_MS);
+    expect(store.getState().takeQueueFeedback("s1")).toEqual([{ notice: "等待排队操作回执超时，结果未知" }]);
+    store.getState().handleMessage({ ...response, ok: false, requestId: promote.requestId });
+    expect(store.getState().takeQueueFeedback("s1")).toEqual([]);
+    expect(store.getState().commandResult).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -275,11 +275,13 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     images: ImageInput[],
     sendMode: PromptSendMode | undefined,
   ): Promise<void> {
+    const request = clientMessageId === undefined ? {} : { requestId: clientMessageId };
     // TUI 独有命令在 RPC 下没有实现，必须拦在 manager.prompt 之前，绝不发给模型。
     if (isTuiOnly(firstToken(text))) {
       send(state, {
         type: "error",
         sessionId,
+        ...request,
         code: "unsupported-command",
         message: "Web 端暂不支持",
       });
@@ -293,6 +295,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
         send(state, {
           type: "error",
           sessionId,
+          ...request,
           code: "unsupported-command",
           message: command.disabledReason,
         });
@@ -306,7 +309,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       });
     } catch (error) {
       if (active !== state) return;
-      send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
+      send(state, { type: "error", sessionId, ...request, code: "internal", message: errorMessage(error) });
     }
   }
 
@@ -811,22 +814,27 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
             sendInvalid(state);
             return;
           }
+          const { sessionId } = message;
+          const clientMessageId = typeof message.clientMessageId === "string" ? message.clientMessageId : undefined;
+          const rejectPrompt = (reason: string) => send(state, {
+            type: "error", code: "invalid-message", sessionId,
+            ...(clientMessageId === undefined ? {} : { requestId: clientMessageId }), message: reason,
+          });
           const sendMode = message.send;
           if (sendMode !== undefined && sendMode !== "auto" && sendMode !== "queue" && sendMode !== "direct") {
-            sendInvalid(state, "发送方式不合法");
+            rejectPrompt("发送方式不合法");
             return;
           }
           const validated = validateImageInputs(message.images);
           if (!validated.ok) {
-            sendInvalid(state, validated.reason);
+            rejectPrompt(validated.reason);
             return;
           }
           if (message.text === "" && validated.images.length === 0) {
-            sendInvalid(state, "消息为空");
+            rejectPrompt("消息为空");
             return;
           }
-          const clientMessageId = typeof message.clientMessageId === "string" ? message.clientMessageId : undefined;
-          void handlePrompt(state, message.sessionId, message.text, clientMessageId, validated.images, sendMode);
+          void handlePrompt(state, sessionId, message.text, clientMessageId, validated.images, sendMode);
           return;
         }
         case "queue.withdraw": {

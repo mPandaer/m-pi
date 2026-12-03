@@ -6,10 +6,9 @@ import { APP_COMMANDS } from "@shared/commands.js";
 import { MAX_IMAGES_PER_MESSAGE } from "@shared/images.js";
 import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
 import { readDraft, writeDraft } from "../lib/draft.js";
-import { attachmentToInput, compressImage, type Attachment } from "../lib/image-attach.js";
-import { rememberLocalImages } from "../lib/session-images.js";
+import { attachmentToInput, compressImage, makeAttachment, type Attachment } from "../lib/image-attach.js";
 import { useAppStore } from "../store/app.js";
-import { useSessionStore, type StopStatus } from "../store/session.js";
+import { useSessionStore, type PromptSubmission, type StopStatus } from "../store/session.js";
 import { CommandPalette } from "./CommandPalette.js";
 import { ContextRing } from "./composer/ContextRing.js";
 import type { ModelAnchor } from "./ModelPicker.js";
@@ -56,8 +55,8 @@ const MAX_TEXTAREA_HEIGHT = 208;
 export interface ComposerProps {
   sessionId: string;
   status: SessionStatus;
-  /** 返回 false 表示消息没有真正发出（如连接未打开），输入、草稿与附件必须保留。成功返回乐观条目 id。 */
-  onSend(text: string, images?: ImageInput[], send?: PromptSendMode): string | false | void;
+  /** 排队发送等权威确认后再清理草稿；false 表示没有写入连接。 */
+  onSend(text: string, images?: ImageInput[], send?: PromptSendMode, blobs?: readonly Blob[]): PromptSubmission | void;
   onStop(): void;
   /** 快照里合并后的命令；缺省只提供应用命令。 */
   commands?: CommandInfo[];
@@ -103,7 +102,7 @@ export function Composer({
   const creatingSession = useAppStore((store) => store.creatingSession);
   const modelState = useSessionStore((store) => store.modelStates.get(sessionId));
   const loadModelStateFromStore = useSessionStore((store) => store.loadModelState);
-  const commandResult = useSessionStore((store) => store.commandResult);
+  const queueFeedback = useSessionStore((store) => store.queueFeedback.get(sessionId));
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -121,7 +120,6 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const chipRef = useRef<HTMLButtonElement | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
-  const withdrawResultRef = useRef<string | null>(null);
   const running = status === "running";
   // 停止请求待确认时不能再发送或重复停止；断线后只能显示结果未知。
   const stopping = stopStatus !== null;
@@ -191,16 +189,29 @@ export function Composer({
     };
   }, [sessionId, modelState, loadModelState, loadModelStateFromStore]);
 
-  // 撤回回填由 store 写入 localStorage；这里把合并后的草稿同步回输入框并聚焦末尾。
-  useEffect(() => {
-    if (commandResult === null || commandResult.name !== "queue.withdraw" || !commandResult.ok) return;
-    if (withdrawResultRef.current === commandResult.requestId) return;
-    withdrawResultRef.current = commandResult.requestId;
-    const draft = readDraft(sessionId);
-    draftRef.current = { text: draft };
-    setText(draft);
-    focusAtEnd();
-  }, [commandResult, sessionId]);
+  useLayoutEffect(() => {
+    const scope = attachmentScope.current;
+    if (queueFeedback === undefined || scope === null) return;
+    for (const feedback of useSessionStore.getState().takeQueueFeedback(sessionId)) {
+      if ("notice" in feedback) {
+        setNotice(feedback.notice);
+        continue;
+      }
+      const draft = readDraft(sessionId);
+      draftRef.current = { text: draft };
+      setText(draft);
+      const restored = feedback.blobs.slice(0, MAX_IMAGES_PER_MESSAGE - scope.slots.length);
+      scope.slots.push(...restored.map((blob) => ({
+        attachment: makeAttachment(blob, blob.type as ImageInput["mimeType"]),
+      })));
+      updateAttachments(scope);
+      const missing = feedback.imageCount - restored.length;
+      if (missing > 0) setNotice(`${missing} 张图片已丢弃`);
+      if (feedback.focus && useSessionStore.getState().visibleId === sessionId) {
+        pendingCaretRef.current = draft.length;
+      }
+    }
+  }, [queueFeedback, sessionId]);
 
   function anchorRect(): ModelAnchor | undefined {
     const element = chipRef.current ?? composerRef.current;
@@ -220,15 +231,15 @@ export function Composer({
     element.style.height = `${Math.min(element.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
   }, [text]);
 
-  // 插入命令后把光标放到末尾（等 DOM 值更新后再设置选区）。
+  // 插入命令或撤回回填后，等 DOM 值更新再设置焦点和光标。
   useLayoutEffect(() => {
     const element = textareaRef.current;
     const caret = pendingCaretRef.current;
-    if (element === null || caret === null) return;
+    if (element === null || caret === null || element.value !== draftRef.current.text) return;
     pendingCaretRef.current = null;
     element.focus();
     element.setSelectionRange(caret, caret);
-  }, [text]);
+  }, [text, queueFeedback]);
 
   function updateText(value: string): void {
     draftRef.current = { text: value };
@@ -353,11 +364,30 @@ export function Composer({
     addFiles(imageFilesFrom(event.dataTransfer.files));
   }
 
-  function submitSend(fn: typeof onSend, text: string, images?: ImageInput[], send?: PromptSendMode): string | false | void {
-    if (send === undefined) {
-      return images === undefined ? fn(text) : fn(text, images);
+  function submitSend(
+    fn: typeof onSend, text: string, images?: ImageInput[], send?: PromptSendMode, blobs?: readonly Blob[],
+  ): PromptSubmission | void {
+    if (blobs !== undefined) return fn(text, images, send, blobs);
+    if (send !== undefined) return fn(text, images, send);
+    return images === undefined ? fn(text) : fn(text, images);
+  }
+
+  function reportSubmissionFailure(scope: AttachmentScope, error: string): void {
+    if (attachmentScope.current === scope) setNotice(error);
+  }
+
+  function setSubmitting(value: boolean): void {
+    sendingRef.current = value;
+    setSending(value);
+  }
+
+  function finishPrompt(scope: AttachmentScope, draft: { text: string }, submittedAttachments: Attachment[]): void {
+    if (attachmentScope.current !== scope) {
+      if (useSessionStore.getState().visibleId !== sessionId && readDraft(sessionId) === draft.text) writeDraft(sessionId, "");
+      return;
     }
-    return fn(text, images, send);
+    removeAttachments(submittedAttachments);
+    if (draftRef.current === draft) finishSend();
   }
 
   function send(): void {
@@ -416,11 +446,20 @@ export function Composer({
             return;
           }
         }
-        if (submitSend(onSend, promptText, undefined, sendMode) === false) {
+        const draft = draftRef.current;
+        const result = submitSend(onSend, promptText, undefined, sendMode);
+        if (result === false) {
           setNotice("未连接，消息未发送");
-          return;
+        } else if (result instanceof Promise) {
+          setSubmitting(true);
+          void result.then((error) => {
+            if (attachmentScope.current === scope) setSubmitting(false);
+            if (error === null) finishPrompt(scope, draft, []);
+            else reportSubmissionFailure(scope, error);
+          });
+        } else {
+          sent = true;
         }
-        sent = true;
       },
       unsupported: (name) => {
         setNotice(`命令 ${name} 在 Web 端暂不支持`);
@@ -438,8 +477,7 @@ export function Composer({
     }
     const draft = draftRef.current;
     const submittedAttachments = attachmentsRef.current;
-    sendingRef.current = true;
-    setSending(true);
+    setSubmitting(true);
     try {
       let images: ImageInput[];
       try {
@@ -462,22 +500,12 @@ export function Composer({
         setNotice("未连接，消息未发送");
         return;
       }
-      const entryId = submitSend(latest.onSend, text, images, sendMode);
-      if (entryId === false) {
-        setNotice("未连接，消息未发送");
-        return;
-      }
-      if (typeof entryId === "string") {
-        rememberLocalImages(entryId, submittedAttachments.map((attachment) => attachment.blob));
-      }
-      if (attachmentScope.current !== scope) return;
-      removeAttachments(submittedAttachments);
-      if (draftRef.current === draft) finishSend();
+      const result = submitSend(latest.onSend, text, images, sendMode, submittedAttachments.map(({ blob }) => blob));
+      const error = result === false ? "未连接，消息未发送" : result instanceof Promise ? await result : null;
+      if (error === null) finishPrompt(scope, draft, submittedAttachments);
+      else reportSubmissionFailure(scope, error);
     } finally {
-      if (attachmentScope.current === scope) {
-        sendingRef.current = false;
-        setSending(false);
-      }
+      if (attachmentScope.current === scope) setSubmitting(false);
     }
   }
 
