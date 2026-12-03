@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { login, makeTestContext } from "./helpers/app.js";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { insertSession } from "../src/server/repositories/sessions.js";
+import { findPersistedUserImages } from "../src/server/sessions/image-store.js";
 
 function imageLine(id: string, data: string, mimeType = "image/png"): string {
   return JSON.stringify({
@@ -118,6 +119,43 @@ it("按需读取长历史末尾和追加的图片，支持顶层 content 回退"
     appendFileSync(file, `${imageLine("new", "BAUG")}\n`);
     expect((await get("new")).rawPayload).toEqual(Buffer.from("BAUG", "base64"));
     expect((await get("u1")).rawPayload).toEqual(Buffer.from("AAAA", "base64"));
+  } finally {
+    await ctx.close();
+  }
+});
+
+
+it("HTTP 读取没有末尾换行的完整图片记录", async () => {
+  const ctx = makeTestContext();
+  try {
+    seed(ctx);
+    const file = join(ctx.dir, "s1.jsonl");
+    // 最后一条记录跨过读取块边界，且文件未以换行结束。
+    const data = "AQID".repeat(20_000);
+    appendFileSync(file, imageLine("tail", data));
+    const cookie = await login(ctx.app);
+    const res = await ctx.app.inject({ url: "/api/sessions/s1/images/tail/0", headers: { cookie } });
+    expect(res.statusCode).toBe(200);
+    expect(res.rawPayload).toEqual(Buffer.from(data, "base64"));
+  } finally {
+    await ctx.close();
+  }
+});
+
+it("实时图片对账只接受换行提交后的完整记录", async () => {
+  const ctx = makeTestContext();
+  try {
+    const file = join(ctx.dir, "live.jsonl");
+    const observed = { timestamp: 123, content: [{ type: "image", mimeType: "image/png", data: "AQID" }] };
+    const line = JSON.stringify({ id: "live", type: "message", message: { role: "user", ...observed } });
+    writeFileSync(file, `${imageLine("prior", "AAAA")}\n${line.slice(0, -1)}`);
+    expect(await findPersistedUserImages(file, observed)).toBeNull();
+    appendFileSync(file, "}");
+    expect(await findPersistedUserImages(file, observed)).toBeNull();
+    appendFileSync(file, "\n");
+    expect(await findPersistedUserImages(file, observed)).toEqual({
+      imageRef: "live", images: [{ mimeType: "image/png", bytes: 3 }],
+    });
   } finally {
     await ctx.close();
   }

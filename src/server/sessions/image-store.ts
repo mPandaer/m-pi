@@ -24,10 +24,13 @@ function record(value: unknown): UnknownRecord | null {
 }
 
 /** 从末尾按块异步扫 JSONL。每次读盘都会让出事件循环，最多拼接一条有界的记录。 */
-async function* reverseLines(file: FileHandle, size: number, minOffset = 0): AsyncGenerator<string> {
+async function* reverseLines(
+  file: FileHandle, size: number, { minOffset = 0, acceptUnterminated = false } = {},
+): AsyncGenerator<string> {
   let parts: Buffer[] = [];
   let length = 0;
-  let complete = false; // 最后一个换行后可能是尚未提交的半行。
+  // 实时对账以换行为提交标记，HTTP 则允许在 EOF 解析完整的 JSON。
+  let complete = acceptUnterminated;
   for (let end = size; end > minOffset;) {
     const start = Math.max(minOffset, end - CHUNK_BYTES);
     const chunk = Buffer.allocUnsafe(end - start);
@@ -95,7 +98,7 @@ export async function readSessionImage(sessionFile: string, imageRef: string, in
       }
       removeCached(key);
       const quotedRef = JSON.stringify(imageRef);
-      for await (const line of reverseLines(file, size)) {
+      for await (const line of reverseLines(file, size, { acceptUnterminated: true })) {
         // 大部分行与目标无关，跳过解析及 base64 解码。
         if (!line.includes(quotedRef)) continue;
         const entry = parseLine(line);
@@ -132,7 +135,7 @@ export async function findPersistedUserImages(
     try {
       const { size } = await file.stat();
       let match: { imageRef: string; images: ChatEntryImage[] } | null = null;
-      for await (const line of reverseLines(file, size, Math.max(0, size - LIVE_TAIL_BYTES))) {
+      for await (const line of reverseLines(file, size, { minOffset: Math.max(0, size - LIVE_TAIL_BYTES) })) {
         // 只解析可能命中的时间戳。
         if (!line.includes(String(observed.timestamp))) continue;
         const entry = parseLine(line);
