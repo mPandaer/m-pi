@@ -427,16 +427,22 @@ it("两轮写出同样的用户文字时 started 不唯一归属", async () => {
 });
 
 it("运行中发送默认排队，不立即归属运行中的轮次", async () => {
+  const sessionFile = join(mkdtempSync(join(tmpdir(), "m-pi-echo-gate-")), "session.jsonl");
   const { project, manager } = context({
     version: "1.6.0",
-    state: { sessionFile: "/tmp/m-pi-prior-run-echo.jsonl", leafId: null },
+    state: { sessionFile: sessionFile, leafId: null },
     entries: [],
     steps: [
-      // A 保持运行，直到下一条 prompt 的步骤里才结束。
+      // A 收尾前回显同样的用户文字，B 只在 A 收尾后发出。
       {
         match: "prompt", matchMessage: "开始",
         response: { disposition: "started" },
         events: [{ type: "agent_start" }],
+        releaseEvents: "prior-echo",
+        delayedEvents: [
+          { type: "message_end", message: { role: "user", content: [{ type: "text", text: "检查" }] } },
+          { type: "agent_settled", aborted: false },
+        ],
       },
       {
         match: "prompt", matchMessage: "检查",
@@ -457,6 +463,12 @@ it("运行中发送默认排队，不立即归属运行中的轮次", async () =
     expect(turns).toHaveLength(1);
     expect(bubbles[1]).toMatchObject({ id: "user-c2", queued: true });
     expect(bubbles[1]?.turnId).toBeUndefined();
+    writeFileSync(`${sessionFile}.prior-echo.release`, "");
+    await expect.poll(() => turnEntries(entriesOf(manager, session.id))).toHaveLength(2);
+    const dispatched = entriesOf(manager, session.id);
+    const nextTurn = turnEntries(dispatched)[1]!;
+    expect(dispatched.find((entry) => entry.id === "user-c2")?.turnId).toBe(nextTurn.id);
+    expect(dispatched.find((entry) => entry.toolCallId === "call-check")?.turnId).toBe(nextTurn.id);
   } finally {
     await manager.shutdown();
   }

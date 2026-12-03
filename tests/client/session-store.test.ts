@@ -6,7 +6,7 @@ import type { ClientMessage } from "@shared/ws.js";
 import { useAppStore } from "../../client/src/store/app.js";
 import { chatDisclosureFor, resetChatDisclosure, setChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
 import { localImageBlobs, localImageUrls } from "../../client/src/lib/session-images.js";
-import { createSessionStore, QUEUE_REQUEST_TIMEOUT_MS, useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
+import { applyPatch, createSessionStore, QUEUE_REQUEST_TIMEOUT_MS, useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
 import type { ConnectionStatus, SessionSocket, SocketHandlers } from "../../client/src/lib/socket.js";
 
 function setStoreView(
@@ -911,4 +911,20 @@ it("队列操作回执必须匹配会话，已消费和超时的回执都忽略"
   } finally {
     vi.useRealTimers();
   }
+});
+
+
+it("派发时按执行顺序移动稳定 id，等待气泡始终在末尾", () => {
+  const b: ChatEntry = { id: "b", type: "user", text: "B", queued: true };
+  const c: ChatEntry = { id: "c", type: "user", text: "C", queued: true };
+  const view = viewFromSnapshot({ ...makeSnapshot(), entries: [b, c] });
+  expect(applyPatch(view, { type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2,
+    ops: [
+      { op: "entry.upsert", entry: { id: "a-final", type: "assistant", text: "A 的回复" } },
+      { op: "entry.upsert", entry: { ...c, queued: undefined, turnId: "turn-c" } },
+      { op: "entry.upsert", entry: { id: "tool-c", type: "tool", text: "read", turnId: "turn-c" } },
+    ],
+  })).toBe("ok");
+  expect(view.entries.map((entry) => entry.id)).toEqual(["a-final", "c", "tool-c", "b"]);
+  expect(view.entriesById.get("tool-c")?.turnId).toBe(view.entriesById.get("c")?.turnId);
 });

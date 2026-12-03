@@ -138,7 +138,10 @@ export function viewFromSnapshot(snapshot: SessionSnapshot): SessionView {
 function replaceEntry(view: SessionView, entry: ChatEntry): void {
   const index = view.entries.findIndex((item) => item.id === entry.id);
   if (index === -1) view.entries.push(entry);
-  else view.entries[index] = entry;
+  else if (view.entries[index]?.queued && !entry.queued) {
+    view.entries.splice(index, 1);
+    view.entries.push(entry);
+  } else view.entries[index] = entry;
   view.entriesById.set(entry.id, entry);
 }
 
@@ -192,6 +195,10 @@ export function applyPatch(view: SessionView, frame: PatchFrame): ApplyResult {
         view.pendingExtensions = op.pendingExtensions;
         break;
     }
+  }
+  // 等待气泡独立于已发对话排序；派发沿用原 id，但落在已发对话的末尾。
+  if (view.entries.some((entry) => entry.queued)) {
+    view.entries = [...view.entries.filter((entry) => !entry.queued), ...view.entries.filter((entry) => entry.queued)];
   }
   view.revision = frame.revision;
   return entrySync ? "entry-sync" : "ok";

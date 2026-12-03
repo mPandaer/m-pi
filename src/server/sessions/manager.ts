@@ -558,7 +558,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       sessionId: session.id,
       revision: session.revision,
       state: snapshotState(session),
-      entries: view.entries,
+      entries: [...view.entries.filter((entry) => !entry.queued), ...view.entries.filter((entry) => entry.queued)],
       pendingExtensions: view.pendingExtensions,
       commands: session.commands,
     });
@@ -1363,7 +1363,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       session.promoteId = undefined;
       const entry = session.view.entries.find((candidate) => candidate.id === item.entryId);
       if (entry !== undefined) {
+        session.view.entries = session.view.entries.filter(({ id }) => id !== entry.id);
         delete entry.queued;
+        session.view.entries.push(entry);
         session.pendingOps.push({ op: "entry.upsert", entry: { ...entry } });
       }
 
@@ -1615,12 +1617,19 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         const running = hasActiveTurn(session);
 
         // 运行中默认排队；direct 才是「停掉当前轮立刻发这一条」。
-        if (running && extension === undefined) {
+        if (extension === undefined && (running || canDrain(session))) {
           const entryId = enqueuePrompt(session, text, clientMessageId, images);
           options?.onAccepted?.();
-          if (send !== "direct") return;
+          if (send !== "direct") {
+            scheduleQueueDrain(session);
+            return;
+          }
           session.promoteId = entryId;
           session.queuePause = undefined;
+          if (!running) {
+            scheduleQueueDrain(session);
+            return;
+          }
           try {
             await closeAfterOpening(session, { reason: "user_stop" });
           } catch (error) {

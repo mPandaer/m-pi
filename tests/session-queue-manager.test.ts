@@ -116,13 +116,14 @@ it("撤回把文字交回并从视图移除", async () => {
 });
 
 it("立即发会先停当前轮，越过队首发送所选条目，再发送原队首", async () => {
-  const { manager, sessionId, waitForPrompt, promptTexts } = await context();
+  const { manager, sessionId, snapshot, waitForPrompt, promptTexts } = await context();
   await manager.prompt(sessionId, "先跑测试", "c1");
   await manager.prompt(sessionId, "队首", "c2", { send: "queue" });
   await manager.prompt(sessionId, "插队", "c3", { send: "queue" });
   await manager.promoteQueued(sessionId, "user-c3");
   await waitForPrompt(3);
   expect(promptTexts()).toEqual(["先跑测试", "插队", "队首"]);
+  expect(snapshot().entries.filter((entry) => entry.type === "user").map((entry) => entry.id)).toEqual(["user-c3", "user-c2"]);
 });
 
 it("停止后进程被重开，排队条目仍在并随后发出", async () => {
@@ -287,14 +288,18 @@ it("closeSession 结束运行中轮次后重新打开进程并继续出队", asy
 });
 
 
-it("普通 prompt 先拿到锁时，旧的出队任务等待新轮收尾", async () => {
-  const { manager, sessionId, entry, release, waitForDrain, waitForPrompt, promptTexts } = await context([
-    firstTurn,
-    {
-      match: "prompt", matchMessage: "普通消息", response: { disposition: "started" },
-      events: [{ type: "agent_start" }],
-      releaseEvents: "regular-settle", delayedEvents: [{ type: "agent_settled" }],
-    },
+it("普通 prompt 即使先拿锁，也不会越过已接受的队列", async () => {
+  const { manager, sessionId, snapshot, release, waitForPrompt, promptTexts } = await context([
+    { ...firstTurn, delayedEvents: [
+      { type: "message_end", message: { role: "assistant", content: "A 的最终回复" } },
+      ...firstTurn.delayedEvents,
+    ] },
+    { ...finishPrompt, matchMessage: "排队消息", events: [
+      { type: "agent_start" },
+      { type: "tool_execution_end", toolCallId: "b-tool", toolName: "read", result: { text: "B 的工具" } },
+      { type: "message_end", message: { role: "assistant", content: "B 的回复" } },
+      { type: "agent_settled" },
+    ] },
     finishPrompt,
   ]);
   await manager.prompt(sessionId, "先跑测试", "c1");
@@ -307,12 +312,18 @@ it("普通 prompt 先拿到锁时，旧的出队任务等待新轮收尾", async
   });
   release("settle");
   await sent.promise;
-  await waitForDrain();
-  expect(promptTexts()).toEqual(["先跑测试", "普通消息"]);
-  expect(entry("user-c2")).toMatchObject({ queued: true });
-  release("regular-settle");
   await waitForPrompt(3);
-  expect(promptTexts()).toEqual(["先跑测试", "普通消息", "排队消息"]);
+  expect(promptTexts()).toEqual(["先跑测试", "排队消息", "普通消息"]);
+  await vi.waitFor(() => {
+    const entries = snapshot().entries;
+    const index = (text: string) => entries.findIndex((entry) => entry.text === text);
+    expect(index("A 的最终回复")).toBeGreaterThanOrEqual(0);
+    expect(index("排队消息")).toBeGreaterThan(index("A 的最终回复"));
+    expect(index("B 的回复")).toBeGreaterThan(index("排队消息"));
+    expect(index("普通消息")).toBeGreaterThan(entries.findLastIndex((entry) => entry.text === "B 的回复"));
+    expect(entries.find((entry) => entry.toolCallId === "b-tool")?.turnId).toBe(entries[index("排队消息")]?.turnId);
+    expect(entries[index("排队消息")]?.turnId).toBeDefined();
+  });
 });
 
 it("重开期间启动新轮时，出队必须等重放的轮次收尾", async () => {

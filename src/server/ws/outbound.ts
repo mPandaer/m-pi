@@ -246,7 +246,12 @@ export class OutboundQueue {
         const index = pending.ops.findIndex(
           (item) => item.op !== "entry.append" && entryIdOf(item) === id,
         );
-        if (index >= 0) pending.ops[index] = normalized;
+        const prior = pending.ops[index];
+        // 等待气泡首次派发的位置和入队位置不同，合并不能把它移回早先的位置。
+        if (prior !== undefined && "entry" in prior && prior.entry.queued && !entry.queued) {
+          pending.ops.splice(index, 1);
+          pending.ops.push(normalized);
+        } else if (index >= 0) pending.ops[index] = normalized;
         else pending.ops.push(normalized);
         return;
       }
