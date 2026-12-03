@@ -43,6 +43,7 @@ test("发一张 PNG 后输入区出现 64px 缩略图并可移除", async ({ pag
   await ensureProject(page);
   await newTrackedSession(page);
 
+  await expect(page.getByRole("button", { name: "添加图片" })).toBeEnabled();
   await page.setInputFiles('input[type="file"]', pngFile());
   const attachments = page.getByTestId("composer-attachments");
   await expect(attachments.locator("img")).toBeVisible();
@@ -50,7 +51,8 @@ test("发一张 PNG 后输入区出现 64px 缩略图并可移除", async ({ pag
   const thumbnail = attachments.locator("img");
   await expect.poll(() => naturalWidth(thumbnail)).toBeGreaterThan(0);
   await expect(thumbnail).toHaveCSS("width", "64px");
-  await expect(attachments.getByRole("button", { name: "移除图片" })).toBeVisible();
+  await attachments.getByRole("button", { name: "移除图片" }).click();
+  await expect(attachments.locator("img")).toHaveCount(0);
 });
 
 test("图片-only 消息的气泡只有图，会话标题为图片消息", async ({ page }) => {
@@ -60,6 +62,7 @@ test("图片-only 消息的气泡只有图，会话标题为图片消息", async
   const feed = page.getByTestId("chat-scroll");
   const composer = page.getByTestId("composer");
 
+  await expect(page.getByRole("button", { name: "添加图片" })).toBeEnabled();
   await page.setInputFiles('input[type="file"]', pngFile());
   await expect(page.getByTestId("composer-attachments").locator("img")).toBeVisible();
   await expect(composer.getByRole("button", { name: "发送" })).toBeEnabled();
@@ -82,18 +85,23 @@ test("重载后同一会话的图片气泡仍经 HTTP 显示", async ({ page }) 
   const feed = page.getByTestId("chat-scroll");
   const composer = page.getByTestId("composer");
 
+  await expect(page.getByRole("button", { name: "添加图片" })).toBeEnabled();
   await page.setInputFiles('input[type="file"]', pngFile());
   await expect(page.getByTestId("composer-attachments").locator("img")).toBeVisible();
   await composer.getByRole("button", { name: "发送" }).click();
   await expect(feed.locator('img[alt="图片 1"]')).toBeVisible();
-  // 标题更新说明首条消息已被 pi 接受并落库，imageRef 也已写回。
+  // 首轮仍被门闩挂起。重载后放行应答，证明没有重开 pi。
   await expect(page.getByRole("navigation", { name: "项目与会话" })
     .getByText("图片消息", { exact: true })).toBeVisible({ timeout: 10_000 });
 
+  await expect(composer.getByRole("button", { name: "停止" })).toBeVisible();
   await page.reload();
   await expect(page.getByTestId("sidebar")).toBeAttached();
   const reloadedImg = feed.locator('img[alt="图片 1"]');
   await expect(reloadedImg).toBeVisible({ timeout: 20_000 });
   await expect.poll(() => naturalWidth(reloadedImg)).toBeGreaterThan(0);
   expect(await reloadedImg.getAttribute("src")).toContain(`/api/sessions/${sessionId}/images/`);
+  expect(await page.evaluate(async (id) =>
+    (await fetch(`/api/_e2e/release/${id}/image-settle`, { method: "POST" })).ok, sessionId)).toBe(true);
+  await expect(feed.getByText("已收到图片")).toBeVisible();
 });

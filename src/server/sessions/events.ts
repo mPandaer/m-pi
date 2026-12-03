@@ -324,33 +324,24 @@ function confirmStartedPrompt(state: SessionViewState): PatchOp[] {
  * pi 把用户消息写进对话：文本一致是证据之一，但 `handled` 的扩展命令也会写出同样文字，
  * 所以先暂存，等 prompt 结果到达再决定是否回填。图片-only 消息按「两边都只有图片」匹配。
  */
-function confirmUserMessage(state: SessionViewState, message: UnknownRecord, entryId?: string): PatchOp[] {
+function confirmUserMessage(state: SessionViewState, message: UnknownRecord): PatchOp[] {
   const candidate = state.turnCandidate;
   if (candidate === null) return [];
   const content = message.content ?? message.text;
   const incoming = text(content).trim();
   const incomingImages = readImageBlocks(content).length;
   const textMatches = incoming !== "" && incoming === candidate.text.trim();
-  const imageOnlyMatches = incoming === "" && candidate.imageCount > 0 && incomingImages > 0;
+  const imageOnlyMatches = incoming === "" && candidate.text.trim() === "" && candidate.imageCount > 0 && incomingImages > 0;
   if (!textMatches && !imageOnlyMatches) return [];
   const turnId = state.currentTurnId;
   // 只统计本次 prompt 之后启动的运行：之前的运行即使写出同样文字也不参与归属。
   if (turnId === null || !state.candidateTurnIds.includes(turnId)) return [];
   if (!candidate.matchedTurnIds.includes(turnId)) candidate.matchedTurnIds.push(turnId);
-  // pi 确认后把图片在会话文件里的条目 id 写回，供 HTTP 按需取字节。
-  const ops: PatchOp[] = [];
-  if (entryId !== undefined && candidate.imageCount > 0 && incomingImages > 0) {
-    const user = findEntry(state, candidate.userEntryId);
-    if (user !== undefined) {
-      user.imageRef = entryId;
-      ops.push({ op: "entry.upsert", entry: { ...user } });
-    }
-  }
   if (candidate.matchedTurnIds.length > 1) {
     // 两条运行写出同样的用户文字：这条气泡的归属永远无法确定。
     dropTurnCandidate(state);
   }
-  return ops;
+  return [];
 }
 
 function resolveToolEntry(state: SessionViewState, toolCallId: string): ChatEntry {
@@ -512,14 +503,7 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
       const message = record(data.message) ?? record(data.entry);
       if (message === null) return [];
       if (message.role === "user") {
-        if (startup === undefined) {
-          const persistedEntry = record(data.entry);
-          return confirmUserMessage(
-            state,
-            message,
-            typeof persistedEntry?.id === "string" ? persistedEntry.id : undefined,
-          );
-        }
+        if (startup === undefined) return confirmUserMessage(state, message);
         if (startup.persistedMessage !== undefined) return [];
         // 重建时没有 Web prompt，无法确认归属的用户消息独立保留。
         const entry: ChatEntry = {
@@ -641,6 +625,8 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
     case "entry_appended": {
       const appended = record(data.entry);
       if (appended === null || typeof appended.id !== "string") return [];
+      // 标准消息由 message_* 投影；附带持久 id 的通知不再生成重复气泡。
+      if (appended.type === "message" && record(appended.message)?.role === "user") return [];
       const role = typeof record(appended.message)?.role === "string"
         ? record(appended.message)!.role as string
         : typeof appended.role === "string" ? appended.role : "";

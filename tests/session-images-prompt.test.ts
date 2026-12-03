@@ -66,24 +66,23 @@ it("只有图片的消息也能发出，标题是图片消息", async () => {
   }
 });
 
-it("pi 确认图片消息后把 imageRef 写回乐观条目", async () => {
+it.each([["", false], ["看图", true]])("pi 落盘后把 imageRef 写回乐观条目 (%s, %s)", async (text, emitUserEntryAppended) => {
   const { manager, sessionId } = await context({
+    persistHistory: true,
     steps: [{
       match: "prompt",
       response: { disposition: "started" },
-      events: [
-        { type: "agent_start" },
-        { type: "message_start", message: { role: "user", content: [{ type: "image", mimeType: "image/png", data: "AAAA" }] } },
-        { type: "message_end", entry: { id: "u1" }, message: { role: "user", content: [{ type: "image", mimeType: "image/png", data: "AAAA" }] } },
-        { type: "agent_settled", aborted: false },
-      ],
+      responseFirst: true,
+      emitUserEntryAppended,
+      events: [{ type: "agent_start" }],
     }],
   });
   try {
-    await manager.prompt(sessionId, "", "c3", { images: [{ mimeType: "image/png", data: "AAAA" }] });
-    const entry = manager.getSnapshot(sessionId)?.entries.find((item) => item.id === "user-c3");
-    expect(entry?.imageRef).toBe("u1");
-    expect(entry?.turnId).toBeDefined();
+    await manager.prompt(sessionId, text, "c3", { images: [{ mimeType: "image/png", data: "AAAA" }] });
+    const entry = () => manager.getSnapshot(sessionId)?.entries.find((item) => item.id === "user-c3");
+    await expect.poll(() => entry()?.imageRef).toBe("history-1");
+    expect(entry()?.turnId).toBeDefined();
+    expect(manager.getSnapshot(sessionId)?.entries.filter((item) => item.type === "user")).toHaveLength(1);
   } finally {
     await manager.shutdown();
   }

@@ -24,7 +24,7 @@ export function registerSessionImageRoutes(app: FastifyInstance, deps: Pick<AppD
       throw new HttpError(404, "not-found", "图片不存在");
     }
 
-    const image = readSessionImage(session.sessionFile, imageRef, index);
+    const image = await readSessionImage(session.sessionFile, imageRef, index);
     if (image === null) {
       throw new HttpError(404, "not-found", "图片不存在");
     }

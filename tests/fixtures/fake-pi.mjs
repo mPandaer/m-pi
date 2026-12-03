@@ -268,6 +268,7 @@ function responseLine(command, step) {
 
 function matchesStep(step, command) {
   if (step.consumed || step.match !== command.type) return false;
+  if (step.requiresImages === true && !(command.images?.length > 0)) return false;
   if (step.matchMessage === undefined) return true;
   const message = command.message;
   return typeof message === "string" && message.includes(step.matchMessage);
@@ -307,24 +308,19 @@ function handleCommand(command) {
         ...promptImages.map((image) => ({ type: "image", mimeType: image.mimeType, data: image.data })),
       ]
     : undefined;
-  let userEntryId;
+  let userEntry;
   if (fixtureHistory !== undefined) {
     appendFixtureHistory(fixtureHistory, runTag, step?.uniqueToolIds === true);
   } else if (command.type === "prompt" && typeof command.message === "string"
     && (command.message !== "" || promptImages.length > 0)
-    && disposition === "accepted" && runsAgent) {
-    userEntryId = `history-${entries.length + 1}`;
-    appendHistory({
-      id: userEntryId,
+    && (disposition === "started" || disposition === "accepted") && runsAgent) {
+    userEntry = {
+      id: `history-${entries.length + 1}`,
       type: "message",
-      message: { role: "user", content: userContent },
-    });
+      message: { role: "user", content: userContent, timestamp: Date.now() },
+    };
+    if (promptImages.length === 0) appendHistory(userEntry);
   }
-  // 真实 pi 在开始运行前用 message_end 确认用户消息，并带回落盘条目 id；
-  // 图片消息靠这个 id 把 imageRef 写回视图，HTTP 接口才能按 id 取字节。
-  const userConfirmation = userEntryId !== undefined && promptImages.length > 0
-    ? { type: "message_end", message: { role: "user", content: userContent }, entry: { id: userEntryId } }
-    : null;
   // 真实 pi 的 prompt 在事件之前就返回 disposition；默认仍按「事件先、响应后」输出。
   const responseFirst = step?.responseFirst === true;
   const response = responseLine(command, step);
@@ -338,15 +334,23 @@ function handleCommand(command) {
   const lines = [];
   if (!deferredResponse && responseFirst && response !== null) lines.push(response);
   for (const raw of step?.rawLines ?? []) lines.push(raw);
-  let userConfirmed = false;
   for (const event of promptEvents) {
     lines.push(JSON.stringify(event));
     if (fixtureHistory === undefined) recordEvent(event);
-    if (!userConfirmed && userConfirmation !== null && event.type === "agent_start") {
-      lines.push(JSON.stringify(userConfirmation));
-      userConfirmed = true;
+    if (userEntry !== undefined && promptImages.length > 0 && event.type === "agent_start") {
+      lines.push(JSON.stringify({ type: "message_start", message: userEntry.message }));
+      lines.push(JSON.stringify({ type: "message_end", message: userEntry.message }));
+      if (step?.oneChunk !== true) {
+        process.stdout.write(`${lines.splice(0).join("\n")}\n`);
+      }
+      appendHistory(userEntry);
+      if (step?.emitUserEntryAppended === true) {
+        lines.push(JSON.stringify({ type: "entry_appended", entry: userEntry }));
+      }
+      userEntry = undefined;
     }
   }
+
   if (!deferredResponse && !responseFirst && response !== null) lines.push(response);
   if (deferredResponse) {
     const reply = () => { process.stdout.write(`${response}\n`); };

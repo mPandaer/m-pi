@@ -37,6 +37,8 @@ import {
   type PiProcess,
 } from "../rpc/process.js";
 import { matchStartupMessages, readHistory, readState, rebuildHistory } from "./history.js";
+import { readAssistantContent, readImageBlocks } from "./content.js";
+import { findPersistedUserImages } from "./image-store.js";
 import { PromptQueue, type QueuedPrompt } from "./queue.js";
 import {
   compact as compactSession,
@@ -166,6 +168,7 @@ interface RpcSession {
   dirty: boolean;
   awaitingPromptResponse: boolean;
   promptRequestId?: number;
+  imagePrompt?: { entryId: string; text: string; mimeTypes: string[]; sentAt: number };
   hasReloadHelper: boolean;
   /** 会话运行中排队的消息；只做数据持有，视图里的排队条目是它的投影。 */
   queue: PromptQueue;
@@ -569,6 +572,41 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     }
   };
 
+  const reconcilePromptImages = (session: RpcSession, value: unknown): void => {
+    const candidate = session.imagePrompt;
+    const message = record(value);
+    if (candidate === undefined || session.view.currentTurnId === null || message?.role !== "user"
+      || typeof message.timestamp !== "number" || !Number.isFinite(message.timestamp) || message.timestamp < candidate.sentAt) return;
+    const content = message.content;
+    const metadata = readImageBlocks(content);
+    if (readAssistantContent(content).text.trim() !== candidate.text.trim()
+      || metadata.length !== candidate.mimeTypes.length
+      || metadata.some((image, index) => image.mimeType !== candidate.mimeTypes[index])) return;
+    session.imagePrompt = undefined;
+    const observed = { timestamp: message.timestamp, content };
+    const { view, proc } = session;
+    void (async () => {
+      // message_end precedes the append, and the first prompt may still be registering its file.
+      let persisted: Awaited<ReturnType<typeof findPersistedUserImages>> = null;
+      for (const delay of [0, 25, 100, 250]) {
+        if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay).unref());
+        if (sessions.get(session.id) !== session || session.view !== view || session.proc !== proc) return;
+        const file = getSession(db, session.id)?.sessionFile;
+        if (file === undefined || file === null) continue;
+        persisted ??= await findPersistedUserImages(file, observed);
+        if (persisted === null) continue;
+        if (sessions.get(session.id) !== session || session.view !== view || session.proc !== proc
+          || getSession(db, session.id)?.sessionFile !== file) return;
+        const entry = view.entries.find(({ id }) => id === candidate.entryId);
+        if (entry === undefined || entry.queued) return;
+        Object.assign(entry, persisted);
+        session.pendingOps.push({ op: "entry.upsert", entry: { ...entry } });
+        emitOps(session, true);
+        return;
+      }
+    })().catch(() => { /* 保留图片占位，历史重建仍可恢复。 */ });
+  };
+
   const handleLine = (session: RpcSession, decoded: PiLine, startup?: StartupMatch): void => {
     if (decoded.kind === "response") {
       // 只接受 prompt 自己的请求 id，其他命令的响应不能占用系统行。
@@ -593,6 +631,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       return;
     }
 
+    if (startup === undefined && decoded.kind === "event" && decoded.name === "message_end") {
+      reconcilePromptImages(session, decoded.data.message);
+    }
     const { view } = session;
     const errorBefore = view.error;
     const ops = reducePiLine(view, decoded, startup);
@@ -621,6 +662,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         }
         immediate = true;
       } else if (decoded.name === "agent_settled") {
+        session.imagePrompt = undefined;
         if (view.turnCandidate?.started) dropTurnCandidate(view);
         touch(session);
         if (getSession(db, session.id) !== null) {
@@ -1068,6 +1110,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const finishClose = (session: RpcSession, proc: PiProcess | undefined): void => {
     if (session.proc !== proc || (proc !== undefined && !proc.exited)) return;
     session.proc = undefined;
+    session.imagePrompt = undefined;
     session.closing = false;
     session.closeAbandoned = false;
     session.subagents = [];
@@ -1210,6 +1253,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     beginTurnCandidate(session.view, entry);
     try {
       emitOps(session, true);
+      session.imagePrompt = images?.length ? {
+        entryId, text, mimeTypes: images.map(({ mimeType }) => mimeType), sentAt: Date.now(),
+      } : undefined;
       await proc.client.send("prompt", {
         message: text,
         ...(images === undefined ? {} : {
@@ -1217,6 +1263,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         }),
       });
     } catch (error) {
+      session.imagePrompt = undefined;
       dropTurnCandidate(session.view);
       throw error;
     } finally {

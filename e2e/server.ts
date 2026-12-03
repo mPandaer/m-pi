@@ -430,6 +430,18 @@ const scenario = {
     },
     {
       match: "prompt",
+      requiresImages: true,
+      responseFirst: true,
+      response: { disposition: "started" },
+      events: [{ type: "agent_start" }],
+      releaseEvents: "image-settle",
+      delayedEvents: [
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "已收到图片" }] } },
+        { type: "agent_settled" },
+      ],
+    },
+    {
+      match: "prompt",
       response: { disposition: "accepted" },
       events: [
         { type: "agent_start" },
@@ -568,7 +580,7 @@ app.get("/api/_e2e/drop-sockets", async () => {
 
 app.post<{ Params: { id: string; gate: string } }>("/api/_e2e/release/:id/:gate", async (request, reply) => {
   const { id, gate } = request.params;
-  if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume", "reconnect", "reconnect-final", "threshold", "threshold-next", "queue-settle"].includes(gate)) return reply.code(400).send();
+  if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume", "reconnect", "reconnect-final", "threshold", "threshold-next", "queue-settle", "image-settle"].includes(gate)) return reply.code(400).send();
   writeFileSync(join(fakeSessionDir, `${id}.jsonl.${gate}.release`), "");
   return { released: true };
 });

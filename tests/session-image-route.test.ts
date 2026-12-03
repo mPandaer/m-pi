@@ -1,4 +1,4 @@
-import { utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { login, makeTestContext } from "./helpers/app.js";
@@ -98,4 +98,27 @@ it("会话文件变化后读到新字节", async () => {
   expect(bigger.statusCode).toBe(200);
   expect(bigger.rawPayload.equals(Buffer.from("AQIDBA==", "base64"))).toBe(true);
   await ctx.close();
+});
+
+it("按需读取长历史末尾和追加的图片，支持顶层 content 回退", async () => {
+  const ctx = makeTestContext();
+  try {
+    seed(ctx);
+    const file = join(ctx.dir, "s1.jsonl");
+    const overlongLine = JSON.stringify({ id: "oversized", content: "x".repeat(17 * 1024 * 1024) });
+    const trailing = JSON.stringify({ id: "tail", message: { role: "user" }, content: [
+      { type: "image", mimeType: "image/png", data: "AQID" },
+    ] });
+    writeFileSync(file, `${imageLine("u1", "AAAA")}\n${overlongLine}\n${trailing}\n`);
+    const cookie = await login(ctx.app);
+    const get = (id: string) => ctx.app.inject({ url: `/api/sessions/s1/images/${id}/0`, headers: { cookie } });
+    const tail = await get("tail");
+    expect(tail.statusCode).toBe(200);
+    expect(tail.rawPayload).toEqual(Buffer.from("AQID", "base64"));
+    appendFileSync(file, `${imageLine("new", "BAUG")}\n`);
+    expect((await get("new")).rawPayload).toEqual(Buffer.from("BAUG", "base64"));
+    expect((await get("u1")).rawPayload).toEqual(Buffer.from("AAAA", "base64"));
+  } finally {
+    await ctx.close();
+  }
 });
