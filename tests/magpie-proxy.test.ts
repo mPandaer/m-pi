@@ -48,13 +48,20 @@ describe("startMagpieProxy", () => {
   let upstreamCookie: string;
   let stalled: ReturnType<typeof Promise.withResolvers<void>>;
   let stalledUpstreamClosed: ReturnType<typeof Promise.withResolvers<void>>;
+  let earlyUpstreamClosed: ReturnType<typeof Promise.withResolvers<void>>;
   const hits: { method?: string; url?: string; headers: IncomingHttpHeaders; body: Buffer }[] = [];
 
   beforeEach(async () => {
     hits.length = 0;
     stalled = Promise.withResolvers<void>();
     stalledUpstreamClosed = Promise.withResolvers<void>();
+    earlyUpstreamClosed = Promise.withResolvers<void>();
     upstream = createServer(async (req, res) => {
+      if (req.url === "/early-response") {
+        req.socket.once("close", () => earlyUpstreamClosed.resolve());
+        res.writeHead(200, { "content-type": "text/html", "content-length": Buffer.byteLength(html) }).end(html);
+        return;
+      }
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
       hits.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks) });
@@ -94,6 +101,18 @@ describe("startMagpieProxy", () => {
           status = 206;
           body = req.url === "/partial-html" ? html.slice(0, 10) : "";
           contentType = "text/html";
+          break;
+        case "/empty-gzip-partial-html":
+          status = 206;
+          body = "";
+          contentType = "text/html";
+          responseHeaders["content-encoding"] = "gzip";
+          break;
+        case "/range-unsatisfiable":
+          status = 416;
+          body = html;
+          contentType = "text/html";
+          responseHeaders["content-range"] = "bytes */75";
           break;
         case "/partial-binary":
           status = 206;
@@ -215,7 +234,7 @@ describe("startMagpieProxy", () => {
     expect(res.body.toString()).toContain(THEME_PATH);
   });
 
-  it.each(["/gzip-html", "/partial-html"])("阻断无法检查的上游 HTML：%s", async (path) => {
+  it.each(["/gzip-html", "/partial-html", "/empty-gzip-partial-html"])("阻断无法检查的上游 HTML：%s", async (path) => {
     const res = await send(port, path, { headers: { cookie: sessionCookie } });
     expect(res.status).toBe(502);
     expect(res.body.toString()).toContain("magpie 返回了无法检查的页面响应，已阻断");
@@ -250,6 +269,37 @@ describe("startMagpieProxy", () => {
     expect(partial.headers["content-range"]).toBe(`bytes 0-${binary.length - 1}/${binary.length + 1}`);
     expect(partial.headers["content-length"]).toBe(String(binary.length));
   });
+
+  it("416 HTML 保留 Content-Range 并注入主题", async () => {
+    const res = await send(port, "/range-unsatisfiable", { headers: { cookie: sessionCookie } });
+    expect(res.status).toBe(416);
+    expect(res.headers["content-range"]).toBe("bytes */75");
+    expect(res.body.toString()).toContain(THEME_PATH);
+  });
+
+  it("上游提前响应时完整返回页面并断开未完成的上传", async () => {
+    const clientClosed = Promise.withResolvers<void>();
+    const reply = new Promise<Reply>((resolve, reject) => {
+      const req = request({ host, port, path: "/early-response", method: "POST", headers: {
+        cookie: sessionCookie, origin: `http://${host}:${port}`, "content-length": 100,
+      } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("error", reject);
+        res.on("end", () => resolve({ status: res.statusCode!, headers: res.headers, body: Buffer.concat(chunks) }));
+      });
+      req.on("error", reject);
+      req.on("socket", (socket) => socket.once("close", () => clientClosed.resolve()));
+      // 不调用 end，故意让代理在上传未完成时收到完整的上游响应。
+      req.write("partial");
+    });
+    const res = await reply;
+    expect(res.status).toBe(200);
+    expect(res.body.toString()).toBe(html.replace("</head>", `<link rel="stylesheet" href="${THEME_PATH}"></head>`));
+    await Promise.all([clientClosed.promise, earlyUpstreamClosed.promise]);
+    await proxy!.close();
+    proxy = undefined;
+  }, 1_000);
 
   it("上游未响应时在期限内返回 502 并可关闭反代", async () => {
     await startProxy(50);

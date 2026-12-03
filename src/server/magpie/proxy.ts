@@ -97,17 +97,16 @@ function relayResponse(
 
   const uninspectableMessage = "magpie 返回了无法检查的页面响应，已阻断";
   const encoding = upstream.headers["content-encoding"]?.trim().toLowerCase();
-  const partial = status === 206 || upstream.headers["content-range"] !== undefined;
-  if (partial) {
+  if (encoding !== undefined && encoding !== "identity") {
+    rejectUpstream(uninspectableMessage);
+    return;
+  }
+  if (status === 206) {
     // 不发送部分响应的头；首个数据块即证明有响应体，空响应则保留原头。
     upstream.once("data", () => rejectUpstream(uninspectableMessage));
     upstream.once("end", () => {
       if (!res.writableEnded && !res.destroyed) res.writeHead(status, headers).end();
     });
-    return;
-  }
-  if (encoding !== undefined && encoding !== "identity") {
-    rejectUpstream(uninspectableMessage);
     return;
   }
 
@@ -181,33 +180,56 @@ export async function startMagpieProxy(options: MagpieProxyOptions): Promise<Mag
       return;
     }
 
-    const cleanup = () => {
+    let responseDone = false;
+    let settled = false;
+    const settle = () => {
+      if (settled || !responseDone || (!req.readableEnded && !req.destroyed)) return;
+      settled = true;
       clearTimeout(timer);
       cancelUpstreamRequests.delete(cancel);
     };
-    const cancel = () => {
-      cleanup();
+    const stopUpstream = () => {
       req.unpipe(outgoing);
       outgoing.destroy();
     };
+    const cancel = () => {
+      responseDone = true;
+      stopUpstream();
+      if (!req.readableEnded) req.destroy();
+      settle();
+    };
+    const finishResponse = (abandonUpstream = false) => {
+      if (responseDone) return;
+      responseDone = true;
+      if (abandonUpstream || !outgoing.writableFinished) stopUpstream();
+      if (req.readableEnded || req.destroyed) {
+        settle();
+        return;
+      }
+      // 上游提前应答：等响应写完再销毁共享客户端连接的请求。
+      if (res.writableFinished || res.destroyed) cancel();
+      else res.once("finish", cancel);
+    };
     const rejectUpstream = (title: string, hint?: string) => {
-      if (!res.destroyed && !res.writableEnded) {
+      if (!res.destroyed && !res.writableFinished) {
         if (res.headersSent) res.destroy();
         else sendMessage(res, 502, title, hint);
       }
-      cancel();
+      if (responseDone) cancel();
+      else finishResponse(true);
     };
-    // 期限覆盖从发起请求到读完响应，不因持续收到部分数据而延长。
+    // 期限覆盖上传和响应，不因持续收到部分数据而延长。
     const timer = setTimeout(() => rejectUpstream("magpie 响应超时"), timeoutMs);
     cancelUpstreamRequests.add(cancel);
-    const fail = () => rejectUpstream(offline, startHint);
+    const fail = () => { if (!responseDone) rejectUpstream(offline, startHint); };
     outgoing.once("response", (incoming) => {
       incoming.once("error", fail);
-      incoming.once("end", cleanup);
       relayResponse(req, res, incoming, options.pageKey, rejectUpstream);
+      incoming.once("end", () => finishResponse());
     });
     outgoing.on("error", fail);
     res.once("close", () => { if (!res.writableFinished) cancel(); });
+    req.once("end", settle);
     req.once("error", cancel);
     req.pipe(outgoing);
   });
