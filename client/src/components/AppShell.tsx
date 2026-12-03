@@ -680,7 +680,10 @@ export function AppShell() {
               error={view.state.error}
               commands={view.commands}
               onReconnect={() => reconnectSession(selectedSession.id)}
-              onSend={sendMessage}
+              onSend={(text, images) => (
+                useAppStore.getState().selectedSessionId === view.sessionId
+                && sendMessage(text, images, view.sessionId)
+              )}
               onStop={abort}
               stopStatus={stopStatus}
               connected={viewReady}

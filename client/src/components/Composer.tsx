@@ -12,6 +12,15 @@ import { ContextRing } from "./composer/ContextRing.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 
 const DRAFT_PREFIX = "m-pi:draft:";
+const IMAGE_MODEL_NOTICE = "当前模型不支持图片，请移除图片或切换到支持图片的模型";
+
+interface AttachmentScope {
+  pending: number;
+}
+
+function supportsImages(modelState: ModelState | undefined): boolean {
+  return modelState?.current?.input?.includes("image") === true;
+}
 
 function SendIcon(): JSX.Element {
   return (
@@ -100,6 +109,7 @@ export function Composer({
   loadModelState,
 }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(sessionId));
+  const draftRef = useRef({ text });
   const creatingSession = useAppStore((store) => store.creatingSession);
   const modelState = useSessionStore((store) => store.modelStates.get(sessionId));
   const loadModelStateFromStore = useSessionStore((store) => store.loadModelState);
@@ -108,7 +118,9 @@ export function Composer({
   const [notice, setNotice] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const attachmentsRef = useRef<Attachment[]>([]);
-  attachmentsRef.current = attachments;
+  const attachmentScope = useRef<AttachmentScope | null>(null);
+  const sendingRef = useRef(false);
+  const [sending, setSending] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
   const pendingCaretRef = useRef<number | null>(null);
@@ -128,10 +140,12 @@ export function Composer({
   const modelText = modelState?.current == null
     ? ""
     : (modelState.current.label ?? modelState.current.modelId);
-  // 模型能力里没有声明 image 输入时禁用回形针；未知（input 缺省）视为可用。
-  const modelSupportsImages = modelState?.current == null
-    || modelState.current.input === undefined
-    || modelState.current.input.includes("image");
+  const modelSupportsImages = supportsImages(modelState);
+  const canSubmit = !running && !stopping && connected && !creatingSession;
+  const sendState = useRef({ canSubmit, onSend });
+  useLayoutEffect(() => {
+    sendState.current = { canSubmit, onSend };
+  }, [canSubmit, onSend]);
   // 当前模型不在可用列表时 chip 保留原值并标警告色。
   const modelUnavailable = modelState !== undefined
     && modelState.current != null
@@ -141,23 +155,26 @@ export function Composer({
         && model.modelId === modelState.current.modelId,
     );
 
-  // 切换会话时恢复该会话的草稿，并丢弃上一个会话的组合/面板状态。
-  useEffect(() => {
+  // 在提交阶段同步作废旧会话的发送和压缩，不能等到被动 effect 清理。
+  useLayoutEffect(() => {
+    attachmentScope.current = { pending: 0 };
     composingRef.current = false;
     dismissedRef.current = null;
-    setText(readDraft(sessionId));
+    pendingCaretRef.current = null;
+    const draft = readDraft(sessionId);
+    draftRef.current = { text: draft };
+    setText(draft);
     setPaletteOpen(false);
     setNotice(null);
-  }, [sessionId]);
-
-  // 卸载时回收所有预览 URL；切换会话时 ChatView 用 key 重挂 Composer，也走这里。
-  useEffect(() => {
+    setAttachments([]);
+    sendingRef.current = false;
+    setSending(false);
     return () => {
-      for (const attachment of attachmentsRef.current) {
-        URL.revokeObjectURL(attachment.previewUrl);
-      }
+      attachmentScope.current = null;
+      for (const attachment of attachmentsRef.current) URL.revokeObjectURL(attachment.previewUrl);
+      attachmentsRef.current = [];
     };
-  }, []);
+  }, [sessionId]);
 
   // 模型状态由共享 store 持有；进入会话时若尚未加载，补拉一次。
   useEffect(() => {
@@ -211,6 +228,7 @@ export function Composer({
   }, [text]);
 
   function updateText(value: string): void {
+    draftRef.current = { text: value };
     setText(value);
     writeDraft(sessionId, value);
     dismissedRef.current = null;
@@ -255,7 +273,6 @@ export function Composer({
 
   function finishSend(): void {
     updateText("");
-    clearAttachments();
     setPaletteOpen(false);
     focusAtEnd();
   }
@@ -266,92 +283,80 @@ export function Composer({
     );
   }
 
-  function revokeAttachmentList(list: Attachment[]): void {
-    for (const attachment of list) {
+  function updateAttachments(next: Attachment[]): void {
+    attachmentsRef.current = next;
+    setAttachments(next);
+  }
+
+  function removeAttachments(removed: readonly Attachment[]): void {
+    const remaining = attachmentsRef.current.filter((attachment) => {
+      if (!removed.includes(attachment)) return true;
       URL.revokeObjectURL(attachment.previewUrl);
-    }
-  }
-
-  function removeAttachment(id: string): void {
-    const target = attachments.find((attachment) => attachment.id === id);
-    if (target !== undefined) URL.revokeObjectURL(target.previewUrl);
-    setAttachments((prev) => prev.filter((attachment) => attachment.id !== id));
-  }
-
-  function clearAttachments(): void {
-    revokeAttachmentList(attachmentsRef.current);
-    setAttachments([]);
+      return false;
+    });
+    updateAttachments(remaining);
+    setNotice((previous) => previous === IMAGE_MODEL_NOTICE ? null : previous);
   }
 
   function imageFilesFrom(list: FileList | File[]): File[] {
     return Array.from(list).filter((file) => file.type.startsWith("image/"));
   }
 
-  async function addFiles(files: File[]): Promise<void> {
-    if (files.length === 0) return;
-    const remaining = Math.max(0, MAX_IMAGES_PER_MESSAGE - attachmentsRef.current.length);
+  function addFiles(files: File[]): void {
+    const scope = attachmentScope.current;
+    if (scope === null || files.length === 0) return;
+    if (!supportsImages(useSessionStore.getState().modelStates.get(sessionId))) {
+      setNotice(IMAGE_MODEL_NOTICE);
+      return;
+    }
+    const remaining = MAX_IMAGES_PER_MESSAGE - attachmentsRef.current.length - scope.pending;
     const accepted = files.slice(0, remaining);
-    if (files.length > remaining) {
-      setNotice("一条消息最多 4 张图片");
-    }
-    if (accepted.length === 0) return;
+    setNotice(files.length > remaining ? "一条消息最多 4 张图片" : null);
+    // 先同步预留整个批次，再开始解码，避免粘贴与拖放重复占用名额。
+    scope.pending += accepted.length;
+    for (const file of accepted) void addImage(file, scope);
+  }
 
-    const results = await Promise.allSettled(accepted.map((file) => compressImage(file)));
-    const added: Attachment[] = [];
-    let firstError: string | null = null;
-    for (const result of results) {
-      if (result.status === "fulfilled") {
-        added.push(result.value);
-      } else if (firstError === null) {
-        firstError = result.reason instanceof Error ? result.reason.message : "图片处理失败";
+  async function addImage(file: File, scope: AttachmentScope): Promise<void> {
+    try {
+      const attachment = await compressImage(file);
+      if (attachmentScope.current !== scope) {
+        URL.revokeObjectURL(attachment.previewUrl);
+        return;
       }
+      updateAttachments([...attachmentsRef.current, attachment]);
+    } catch (error) {
+      if (attachmentScope.current === scope) {
+        setNotice(error instanceof Error ? error.message : "图片处理失败");
+      }
+    } finally {
+      scope.pending -= 1;
     }
-    if (added.length > 0) {
-      setAttachments((prev) => [...prev, ...added]);
-    }
-    if (firstError !== null) setNotice(firstError);
   }
 
   function onPaste(event: ClipboardEvent<HTMLTextAreaElement>): void {
     const files = imageFilesFrom(event.clipboardData.files);
     if (files.length === 0) return;
     event.preventDefault();
-    void addFiles(files);
+    addFiles(files);
   }
 
   function onDrop(event: DragEvent<HTMLDivElement>): void {
     event.preventDefault();
-    void addFiles(imageFilesFrom(event.dataTransfer.files));
+    addFiles(imageFilesFrom(event.dataTransfer.files));
   }
 
-  async function send(): Promise<void> {
-    if (running || stopping || !connected || useAppStore.getState().creatingSession) return;
-    const hasText = text.trim() !== "";
-    const hasImages = attachments.length > 0;
-    if (!hasText && !hasImages) return;
+  function send(): void {
+    const scope = attachmentScope.current;
+    if (scope === null || sendingRef.current || !canSubmit || useAppStore.getState().creatingSession) return;
+    const { text } = draftRef.current;
+    if (text.trim() === "" && attachmentsRef.current.length === 0) return;
 
     const token = firstToken(text);
     const tokenCommand = findCommand(token);
     if (tokenCommand?.disabledReason !== undefined) {
       setNotice(`命令 ${tokenCommand.name} 不可用：${tokenCommand.disabledReason}`);
       setPaletteOpen(false);
-      return;
-    }
-
-    // 带图消息不按命令路由：命令没有图片承载，整段作为普通消息发送。
-    if (hasImages) {
-      let images: ImageInput[];
-      try {
-        images = await Promise.all(attachments.map(attachmentToInput));
-      } catch (error) {
-        setNotice(error instanceof Error ? error.message : "图片处理失败");
-        return;
-      }
-      if (onSend(text, images) === false) {
-        setNotice("未连接，消息未发送");
-        return;
-      }
-      finishSend();
       return;
     }
 
@@ -383,6 +388,17 @@ export function Composer({
         sent = true;
       },
       sendPrompt: (promptText) => {
+        // 已知 pi 命令仍走原有的纯文本 prompt 路径，附件留给下一条普通消息。
+        if (tokenCommand === undefined) {
+          if (scope.pending > 0) {
+            setNotice("正在处理图片，请稍后发送");
+            return;
+          }
+          if (attachmentsRef.current.length > 0) {
+            void sendImages(promptText, scope);
+            return;
+          }
+        }
         if (onSend(promptText) === false) {
           setNotice("未连接，消息未发送");
           return;
@@ -396,6 +412,48 @@ export function Composer({
 
     if (sent) finishSend();
     else setPaletteOpen(false);
+  }
+
+  async function sendImages(text: string, scope: AttachmentScope): Promise<void> {
+    if (!supportsImages(useSessionStore.getState().modelStates.get(sessionId))) {
+      setNotice(IMAGE_MODEL_NOTICE);
+      return;
+    }
+    const draft = draftRef.current;
+    const submittedAttachments = attachmentsRef.current;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      let images: ImageInput[];
+      try {
+        images = await Promise.all(submittedAttachments.map(attachmentToInput));
+      } catch {
+        if (attachmentScope.current === scope) setNotice("图片编码失败，请移除图片后重试");
+        return;
+      }
+      if (attachmentScope.current !== scope) return;
+      if (draftRef.current !== draft || !submittedAttachments.every((image) => attachmentsRef.current.includes(image))) {
+        setNotice("草稿或待发送图片已修改，请重新发送");
+        return;
+      }
+      if (!supportsImages(useSessionStore.getState().modelStates.get(sessionId))) {
+        setNotice(IMAGE_MODEL_NOTICE);
+        return;
+      }
+      const latest = sendState.current;
+      if (!latest.canSubmit || useAppStore.getState().creatingSession || latest.onSend(text, images) === false) {
+        setNotice("未连接，消息未发送");
+        return;
+      }
+      if (attachmentScope.current !== scope) return;
+      removeAttachments(submittedAttachments);
+      if (draftRef.current === draft) finishSend();
+    } finally {
+      if (attachmentScope.current === scope) {
+        sendingRef.current = false;
+        setSending(false);
+      }
+    }
   }
 
   function handlePick(command: CommandInfo): void {
@@ -443,6 +501,9 @@ export function Composer({
     send();
   }
 
+  const actionNotice = modelSupportsImages && notice === IMAGE_MODEL_NOTICE ? null : notice;
+  const visibleNotice = actionNotice ?? (!modelSupportsImages && attachments.length > 0 ? IMAGE_MODEL_NOTICE : null);
+
   return (
     <div ref={composerRef} data-testid="composer" className="flex min-h-0 flex-col py-3">
       <div
@@ -471,7 +532,7 @@ export function Composer({
                   type="button"
                   aria-label="移除图片"
                   title="移除图片"
-                  onClick={() => removeAttachment(attachment.id)}
+                  onClick={() => removeAttachments([attachment])}
                   className="absolute right-0 top-0 inline-flex size-5 items-center justify-center rounded-full bg-black/70 text-xs leading-none text-white transition hover:bg-black/90"
                 >
                   ×
@@ -515,9 +576,9 @@ export function Composer({
           onKeyDown={handleKeyDown}
           className="mpi-composer-input block min-h-0 max-h-52 w-full resize-none overflow-y-auto bg-transparent px-3 py-2 text-sm text-[var(--mpi-strong)] outline-none placeholder:text-[var(--mpi-muted)] read-only:text-[var(--mpi-muted)]"
         />
-        {notice === null ? null : (
+        {visibleNotice === null ? null : (
           <div role="status" className="px-3 pb-1 text-xs text-amber-400">
-            {notice}
+            {visibleNotice}
           </div>
         )}
         {/* 上下文提示以整行定位，模型 chip 再宽也不会把提示推到屏幕左侧之外。 */}
@@ -584,7 +645,7 @@ export function Composer({
                 aria-label="发送"
                 title="发送"
                 onClick={send}
-                disabled={(text.trim() === "" && attachments.length === 0) || !connected || creatingSession}
+                disabled={(text.trim() === "" && attachments.length === 0) || !connected || creatingSession || sending}
                 className="inline-flex size-8 items-center justify-center rounded-md bg-[var(--mpi-action)] text-white transition hover:bg-[#3c68bf] disabled:cursor-not-allowed disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
                 <SendIcon />
@@ -601,7 +662,7 @@ export function Composer({
           aria-hidden="true"
           tabIndex={-1}
           onChange={(event) => {
-            void addFiles(imageFilesFrom(event.target.files ?? []));
+            addFiles(imageFilesFrom(event.target.files ?? []));
             event.target.value = "";
           }}
         />

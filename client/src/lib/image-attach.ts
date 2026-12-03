@@ -24,10 +24,7 @@ export interface ImageBitmapLike {
   close?(): void;
 }
 
-/**
- * 压缩所需的位图与编码能力。生产走 `createImageBitmap` + canvas，
- * 测试注入假实现，因为 jsdom 没有真实 canvas。
- */
+/** 压缩所需的解码与编码能力。测试可注入假实现。 */
 export interface CompressDeps {
   createBitmap(file: Blob): Promise<ImageBitmapLike>;
   toBlob(
@@ -36,7 +33,7 @@ export interface CompressDeps {
     height: number,
     type: string,
     quality: number,
-  ): Promise<Blob>;
+  ): Promise<Blob | null>;
 }
 
 function isImageMime(value: string): value is ImageMimeType {
@@ -78,52 +75,77 @@ function makeAttachment(blob: Blob, mimeType: ImageMimeType): Attachment {
   };
 }
 
+const COMPRESSION_ERROR = "图片压缩失败，请换一张";
+
+async function decodeImage(file: Blob): Promise<ImageBitmapLike> {
+  if (typeof createImageBitmap === "function") {
+    try {
+      return await createImageBitmap(file);
+    } catch {
+      // 有些浏览器的 ImageBitmap 支持有限，改用 HTMLImageElement 解码。
+    }
+  }
+
+  const image = new Image();
+  const url = URL.createObjectURL(file);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = reject;
+      image.src = url;
+    });
+    return image;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 const defaultDeps: CompressDeps = {
-  createBitmap: (file) => createImageBitmap(file),
+  createBitmap: decodeImage,
   toBlob: (bitmap, width, height, type, quality) => {
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     const context = canvas.getContext("2d");
-    if (context === null) return Promise.reject(new Error("图片压缩失败，请换一张"));
+    if (context === null) throw new Error(COMPRESSION_ERROR);
     context.drawImage(bitmap as unknown as CanvasImageSource, 0, 0, width, height);
-    return new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((blob) => {
-        if (blob === null) reject(new Error("图片压缩失败，请换一张"));
-        else resolve(blob);
-      }, type, quality);
-    });
+    return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
   },
 };
 
 /**
- * 把用户选择的图片压成 WebP 附件；GIF 不转码，超限直接报错。
+ * 优先把图片压成 WebP；GIF 不转码，浏览器回退编码时采用实际的 MIME。
  * 质量按 0.82/0.7/0.55 逐级降低，三档仍超限则长边降到 1024 再试一轮。
  */
 export async function compressImage(file: File, deps: CompressDeps = defaultDeps): Promise<Attachment> {
   if (!isImageMime(file.type)) {
     throw new Error("只能发送图片");
   }
-  if (file.type === "image/gif") {
-    if (file.size > MAX_IMAGE_BYTES) throw new Error("单张图片不能超过 1.5MB");
-    return makeAttachment(file, "image/gif");
+  if (file.type === "image/gif" && file.size > MAX_IMAGE_BYTES) {
+    throw new Error("单张图片不能超过 1.5MB");
   }
-
-  const bitmap = await deps.createBitmap(file);
   try {
-    for (const maxEdge of [IMAGE_MAX_EDGE, IMAGE_FALLBACK_EDGE]) {
-      const dimensions = fitDimensions(bitmap.width, bitmap.height, maxEdge);
-      for (const quality of IMAGE_QUALITY_LADDER) {
-        const blob = await deps.toBlob(bitmap, dimensions.width, dimensions.height, "image/webp", quality);
-        if (blob.size <= MAX_IMAGE_BYTES) {
-          return makeAttachment(blob, "image/webp");
+    if (file.size === 0) throw new Error(COMPRESSION_ERROR);
+    if (file.type === "image/gif") return makeAttachment(file, "image/gif");
+
+    const bitmap = await deps.createBitmap(file);
+    try {
+      for (const maxEdge of [IMAGE_MAX_EDGE, IMAGE_FALLBACK_EDGE]) {
+        const dimensions = fitDimensions(bitmap.width, bitmap.height, maxEdge);
+        for (const quality of IMAGE_QUALITY_LADDER) {
+          const blob = await deps.toBlob(bitmap, dimensions.width, dimensions.height, "image/webp", quality);
+          if (blob !== null && blob.size > 0 && blob.size <= MAX_IMAGE_BYTES && isImageMime(blob.type)) {
+            return makeAttachment(blob, blob.type);
+          }
         }
       }
+    } finally {
+      bitmap.close?.();
     }
-    throw new Error("图片压缩失败，请换一张");
-  } finally {
-    bitmap.close?.();
+  } catch (cause) {
+    throw new Error(COMPRESSION_ERROR, { cause });
   }
+  throw new Error(COMPRESSION_ERROR);
 }
 
 /** 编码为不含 `data:` 前缀的 base64。 */

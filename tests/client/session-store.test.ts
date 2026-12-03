@@ -364,6 +364,43 @@ it("运行中的会话不发送 prompt，空闲时发送", () => {
   });
 });
 
+it("图文提交绑定起始会话，已切到另一同步会话时拒绝发送", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  const snapshot = makeSnapshot();
+  setStoreView(store, { ...snapshot, sessionId: "s2", state: { ...snapshot.state, status: "completed-read" } });
+  store.setState({ connection: "open" });
+  const images = [{ mimeType: "image/png" as const, data: "AQ==" }];
+
+  expect(store.getState().sendMessage("旧会话图文", images, "s1")).toBe(false);
+  expect(sent).toHaveLength(0);
+  expect(store.getState().sendMessage("当前会话图文", images, "s2")).toBe(true);
+  expect(sent).toEqual([expect.objectContaining({ type: "prompt", sessionId: "s2", images })]);
+});
+
+it("图片数据未通过共享校验时不提交 prompt", () => {
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  const snapshot = makeSnapshot();
+  setStoreView(store, { ...snapshot, state: { ...snapshot.state, status: "completed-read" } });
+  store.setState({ connection: "open" });
+  const images = Array.from({ length: 5 }, () => ({ mimeType: "image/png" as const, data: "AQ==" }));
+
+  expect(store.getState().sendMessage("五张图", images)).toBe(false);
+  expect(sent).toHaveLength(0);
+});
+
+it("WebSocket 拒绝发送时 sendMessage 返回 false", () => {
+  const socket = { ...fakeSocket([]), send: vi.fn(() => false) };
+  const store = createSessionStore({ createSocket: () => socket });
+  const snapshot = makeSnapshot();
+  setStoreView(store, { ...snapshot, state: { ...snapshot.state, status: "completed-read" } });
+  store.setState({ connection: "open" });
+
+  expect(store.getState().sendMessage("还在草稿里")).toBe(false);
+  expect(socket.send).toHaveBeenCalledWith(expect.objectContaining({ type: "prompt" }));
+});
+
 it("连接未打开时 sendMessage 返回 false 且不发送", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);

@@ -9,6 +9,7 @@ import type {
   SessionSnapshot,
   SessionState,
 } from "@shared/session.js";
+import { validateImageInputs } from "@shared/images.js";
 import type { PatchFrame, ServerMessage } from "@shared/ws.js";
 import { fetchModelState } from "../lib/api.js";
 import { migrateChatRebuild } from "../lib/chat-rebuild.js";
@@ -58,8 +59,8 @@ export interface SessionStore {
   subscribe(sessionId: string): void;
   /** 把一个会话加入热集合（LRU，最多 5 个），并向服务端同步 watch。 */
   touchHot(sessionId: string): void;
-  /** 返回 false 表示连接未打开或会话运行中，消息没有发出。 */
-  sendMessage(text: string, images?: ImageInput[]): boolean;
+  /** 返回 false 表示消息未发出。异步准备的消息须绑定原会话。 */
+  sendMessage(text: string, images?: ImageInput[], expectedSessionId?: string): boolean;
   /** 返回 false 表示没有发送：未连接、视图未同步或已有待确认的停止。 */
   abort(): boolean;
   /** 返回 false 表示连接未打开，回答没有发出。 */
@@ -688,25 +689,29 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         sendWatch();
       },
 
-      sendMessage(text, images) {
+      sendMessage(text, images, expectedSessionId) {
         const sessionId = get().visibleId;
-        if (sessionId === null || get().connection !== "open" || useAppStore.getState().creatingSession) return false;
+        if (sessionId === null || (expectedSessionId !== undefined && sessionId !== expectedSessionId)) return false;
+        if (get().connection !== "open" || useAppStore.getState().creatingSession) return false;
         const view = get().views.get(sessionId);
         // 没有视图或视图还没同步时，新消息可能落在旧视图上：先等权威视图。
         if (view === undefined || view.status !== "synced") return false;
         if (view.state.status === "running") return false;
         // 只有本会话待确认的停止会拦住发送，其他会话的停止与它无关。
         if (get().stopRequests.has(sessionId)) return false;
-        pendingPromptAt = Date.now();
-        set({ pendingPromptUnknown: false });
-        getSocket().send({
+        if (!validateImageInputs(images).ok) return false;
+        const sent = getSocket().send({
           type: "prompt",
           sessionId,
           text,
           clientMessageId: newClientMessageId(),
           ...(images === undefined || images.length === 0 ? {} : { images }),
         });
-        return true;
+        if (sent) {
+          pendingPromptAt = Date.now();
+          set({ pendingPromptUnknown: false });
+        }
+        return sent;
       },
 
       abort() {

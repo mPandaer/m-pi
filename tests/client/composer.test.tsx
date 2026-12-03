@@ -2,6 +2,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ImageInput, ModelState } from "../../src/shared/session.js";
+import { ChatView } from "../../client/src/components/ChatView.js";
 import { Composer } from "../../client/src/components/Composer.js";
 import { useSessionStore } from "../../client/src/store/session.js";
 
@@ -18,6 +19,31 @@ vi.mock("../../client/src/lib/image-attach.js", async (importOriginal) => {
 });
 
 const DRAFT_KEY = "m-pi:draft:s1";
+const visionModel = { provider: "test", modelId: "vision", input: ["text", "image"] } satisfies NonNullable<ModelState["current"]>;
+
+function setCurrentModel(current: ModelState["current"], sessionId = "s1") {
+  const modelStates = new Map(useSessionStore.getState().modelStates);
+  modelStates.set(sessionId, { models: [visionModel], current, thinkingLevels: [], currentThinkingLevel: null });
+  useSessionStore.setState({ modelStates });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function pasteImage(textarea: HTMLElement, file: File) {
+  fireEvent.paste(textarea, { clipboardData: { files: [file] } });
+}
+
+function delayEncoding(textarea: HTMLElement) {
+  const bytes = deferred<ArrayBuffer>();
+  const file = imageFile("sending.png");
+  file.arrayBuffer = vi.fn(() => bytes.promise);
+  pasteImage(textarea, file);
+  return bytes;
+}
 
 function imageFile(name: string, size = 16): File {
   return new File([new Uint8Array(size)], name, { type: "image/png" });
@@ -328,6 +354,7 @@ it("传入 contextUsage 时在发送键左侧渲染上下文环", () => {
 });
 
 it("粘贴图片后出现 64px 缩略图与删除按钮", async () => {
+  setCurrentModel(visionModel);
   const { textarea } = setup();
   fireEvent.paste(textarea, { clipboardData: { files: [imageFile("a.png")] } });
 
@@ -341,6 +368,7 @@ it("粘贴图片后出现 64px 缩略图与删除按钮", async () => {
 });
 
 it("点回形针触发隐藏的 file 输入", () => {
+  setCurrentModel(visionModel);
   const clickSpy = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
   try {
     setup();
@@ -352,6 +380,7 @@ it("点回形针触发隐藏的 file 输入", () => {
 });
 
 it("超过 4 张时截断并提示", async () => {
+  setCurrentModel(visionModel);
   const { textarea } = setup();
   const files = ["a", "b", "c", "d", "e"].map((name) => imageFile(`${name}.png`));
   fireEvent.paste(textarea, { clipboardData: { files } });
@@ -361,6 +390,7 @@ it("超过 4 张时截断并提示", async () => {
 });
 
 it("文字为空但有图也允许发送，图片随消息一起发出", async () => {
+  setCurrentModel(visionModel);
   const { onSend, textarea } = setup();
   fireEvent.paste(textarea, { clipboardData: { files: [imageFile("a.png")] } });
   await screen.findByAltText("已添加的图片");
@@ -379,6 +409,7 @@ it("文字为空但有图也允许发送，图片随消息一起发出", async (
 });
 
 it("发送失败时保留附件与提示", async () => {
+  setCurrentModel(visionModel);
   const onSend = vi.fn(() => false);
   const { textarea } = setup({ onSend });
   fireEvent.paste(textarea, { clipboardData: { files: [imageFile("a.png")] } });
@@ -404,4 +435,149 @@ it("模型不支持图片时禁用回形针并提示", async () => {
   const paperclip = await screen.findByRole("button", { name: "添加图片" });
   expect(paperclip).toBeDisabled();
   expect(paperclip).toHaveAttribute("title", "当前模型不支持图片");
+});
+
+it("两批压缩重叠时为第一批预留名额，仅追加四张", async () => {
+  setCurrentModel(visionModel);
+  const { textarea } = setup();
+  const pending = deferred<void>();
+  const compress = imageAttachMock.compressImage.getMockImplementation()!;
+  imageAttachMock.compressImage.mockImplementation(async (file: File) => {
+    if (file.name.startsWith("first")) await pending.promise;
+    return compress(file);
+  });
+
+  fireEvent.paste(textarea, { clipboardData: { files: [imageFile("first-a"), imageFile("first-b"), imageFile("first-c")] } });
+  fireEvent.drop(textarea, { dataTransfer: { files: [imageFile("second-a"), imageFile("second-b")] } });
+  await act(async () => pending.resolve());
+
+  expect(imageAttachMock.compressImage).toHaveBeenCalledTimes(4);
+  expect(screen.getAllByAltText("已添加的图片")).toHaveLength(4);
+  expect(screen.getByRole("status")).toHaveTextContent("一条消息最多 4 张图片");
+});
+
+it("发送编码期间由 ChatView 切换到已就绪的新会话，旧图文不会调用发送", async () => {
+  setCurrentModel(visionModel);
+  setCurrentModel(visionModel, "s2");
+  const onSend = vi.fn();
+  const chat = (sessionId: string) => <ChatView sessionId={sessionId} expectedSessionId={sessionId} entries={[]} onSend={onSend} />;
+  const { rerender } = render(chat("s1"));
+  const textarea = screen.getByRole("textbox", { name: "输入消息" });
+  fireEvent.change(textarea, { target: { value: "旧会话草稿" } });
+  const bytes = delayEncoding(textarea);
+  await screen.findByAltText("已添加的图片");
+  fireEvent.keyDown(textarea, { key: "Enter" });
+
+  rerender(chat("s2"));
+  fireEvent.change(screen.getByRole("textbox", { name: "输入消息" }), { target: { value: "新会话草稿" } });
+  await act(async () => bytes.resolve(new Uint8Array([1]).buffer));
+
+  expect(onSend).not.toHaveBeenCalled();
+  expect(localStorage.getItem(DRAFT_KEY)).toBe("旧会话草稿");
+  expect(localStorage.getItem("m-pi:draft:s2")).toBe("新会话草稿");
+});
+
+it("编码期间锁定重复提交，原图发送成功后保留新增附件", async () => {
+  setCurrentModel(visionModel);
+  const { textarea, onSend } = setup();
+  const bytes = delayEncoding(textarea);
+  await screen.findByAltText("已添加的图片");
+  fireEvent.change(textarea, { target: { value: "原始文字" } });
+  fireEvent.keyDown(textarea, { key: "Enter" });
+  fireEvent.keyDown(textarea, { key: "Enter" });
+  pasteImage(textarea, imageFile("later.png"));
+  await waitFor(() => expect(screen.getAllByAltText("已添加的图片")).toHaveLength(2));
+  await act(async () => bytes.resolve(new Uint8Array([1]).buffer));
+
+  expect(onSend).toHaveBeenCalledExactlyOnceWith("原始文字", [{ mimeType: "image/png", data: "AQ==" }]);
+  expect(screen.getByAltText("已添加的图片")).toHaveAttribute("src", "blob:test-later.png");
+  expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:test-sending.png");
+});
+
+it.each(["编辑草稿", "移除待发送的图片"])("编码期间%s使发送快照失效", async (change) => {
+  setCurrentModel(visionModel);
+  const { textarea, onSend } = setup();
+  const bytes = delayEncoding(textarea);
+  await screen.findByAltText("已添加的图片");
+  fireEvent.change(textarea, { target: { value: "原始文字" } });
+  fireEvent.keyDown(textarea, { key: "Enter" });
+  if (change === "编辑草稿") fireEvent.change(textarea, { target: { value: "新文字" } });
+  else fireEvent.click(screen.getByRole("button", { name: "移除图片" }));
+  await act(async () => bytes.resolve(new Uint8Array([1]).buffer));
+
+  expect(onSend).not.toHaveBeenCalled();
+  expect(localStorage.getItem(DRAFT_KEY)).toBe(change === "编辑草稿" ? "新文字" : "原始文字");
+});
+
+it("卸载后完成的压缩立即回收生成的预览 URL", async () => {
+  setCurrentModel(visionModel);
+  const { textarea, unmount } = setup();
+  const pending = deferred<void>();
+  const compress = imageAttachMock.compressImage.getMockImplementation()!;
+  imageAttachMock.compressImage.mockImplementationOnce(async (file: File) => {
+    await pending.promise;
+    return compress(file);
+  });
+  pasteImage(textarea, imageFile("late.png"));
+  unmount();
+  await act(async () => pending.resolve());
+
+  expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:test-late.png");
+});
+
+it("模型缺省 input 时禁用选择，也拦截粘贴和拖放", () => {
+  setCurrentModel({ provider: "test", modelId: "unspecified" });
+  const { textarea } = setup();
+  pasteImage(textarea, imageFile("paste.png"));
+  fireEvent.drop(textarea, { dataTransfer: { files: [imageFile("drop.png")] } });
+
+  expect(imageAttachMock.compressImage).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "添加图片" })).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("当前模型不支持图片");
+});
+
+it("带图切换到纯文本模型后，保留草稿并提示移除图片或切回", async () => {
+  setCurrentModel(visionModel);
+  const { textarea, onSend } = setup();
+  pasteImage(textarea, imageFile("a.png"));
+  await screen.findByAltText("已添加的图片");
+  fireEvent.change(textarea, { target: { value: "保留文字" } });
+  act(() => setCurrentModel({ provider: "test", modelId: "text-only", input: ["text"] }));
+  await act(async () => { fireEvent.keyDown(textarea, { key: "Enter" }); });
+
+  expect(onSend).not.toHaveBeenCalled();
+  expect(screen.getByRole("status")).toHaveTextContent(/移除图片.*切换/);
+  expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "移除图片" }));
+  fireEvent.keyDown(textarea, { key: "Enter" });
+  expect(onSend).toHaveBeenCalledExactlyOnceWith("保留文字");
+});
+
+it("编码期间切换到纯文本模型会阻止提交", async () => {
+  setCurrentModel(visionModel);
+  const { textarea, onSend } = setup();
+  const bytes = delayEncoding(textarea);
+  await screen.findByAltText("已添加的图片");
+  fireEvent.keyDown(textarea, { key: "Enter" });
+  act(() => setCurrentModel({ provider: "test", modelId: "text-only", input: ["text"] }));
+  await act(async () => bytes.resolve(new Uint8Array([1]).buffer));
+
+  expect(onSend).not.toHaveBeenCalled();
+  expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
+});
+
+it("暂存图片时手输 /model 仍打开模型选择器并保留附件", async () => {
+  setCurrentModel(visionModel);
+  const onOpenModel = vi.fn();
+  const { textarea, onSend } = setup({ onOpenModel });
+  pasteImage(textarea, imageFile("a.png"));
+  await screen.findByAltText("已添加的图片");
+  fireEvent.change(textarea, { target: { value: "/model" } });
+  // 点击发送直接覆盖提交路由，避免被命令面板的 Enter 选择处理短路。
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "发送" })); });
+
+  expect(onOpenModel).toHaveBeenCalledWith(expect.any(Object), "models");
+  expect(onSend).not.toHaveBeenCalled();
+  expect(textarea.value).toBe("");
+  expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
 });
