@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { MAX_MODELS_FILE_BYTES } from "../src/server/pi-config.js";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { login, makeTestContext } from "./helpers/app.js";
 import { listenForWs, nextMessage, nextOfType, openWs } from "./helpers/ws.js";
@@ -188,6 +189,30 @@ it("model-state 接口从 models.json 读取显示名，去重且不标记为托
       { id: "relay", name: "Relay", managed: false },
       { id: "anthropic", name: "Anthropic", managed: false },
       { id: "openai", managed: false },
+    ]);
+  } finally {
+    await ctx.close();
+  }
+});
+
+it("models.json 超过字节上限时 model-state 仍返回去重后的供应商，但省略名称", async () => {
+  const { ctx, cookie, session } = await setup({ scenario: scenario() });
+  try {
+    const { piAgentDir } = ctx.config;
+    mkdirSync(piAgentDir, { recursive: true });
+    const contents = JSON.stringify({ providers: { relay: { name: "Relay" } } });
+    writeFileSync(join(piAgentDir, "models.json"), contents.padEnd(MAX_MODELS_FILE_BYTES + 1024, " "));
+
+    const res = await ctx.app.inject({
+      method: "GET",
+      url: `/api/sessions/${session.id}/model-state`,
+      headers: { cookie },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().providers).toStrictEqual([
+      { id: "relay", managed: false },
+      { id: "anthropic", managed: false },
     ]);
   } finally {
     await ctx.close();

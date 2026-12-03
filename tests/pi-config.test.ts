@@ -2,7 +2,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { countForeignProviders, piModelsPath, readPiProviderNames } from "../src/server/pi-config.js";
+import {
+  countForeignProviders, MAX_MODELS_FILE_BYTES, piModelsPath, readPiProviderNames,
+} from "../src/server/pi-config.js";
 
 let agentDir: string;
 
@@ -42,6 +44,20 @@ it.each(["{ invalid", "[]", '{"providers": ["magpie"]}'])("models.json 非法或
 });
 
 it("models.json 缺失时返回空值", () => {
+  expect(readPiProviderNames(agentDir)).toEqual(new Map());
+  expect(countForeignProviders(agentDir)).toBe(0);
+});
+
+it("models.json 达到字节上限时仍可读取", () => {
+  const contents = JSON.stringify({ providers: { relay: { name: "Relay" } } });
+  writeFileSync(piModelsPath(agentDir), contents.padEnd(MAX_MODELS_FILE_BYTES, " "));
+  expect(readPiProviderNames(agentDir)).toEqual(new Map([["relay", "Relay"]]));
+  expect(countForeignProviders(agentDir)).toBe(1);
+});
+
+it("models.json 超过字节上限时返回空值", () => {
+  const contents = JSON.stringify({ providers: { relay: { name: "Relay" } } });
+  writeFileSync(piModelsPath(agentDir), contents.padEnd(MAX_MODELS_FILE_BYTES + 1024, " "));
   expect(readPiProviderNames(agentDir)).toEqual(new Map());
   expect(countForeignProviders(agentDir)).toBe(0);
 });
