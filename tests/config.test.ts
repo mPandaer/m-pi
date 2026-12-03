@@ -77,6 +77,23 @@ describe("loadConfig", () => {
     }
   });
 
+  it("magpie 缺省或为 null 时不启用集成", () => {
+    expect(loadConfig(writeConfig({ password, cookieSecret: "s" })).magpie).toBeNull();
+    expect(loadConfig(writeConfig({ password, cookieSecret: "s", magpie: null })).magpie).toBeNull();
+  });
+
+  it("按生效的主端口补齐 magpie 默认值，并在验证失败时带上配置路径", () => {
+    const magpie = { pageUrl: "http://127.0.0.1:3430", pageKey: "0123456789abcdef" };
+    expect(loadConfig(writeConfig({ password, cookieSecret: "s", magpie })).magpie).toEqual({
+      ...magpie, gatewayUrl: "http://127.0.0.1:3425", proxyPort: 8788,
+    });
+    expect(loadConfig(writeConfig({ password, cookieSecret: "s", port: 9000, magpie })).magpie?.proxyPort).toBe(9001);
+    const file = writeConfig({ password, cookieSecret: "s", port: 9000, magpie: { ...magpie, proxyPort: 9000 } });
+    expect(() => loadConfig(file)).toThrow(expect.objectContaining({
+      name: "ConfigError", code: "invalid", path: file, message: expect.stringContaining("magpie.proxyPort"),
+    }));
+  });
+
   it("后台保活默认关闭并且只接受布尔配置", () => {
     const env = { HOME: "/home/me" };
     const base = { password, cookieSecret: "s" };
