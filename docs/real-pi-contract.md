@@ -148,7 +148,7 @@
 
 真实 pi 事件继承自 `AgentSessionEvent`；事件名（`agent_start`、`agent_settled`、`message_start/update/end`、`tool_execution_*`、`entry_appended`、`session_info_changed`、`compaction_*` 等）与 `src/server/sessions/events.ts` 消费的名称一致，但 `message_*` 的负载形状与最初实现不同：
 
-- `message_start` / `message_end` 只带 `{type, message}`，消息本身没有 `id`；
+- `message_start` / `message_end` 只带 `{type, message}`，消息本身没有 `id`；普通用户消息的 `message_end` 先于 JSONL 追加，pi 1.7.0 不为这次追加发 `entry_appended`。持久条目可以通过原始 `message.timestamp` 和完整内容对齐。
 - `message_update` 为 `{type, usage, assistantMessageEvent:{type:"text_delta"|"thinking_delta"|"toolcall_*"|"text_end"|"thinking_end"|..., contentIndex, delta|content|toolCall}}`，没有顶层 `messageId` / `contentIndex` / `delta` / `type:"thinking"`；
 - `text_end` / `thinking_end` / `toolcall_end` 是嵌套事件，不是顶层会话事件。
 
