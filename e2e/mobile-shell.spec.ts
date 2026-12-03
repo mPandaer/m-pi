@@ -391,7 +391,7 @@ test.describe("移动端固定壳", () => {
     expect(await input.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   });
 
-  test("横屏 740×300 下 6 行草稿、4 张附件与未确认发送提示区并存，发送键仍完整可见", async ({ page }) => {
+  test("横屏 740×300 下 6 行草稿、4 张附件、子代理行与未确认发送提示区并存，发送键仍完整可见", async ({ page }) => {
     await prepareOnDesktop(page);
     await newSession(page);
     await reloadInMobile(page, { width: 740, height: 300 });
@@ -437,12 +437,17 @@ test.describe("移动端固定壳", () => {
       return Math.round(box!.y + box!.height);
     }).toBe(300);
 
-    const [noticeBox, noticeComposerBox, noticeSendBox, noticeMetrics] = await Promise.all([
+    // 输入区上方还有子代理提示行：它与草稿、附件、提示区一起进收缩预算。
+    const hint = composer.getByTestId("subagent-hint");
+    await expect(hint).toBeVisible();
+    const [hintBox, noticeBox, noticeComposerBox, noticeSendBox, noticeMetrics] = await Promise.all([
+      hint.boundingBox(),
       notice.boundingBox(),
       composer.boundingBox(),
       composer.getByRole("button", { name: "发送", exact: true }).boundingBox(),
       input.evaluate((element) => ({ scrollHeight: element.scrollHeight, clientHeight: element.clientHeight })),
     ]);
+    expect(hintBox!.y + hintBox!.height).toBeLessThanOrEqual(300);
     // 提示区自己完整落在可视区内，且不把发送键顶出去。
     expect(noticeBox!.height).toBeGreaterThanOrEqual(40);
     expect(noticeBox!.y + noticeBox!.height).toBeLessThanOrEqual(300);

@@ -110,10 +110,11 @@ const scenario = {
     { match: "set_thinking_level", repeat: true, responseDelayMs: 450 },
     {
       // 发送确认迟迟不回：客户端停在「未确认发送」提示区，直到 15s 超时给出结果。
+      // 回执推迟到 40s，给超时后的布局断言留出余量（手机输入区还有附件、提示区与子代理行）。
       match: "prompt",
       matchMessage: "未确认发送样例",
       response: { disposition: "accepted" },
-      responseDelayMs: 20000,
+      responseDelayMs: 40000,
     },
     {
       match: "get_session_stats",
@@ -288,6 +289,17 @@ const scenario = {
         ].join("\n") }] } },
         { type: "tool_execution_end", toolCallId: "scroll-bash", toolName: "bash", result: { command: "输出样例", stdout: "long log " + "x".repeat(180), exitCode: 0 } },
         { type: "tool_execution_end", toolCallId: "scroll-edit", toolName: "edit", result: { path: "wide.ts", diff: "@@ -1 +1 @@\n-old\n+long diff " + "x".repeat(180) } },
+        { type: "agent_settled" },
+      ],
+    },
+    {
+      // 手机端路径 sheet：助手正文里带绝对路径，Markdown 会把它变成可点的路径入口。
+      match: "prompt",
+      matchMessage: "路径样例",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "改了 /tmp/m-pi-e2e-project/src/main.ts 这个文件" }] } },
         { type: "agent_settled" },
       ],
     },

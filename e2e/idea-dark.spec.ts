@@ -1,30 +1,36 @@
 import { realpathSync } from "node:fs";
 import type { SessionSummary } from "../src/shared/types.js";
 import { expect, test, type Locator } from "@playwright/test";
-import { ensureProject, login, newSession, PROJECT_NAME, PROJECT_PATH } from "./helpers/workspace.js";
+import {
+  ensureProject,
+  ensureProjectOnMobile,
+  login,
+  newSession,
+  newSessionOnMobile,
+  PROJECT_NAME,
+  PROJECT_PATH,
+  sendOnMobile,
+} from "./helpers/workspace.js";
 
 test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
 
-test("窄屏内容块各自横滚且支持键盘操作", async ({ page, browserName }) => {
+test("390 宽下代码、表格与 diff 各自横滚，对话流与页面都不横向溢出", async ({ page, browserName }) => {
   await page.setViewportSize({ width: 390, height: 760 });
   await login(page);
-  await expect(page.getByTestId("mobile-shell")).toBeVisible();
-  await page.getByRole("button", { name: "打开项目列表" }).click();
-  await ensureProject(page);
-  await newSession(page);
-  await page.getByLabel("输入消息").fill("滚动样式样例");
-  await page.keyboard.press("Enter");
-  const feed = page.getByTestId("chat-scroll");
+  await ensureProjectOnMobile(page);
+  await newSessionOnMobile(page);
+  await sendOnMobile(page, "滚动样式样例");
+  const feed = page.getByTestId("mobile-chat-feed");
+  // 手机端一次提问一张执行卡，默认收起：先展开卡，再展开卡内具体工具。
+  await feed.getByRole("button", { name: /执行完成/ }).click({ timeout: 15_000 });
+  await feed.locator("summary").filter({ hasText: "输出样例" }).click();
+  await feed.locator("summary").filter({ hasText: "wide.ts" }).click();
   const longCode = feed.locator("pre").filter({ hasText: "long code" });
   const shortCode = feed.locator("pre").filter({ hasText: "short code" });
   await expect(longCode).toHaveClass(/\bmpi-scroll-x\b/);
   await expect(longCode).toHaveAttribute("tabindex", "0");
-  await expect(page.getByRole("region", { name: "表格" })).toBeVisible();
-  // 工具进入默认收起的执行过程：先展开过程，再展开具体工具。
-  await feed.getByRole("button", { name: /执行过程/ }).click();
-  await feed.locator("summary").filter({ hasText: "输出样例" }).click();
-  await feed.locator("summary").filter({ hasText: "wide.ts" }).click();
   for (const block of [longCode, ...["表格", "命令输出", "代码差异"].map(name => feed.getByRole("region", { name, exact: true }))]) {
+    await expect(block).toBeVisible();
     expect(await block.evaluate(el => el.scrollWidth)).toBeGreaterThan(await block.evaluate(el => el.clientWidth));
   }
   expect(await shortCode.evaluate(el => el.scrollWidth === el.clientWidth)).toBe(true);
@@ -139,14 +145,16 @@ test("桌面两栏独立按需显示滑块，长对话可回到底部", async ({
 });
 
 
-test("窄屏侧栏关闭后焦点回到入口，隐藏内容退出 Tab 顺序", async ({ page }) => {
+test("手机抽屉关闭后焦点回到入口，隐藏内容退出 Tab 顺序", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 760 });
   await login(page);
   const opener = page.getByRole("button", { name: "打开项目列表" });
   await opener.press("Enter");
-  await page.getByRole("button", { name: "关闭项目列表" }).press("Enter");
+  const drawer = page.getByTestId("mobile-drawer");
+  await expect(drawer).toHaveAttribute("aria-hidden", "false");
+  await drawer.getByRole("button", { name: "关闭项目列表" }).press("Enter");
   await expect(opener).toBeFocused();
-  await expect(page.getByTestId("sidebar")).toHaveAttribute("inert", "");
+  await expect(drawer).toHaveAttribute("inert", "");
 });
 
 test("短消息正文不被复制按钮覆盖，键盘聚焦可见", async ({ page }) => {
@@ -186,7 +194,7 @@ async function expectCopyFailureWithoutResizing(article: Locator): Promise<void>
   expect(bubbleAfter.height).toBe(bubbleBefore.height);
 }
 
-test("窄屏长消息的复制失败图标完整落在视口内且不改变气泡尺寸", async ({ page }) => {
+test("390 宽长消息的复制失败图标完整落在视口内且不改变气泡尺寸", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", {
@@ -196,26 +204,23 @@ test("窄屏长消息的复制失败图标完整落在视口内且不改变气�
     Document.prototype.execCommand = () => false;
   });
   await login(page);
-  await page.getByRole("button", { name: "打开项目列表" }).click();
-  await ensureProject(page);
-  await newSession(page);
+  await ensureProjectOnMobile(page);
+  await newSessionOnMobile(page);
   const text = "这是一条会占满气泡宽度的用户消息".repeat(4);
   const secondText = "第二条用户消息";
   const input = page.getByLabel("输入消息");
-  const feed = page.getByTestId("chat-scroll");
-  await input.fill(text);
-  await input.press("Enter");
+  const feed = page.getByTestId("mobile-chat-feed");
+  await sendOnMobile(page, text);
   await expect(feed.getByText("流式回复", { exact: true })).toBeVisible();
   await expect(input).toBeEditable();
-  await input.fill(secondText);
-  await input.press("Enter");
+  await sendOnMobile(page, secondText);
   const article = feed.locator("article").filter({ hasText: text });
   const secondArticle = feed.locator("article").filter({ hasText: secondText });
   await expect(secondArticle).toBeVisible();
   await expectCopyFailureWithoutResizing(article);
 });
 
-test("窄屏单字消息的复制失败图标完整落在视口内且不改变气泡尺寸", async ({ page }) => {
+test("390 宽单字消息的复制失败图标完整落在视口内且不改变气泡尺寸", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 780 });
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", {
@@ -225,13 +230,10 @@ test("窄屏单字消息的复制失败图标完整落在视口内且不改变�
     Document.prototype.execCommand = () => false;
   });
   await login(page);
-  await page.getByRole("button", { name: "打开项目列表" }).click();
-  await ensureProject(page);
-  await newSession(page);
-  const input = page.getByLabel("输入消息");
-  await input.fill("好");
-  await input.press("Enter");
-  const article = page.getByTestId("chat-scroll").locator("article").filter({
+  await ensureProjectOnMobile(page);
+  await newSessionOnMobile(page);
+  await sendOnMobile(page, "好");
+  const article = page.getByTestId("mobile-chat-feed").locator("article").filter({
     has: page.getByText("好", { exact: true }),
   });
   await expectCopyFailureWithoutResizing(article);
@@ -396,11 +398,14 @@ for (const viewport of [{ width: 1280, height: 820 }, { width: 390, height: 780 
   test(`上下文环 tooltip 在 ${viewport.width}px 下落在输入区上方且在视口内`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await login(page);
-    // 窄屏的项目与会话在抽屉里，先打开才能添加项目、新建会话。
-    const drawerOpener = page.getByRole("button", { name: "打开项目列表" });
-    if (await drawerOpener.count() > 0) await drawerOpener.click();
-    await ensureProject(page);
-    await newSession(page);
+    // 窄屏走手机壳：项目与会话在抽屉里，新建会话走浮动「＋」。
+    if (viewport.width < 768) {
+      await ensureProjectOnMobile(page);
+      await newSessionOnMobile(page);
+    } else {
+      await ensureProject(page);
+      await newSession(page);
+    }
     const ring = page.getByTestId("context-ring");
     await expect(ring).toBeVisible({ timeout: 10_000 });
     await ring.click();

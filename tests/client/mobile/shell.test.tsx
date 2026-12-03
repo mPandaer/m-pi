@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ExtensionRequest, SessionSnapshot } from "../../../src/shared/session.js";
 import type { SessionSummary } from "../../../src/shared/types.js";
 import { App } from "../../../client/src/App.js";
 import { MobileShell } from "../../../client/src/mobile/MobileShell.js";
@@ -23,6 +24,68 @@ const SESSION: SessionSummary = {
   lastError: null,
   titleSyncPending: false,
 };
+
+const PATH = "/home/lwh/agent-work/m-pi/client/src/mobile/MobileShell.tsx";
+
+const OTHER_SESSION: SessionSummary = {
+  ...SESSION,
+  id: "s2",
+  sessionFile: "/p/a/s2.jsonl",
+  title: "另一个任务",
+  lastActivityAt: "2026-01-03T00:00:00.000Z",
+  lastCompletedAt: "2026-01-03T00:00:00.000Z",
+  lastReadAt: "2026-01-03T00:00:00.000Z",
+};
+
+/** 一条带绝对路径的助手消息：点它才会打开路径 sheet。 */
+function viewWithPath(pendingExtensions: ExtensionRequest[] = []): SessionSnapshot {
+  return {
+    sessionId: SESSION.id,
+    revision: 1,
+    state: {
+      status: "completed-read",
+      title: SESSION.title,
+      lastActivityAt: SESSION.lastActivityAt,
+      lastCompletedAt: SESSION.lastCompletedAt,
+      lastReadAt: SESSION.lastReadAt,
+      error: null,
+      needsAction: false,
+    },
+    entries: [{ id: "a1", type: "assistant", text: `改了 ${PATH} 这个文件`, assistantEnd: "final" }],
+    pendingExtensions,
+    commands: [],
+  };
+}
+
+/** 一条带图片的用户消息：点缩略图才打开图片预览。 */
+function viewWithImage(
+  pendingExtensions: ExtensionRequest[] = [],
+  sessionId = SESSION.id,
+  title = SESSION.title,
+): SessionSnapshot {
+  return {
+    sessionId,
+    revision: 1,
+    state: {
+      status: "completed-read",
+      title,
+      lastActivityAt: SESSION.lastActivityAt,
+      lastCompletedAt: SESSION.lastCompletedAt,
+      lastReadAt: SESSION.lastReadAt,
+      error: null,
+      needsAction: false,
+    },
+    entries: [{
+      id: "u-img",
+      type: "user",
+      text: "",
+      imageRef: "ref-1",
+      images: [{ mimeType: "image/png", bytes: 8 }],
+    }],
+    pendingExtensions,
+    commands: [],
+  };
+}
 
 /** App 在 1024 宽时会挂载桌面壳，这里只需要一个不会真连网的 WebSocket。 */
 class SilentWebSocket {
@@ -185,4 +248,113 @@ it("按窗口宽度选壳：390 用手机壳，1024 用桌面壳", () => {
   expect(screen.queryByTestId("mobile-shell")).toBeNull();
   // 桌面壳专有 landmark：只断言“不是手机壳”证明不了选到了桌面布局。
   expect(screen.getByTestId("sidebar")).toBeInTheDocument();
+});
+
+it("路径 sheet 占着顶层时点会话 ⋯ 不打开动作表", () => {
+  useAppStore.setState({ sessions: [SESSION], selectedSessionId: SESSION.id });
+  setVisibleView(viewWithPath());
+  render(<MobileShell />);
+
+  fireEvent.click(screen.getByRole("button", { name: PATH }));
+  expect(screen.getByRole("dialog", { name: "文件路径" })).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+  // 同一时刻只有一个顶层浮层：路径 sheet 没被动作表顶掉，也没有两层同时存在。
+  expect(screen.queryByRole("dialog", { name: SESSION.title })).toBeNull();
+  expect(screen.getAllByRole("dialog")).toEqual([screen.getByRole("dialog", { name: "文件路径" })]);
+});
+
+it("路径 sheet 打开时扩展请求到达，路径关闭且只剩扩展 sheet", () => {
+  useAppStore.setState({ sessions: [SESSION], selectedSessionId: SESSION.id });
+  setVisibleView(viewWithPath());
+  render(<MobileShell />);
+
+  fireEvent.click(screen.getByRole("button", { name: PATH }));
+  expect(screen.getByRole("dialog", { name: "文件路径" })).toBeInTheDocument();
+
+  act(() => {
+    setVisibleView(viewWithPath([{ requestId: "ext-1", kind: "confirm", message: "请确认扩展操作" }]));
+  });
+
+  // 扩展请求优先：路径 sheet 收起，不会和扩展 sheet 各挂一份焦点与 Esc 监听。
+  expect(screen.queryByRole("dialog", { name: "文件路径" })).toBeNull();
+  expect(screen.getAllByRole("dialog")).toEqual([screen.getByRole("dialog", { name: "需要确认" })]);
+});
+
+it("Esc 只关闭路径 sheet，不连带关掉别的浮层", () => {
+  useAppStore.setState({ sessions: [SESSION], selectedSessionId: SESSION.id });
+  setVisibleView(viewWithPath());
+  render(<MobileShell />);
+
+  fireEvent.click(screen.getByRole("button", { name: PATH }));
+  expect(screen.getByRole("dialog", { name: "文件路径" })).toBeInTheDocument();
+
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  // 关掉路径后 ⋯ 照常工作：Esc 只消费了路径这一层，没有把动作表也一起关掉。
+  fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+  expect(screen.getByRole("dialog", { name: SESSION.title })).toBeInTheDocument();
+});
+
+it("图片预览占着顶层时点会话 ⋯ 不打开动作表，点遮罩关闭后焦点回到缩略图", () => {
+  useAppStore.setState({ sessions: [SESSION], selectedSessionId: SESSION.id });
+  setVisibleView(viewWithImage());
+  render(<MobileShell />);
+
+  const thumbnail = screen.getByRole("button", { name: "图片 1" });
+  fireEvent.click(thumbnail);
+  const dialog = screen.getByRole("dialog", { name: "图片 1" });
+  expect(within(dialog).getByRole("img")).toHaveAttribute("src", "/api/sessions/s1/images/ref-1/0");
+  expect(screen.getByRole("button", { name: "关闭图片预览" })).toHaveFocus();
+
+  fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+  // 同一时刻只有一个顶层浮层：图片预览没被动作表顶掉，也没有两层同时存在。
+  expect(screen.queryByRole("dialog", { name: SESSION.title })).toBeNull();
+  expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+
+  fireEvent.click(dialog.parentElement!);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(thumbnail).toHaveFocus();
+});
+
+it("图片打开时扩展请求到达，图片关闭且 Esc 只落到扩展 sheet", () => {
+  useAppStore.setState({ sessions: [SESSION], selectedSessionId: SESSION.id });
+  setVisibleView(viewWithImage());
+  render(<MobileShell />);
+
+  fireEvent.click(screen.getByRole("button", { name: "图片 1" }));
+  expect(screen.getByRole("dialog", { name: "图片 1" })).toBeInTheDocument();
+
+  act(() => {
+    setVisibleView(viewWithImage([{ requestId: "ext-1", kind: "confirm", message: "请确认扩展操作" }]));
+  });
+
+  // 扩展优先：图片预览收起，不会和扩展 sheet 各挂一份焦点与 Esc 监听。
+  expect(screen.queryByRole("dialog", { name: "图片 1" })).toBeNull();
+  expect(screen.getAllByRole("dialog")).toEqual([screen.getByRole("dialog", { name: "需要确认" })]);
+
+  // Esc 落在扩展 sheet 上（连接未就绪 → 显示未发送提示），图片没有趁机冒回来。
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.getByRole("alert")).toHaveTextContent("未连接，回答未发送，请重试");
+  expect(screen.queryByRole("dialog", { name: "图片 1" })).toBeNull();
+});
+
+it("切走会话后图片预览收起，顶层不留旧图", () => {
+  useAppStore.setState({ sessions: [SESSION, OTHER_SESSION], selectedSessionId: SESSION.id });
+  setVisibleView(viewWithImage());
+  render(<MobileShell />);
+
+  fireEvent.click(screen.getByRole("button", { name: "图片 1" }));
+  expect(screen.getByRole("dialog", { name: "图片 1" })).toBeInTheDocument();
+
+  act(() => {
+    useAppStore.setState({ selectedSessionId: OTHER_SESSION.id });
+    setVisibleView(viewWithImage([], OTHER_SESSION.id, OTHER_SESSION.title));
+  });
+  expect(screen.queryByRole("dialog", { name: "图片 1" })).toBeNull();
+
+  // 顶层已清空：⋯ 照常打开新会话的动作表。
+  fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
+  expect(screen.getByRole("dialog", { name: OTHER_SESSION.title })).toBeInTheDocument();
 });

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, JSX } from "react";
-import type { CommandInfo, ContextUsage, ImageInput, ModelState, SessionStatus } from "@shared/session.js";
+import type { CommandInfo, ContextUsage, ImageInput, ModelState, SessionStatus, SubagentInfo } from "@shared/session.js";
 import type { PromptSendMode } from "@shared/ws.js";
 import { MAX_IMAGES_PER_MESSAGE } from "@shared/images.js";
 import { commandQuery, recordRecentCommand, routeInput } from "../core/commands.js";
@@ -9,6 +9,7 @@ import { attachmentToInput, compressImage, type Attachment } from "../core/image
 import { useSessionStore, type PromptSubmission, type StopStatus } from "../core/store/session.js";
 import { ContextRing } from "../core/ui/ContextRing.js";
 import { MobileCommandPalette } from "./CommandPalette.js";
+import { SubagentHint } from "./SubagentHint.js";
 
 /** 输入框自增高上限；超出后内部滚动。 */
 const MAX_TEXTAREA_HEIGHT = 160;
@@ -52,6 +53,8 @@ export interface ComposerProps {
   onDismissCommandNotice?(): void;
   /** 当前上下文占用；缺省时不渲染上下文环。 */
   contextUsage?: ContextUsage | null;
+  /** 会话内正在运行的子代理；空名单时输入区上方不占位。 */
+  subagents?: readonly SubagentInfo[];
   /** 测试注入：读取模型状态；缺省使用共享 store 的 `loadModelState`。 */
   loadModelState?(sessionId: string): Promise<ModelState>;
 }
@@ -125,6 +128,7 @@ export function Composer({
   commandNotice = null,
   onDismissCommandNotice,
   contextUsage,
+  subagents,
   loadModelState,
 }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(sessionId));
@@ -137,6 +141,9 @@ export function Composer({
   // 提示区实测高度：文案会换行、「清除未确认的发送」按钮会多占一行。
   const [noticeHeight, setNoticeHeight] = useState(0);
   const noticeRef = useRef<HTMLDivElement | null>(null);
+  // 子代理提示行实测高度：展开展成多行时也要从输入框上限里扣掉。
+  const [hintHeight, setHintHeight] = useState(0);
+  const hintRef = useRef<HTMLDivElement | null>(null);
   // 命令面板按输入区上沿到可视区顶部的可用距离定位与限高。
   const [metrics, setMetrics] = useState<ComposerMetrics>({
     availableAbove: 0,
@@ -275,14 +282,16 @@ export function Composer({
     element.style.height = `${Math.min(element.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
   }, [text, sessionId]);
 
-  // 提示区不吃输入框的收缩预算：每次渲染后量一次，供 CSS 从输入框上限里扣掉。
-  // 提示区高度与输入框高度无关，量到后一次渲染即收敛。
+  // 提示区与子代理行不吃输入框的收缩预算：每次渲染后各量一次，供 CSS 从输入框上限里扣掉。
+  // 它们的高度与输入框高度无关，量到后一次渲染即收敛。
   useLayoutEffect(() => {
     const next = noticeRef.current?.offsetHeight ?? 0;
     setNoticeHeight((current) => (current === next ? current : next));
+    const nextHint = hintRef.current?.offsetHeight ?? 0;
+    setHintHeight((current) => (current === nextHint ? current : nextHint));
   });
 
-  // 输入区高度与位置只受输入框、提示区与附件行影响；面板是 fixed，不会反过来拉高它。
+  // 输入区高度与位置只受输入框、子代理行、提示区与附件行影响；面板是 fixed，不会反过来拉高它。
   useLayoutEffect(() => {
     syncComposerMetrics();
   });
@@ -546,10 +555,17 @@ export function Composer({
       style={{
         "--mpi-composer-attachments": `${attachments.length === 0 ? 0 : ATTACHMENT_ROW_HEIGHT}px`,
         "--mpi-composer-notice": `${noticeHeight}px`,
+        "--mpi-composer-hint": `${hintHeight}px`,
         "--mpi-palette-bottom": `${metrics.paletteBottom}px`,
         "--mpi-palette-max-height": `${paletteMaxHeight(metrics)}px`,
       } as CSSProperties}
     >
+      {subagents === undefined || subagents.length === 0 ? null : (
+        <div ref={hintRef}>
+          {/* 展开态是行的本地状态；换会话必须重挂，不沿用上一个会话的展开选择。 */}
+          <SubagentHint key={`subagents:${sessionId}`} subagents={subagents} />
+        </div>
+      )}
       {commandSearch === null || stopping ? null : (
         <MobileCommandPalette
           commands={commands}

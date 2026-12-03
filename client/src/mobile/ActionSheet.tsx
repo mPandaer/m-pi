@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { ReactNode } from "react";
 
 export interface ActionSheetItem {
   label: string;
@@ -15,6 +16,10 @@ export interface ActionSheetProps {
   items: readonly ActionSheetItem[];
   /** 打开时焦点落在哪里：第一个条目（默认）或底部「取消」。 */
   initialFocus?: "first" | "cancel";
+  /** 条目上方的自定义内容，例如只读的完整路径。 */
+  children?: ReactNode;
+  /** 底部关闭键的文字；默认「取消」。只读浮层用「关闭」。 */
+  cancelLabel?: string;
   onClose(): void;
 }
 
@@ -24,7 +29,7 @@ export interface ActionSheetProps {
  * 关闭后焦点回到打开它的元素（手机上没有键盘时靠这一条找回位置）。
  * 危险操作用 `initialFocus="cancel"`：长按 Enter 先落在「取消」上，不会直接确认。
  */
-export function ActionSheet({ open, title, items, initialFocus = "first", onClose }: ActionSheetProps) {
+export function ActionSheet({ open, title, items, initialFocus = "first", children, cancelLabel = "取消", onClose }: ActionSheetProps) {
   const restoreFocus = useRef<HTMLElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -95,6 +100,7 @@ export function ActionSheet({ open, title, items, initialFocus = "first", onClos
         <div aria-hidden="true" className="mx-auto my-2 h-1 w-9 shrink-0 rounded-full bg-[#55585e]" />
         <h2 className="shrink-0 px-4 pb-2 text-sm font-semibold text-[var(--mpi-strong)]">{title}</h2>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {children === undefined ? null : <div className="px-4 pb-2">{children}</div>}
           {items.map((item) => (
             <button
               key={item.label}
@@ -117,7 +123,7 @@ export function ActionSheet({ open, title, items, initialFocus = "first", onClos
             onClick={onClose}
             className="min-h-12 w-full rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-canvas)] text-[15px] text-[var(--mpi-strong)] active:bg-[var(--mpi-hover)]"
           >
-            取消
+            {cancelLabel}
           </button>
         </div>
       </div>

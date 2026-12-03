@@ -1,15 +1,17 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SessionStatus } from "@shared/session.js";
 import { useCommandResults } from "../core/hooks/useCommandResults.js";
 import { useWorkspaceSession } from "../core/hooks/useWorkspaceSession.js";
 import { useAppStore } from "../core/store/app.js";
 import { useSessionStore } from "../core/store/session.js";
+import { ImageLightbox } from "../core/ui/ImageLightbox.js";
 import { ChatFeed } from "./ChatFeed.js";
 import { Composer } from "./Composer.js";
 import { Drawer } from "./Drawer.js";
 import { ExtensionSheet } from "./ExtensionSheet.js";
 import { MagpieScreen } from "./MagpieScreen.js";
 import { ModelSheet } from "./ModelSheet.js";
+import { PathSheet } from "./PathSheet.js";
 import { SessionScreen } from "./SessionScreen.js";
 import { SettingsScreen } from "./SettingsScreen.js";
 import { SessionActions } from "./sheets/SessionActions.js";
@@ -48,6 +50,8 @@ export function MobileShell() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [commandNotice, setCommandNotice] = useState<string | null>(null);
   const openerRef = useRef<HTMLButtonElement | null>(null);
+  // 图片预览的焦点兜底：缩略图已随会话切走时回到壳上。
+  const shellRef = useRef<HTMLDivElement | null>(null);
 
   // 应用命令的结果和桌面壳同一套还原逻辑，提示先显示在输入区里。
   useCommandResults({
@@ -75,6 +79,14 @@ export function MobileShell() {
   // 扩展 sheet 只在会话屏挂载；设置页看不到它，就不能拿它挡设置页的浮层。
   const extensionOnTop = screen === "sessions" && pendingExtensionCount > 0;
   const topLayer = useTopLayer(extensionOnTop);
+  const closeTopLayer = topLayer.close;
+  // 图片预览属于打开它的会话：切走就收起，不把上一条会话的图盖在新会话上。
+  const image = topLayer.layer.kind === "image" && topLayer.layer.sessionId === selectedSessionId
+    ? topLayer.layer
+    : null;
+  useEffect(() => {
+    if (topLayer.layer.kind === "image" && image === null) closeTopLayer();
+  }, [topLayer.layer, image, closeTopLayer]);
 
   /**
    * 换屏的唯一入口：抽屉与浮层只属于当前屏，换屏前一律收起。
@@ -99,6 +111,8 @@ export function MobileShell() {
 
   return (
     <div
+      ref={shellRef}
+      tabIndex={-1}
       data-testid="mobile-shell"
       className="mpi-workspace fixed inset-0 overflow-hidden bg-[var(--mpi-canvas)] text-[var(--mpi-text)]"
       style={{
@@ -146,6 +160,8 @@ export function MobileShell() {
                   onReconnect={() => reconnectSession(syncedView.sessionId)}
                   onPromote={promoteQueued}
                   onWithdraw={withdrawQueued}
+                  onOpenPath={(path) => topLayer.open({ kind: "path", path })}
+                  onOpenImage={(preview) => topLayer.open({ kind: "image", ...preview })}
                 />
                 <Composer
                   sessionId={syncedView.sessionId}
@@ -160,6 +176,7 @@ export function MobileShell() {
                   connected={connection === "open"}
                   synced={syncedView.status === "synced"}
                   contextUsage={syncedView.state.contextUsage ?? null}
+                  {...(syncedView.state.subagents === undefined ? {} : { subagents: syncedView.state.subagents })}
                 />
               </>
             )}
@@ -179,6 +196,16 @@ export function MobileShell() {
             session={topLayer.layer.kind === "session-actions" ? topLayer.layer.session : null}
             onClose={topLayer.close}
           />
+          {topLayer.layer.kind === "path" ? <PathSheet path={topLayer.layer.path} onClose={topLayer.close} /> : null}
+          {image === null ? null : (
+            <ImageLightbox
+              source={image.source}
+              alt={image.alt}
+              trigger={image.trigger}
+              fallbackFocus={shellRef}
+              onClose={topLayer.close}
+            />
+          )}
           {topLayer.layer.kind === "model" && syncedView !== null ? (
             <ModelSheet sessionId={syncedView.sessionId} onClose={topLayer.close} />
           ) : null}

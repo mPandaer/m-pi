@@ -10,10 +10,12 @@ import { projectPromptRows } from "../core/chat-rows.js";
 import type { ChatRow, EntryRow } from "../core/chat-rows.js";
 import { useAutoScroll } from "../core/hooks/useAutoScroll.js";
 import { useScrollActivity } from "../core/hooks/useScrollActivity.js";
+import { localImageBlobs } from "../core/session-images.js";
 import { ChatRowView } from "../core/ui/ChatEntryView.js";
 import { VirtualEntries, VIRTUAL_THRESHOLD } from "../core/ui/VirtualEntries.js";
 import type { VirtualEntriesController } from "../core/ui/VirtualEntries.js";
 import { ProcessCard } from "./ProcessCard.js";
+import type { ImagePreview } from "./useTopLayer.js";
 
 export interface ChatFeedProps {
   sessionId: string;
@@ -31,11 +33,16 @@ export interface ChatFeedProps {
   /** 会话错误详情显示在对话流末尾。 */
   error?: string | null;
   onReconnect?(): void;
+  /** 对话里的绝对路径：由壳层渲染路径 sheet。 */
+  onOpenPath?(path: string): void;
+  /** 点缩略图：由壳层把它作为顶层浮层里的图片预览打开。 */
+  onOpenImage?(image: ImagePreview): void;
 }
 
 /**
  * 手机端对话流：一次提问一张执行过程卡（`projectPromptRows`），贴底跟随新内容，
  * 上滚阅读时保持锚点，回到底部由胶囊按钮触发。超过门槛换虚拟列表。
+ * 大图预览不归这里管：点击交给壳层的顶层浮层，与其它浮层互斥。
  */
 export function ChatFeed({
   sessionId,
@@ -46,6 +53,8 @@ export function ChatFeed({
   onWithdraw,
   error = null,
   onReconnect,
+  onOpenPath,
+  onOpenImage,
 }: ChatFeedProps) {
   const storedExpanded = useSyncExternalStore(
     subscribeChatDisclosure,
@@ -129,6 +138,16 @@ export function ChatFeed({
     scrollToBottom();
   }, [sessionId, scrollToBottom]);
 
+  // 大图预览属于壳层：这里只把缩略图、条目与触发元素交出去，切会话由壳层收尾。
+  const handleOpenImage = useCallback(
+    (entryId: string, index: number, src: string, trigger: HTMLButtonElement) => {
+      if (onOpenImage === undefined) return;
+      const source = src.startsWith("blob:") ? localImageBlobs(entryId)?.[index] ?? src : src;
+      onOpenImage({ sessionId, source, alt: `图片 ${index + 1}`, entryId, index, trigger });
+    },
+    [onOpenImage, sessionId],
+  );
+
   const renderRow = (row: ChatRow) => {
     if (row.kind === "process") {
       return (
@@ -137,6 +156,7 @@ export function ChatFeed({
           steps={stepsByCard.get(row.id) ?? []}
           expanded={open}
           onToggle={toggle}
+          {...(onOpenPath === undefined ? {} : { onOpenPath })}
         />
       );
     }
@@ -147,6 +167,8 @@ export function ChatFeed({
         expanded={open}
         onToggle={toggle}
         copyAlwaysVisible
+        onOpenImage={handleOpenImage}
+        {...(onOpenPath === undefined ? {} : { onOpenPath })}
         {...(onPromote === undefined ? {} : { onPromote })}
         {...(onWithdraw === undefined ? {} : { onWithdraw })}
       />
