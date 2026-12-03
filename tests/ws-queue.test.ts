@@ -386,3 +386,46 @@ it("WebSocket 拒绝给纯文本模型发送图片，并关联原请求", async 
     await ctx.close();
   }
 });
+
+it("显式关闭后无需重新订阅就能收到自动出队的回复", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "m-pi-ws-close-"));
+  const sessionFile = join(dir, "session.jsonl");
+  const prior = runningScenario();
+  const { ctx, server, socket, session } = await setup({ scenario: {
+    ...prior, state: { sessionFile, leafId: null }, steps: [prior.steps[0]!, {
+      match: "prompt", matchMessage: "自动出队", response: { disposition: "started" },
+      events: [{ type: "agent_start" }], releaseEvents: "reply",
+      delayedEvents: [
+        { type: "message_end", message: { role: "assistant", content: "重开后的回复" } },
+        { type: "agent_settled" },
+      ],
+    }],
+  } });
+  try {
+    const send = (message: object) => socket.send(JSON.stringify({ ...message, sessionId: session.id }));
+    await ctx.manager.prompt(session.id, "先跑测试", "c1");
+    send({ type: "prompt", text: "自动出队", clientMessageId: "c2" });
+    await nextPromptReceipt(socket, "c2");
+    send({ type: "closeSession" });
+    const closed = await nextOfType(socket, "session.invalidate");
+    expect(closed.reason).toBe("process-closed");
+    send({ type: "resync" });
+    await nextOfType(socket, "snapshot");
+    const rebuilt = await nextOfType(socket, "session.invalidate");
+    expect(rebuilt.reason).toBe("view-rebuilt");
+    send({ type: "resync", token: rebuilt.token });
+    await nextOfType(socket, "snapshot");
+    await vi.waitFor(() => expect(ctx.manager.getSnapshot(session.id)?.state.status).toBe("running"));
+    writeFileSync(`${sessionFile}.reply.release`, "");
+    for (;;) {
+      const message = await nextMessage(socket);
+      if (message.type === "session.invalidate") send({ type: "resync", token: message.token });
+      if (message.type === "snapshot" && message.entries.some((entry: any) => entry.text === "重开后的回复")) break;
+      if (message.type === "patch" && message.ops.some((op: any) => op.entry?.text === "重开后的回复")) break;
+    }
+  } finally {
+    await server.close();
+    await ctx.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

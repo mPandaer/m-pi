@@ -221,12 +221,12 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     }
   }
 
-  function invalidateClosedProcess(state: ConnectionState, sessionId: string): void {
+  function invalidateClosedProcess(state: ConnectionState, sessionId: string, preserveVisible = false): void {
     state.hot.delete(sessionId);
     state.needsSnapshot.delete(sessionId);
     state.pendingSnapshots.delete(sessionId);
     state.outbound.drop(sessionId);
-    if (state.subscribedId === sessionId) {
+    if (!preserveVisible && state.subscribedId === sessionId) {
       state.subscribedId = null;
       state.outbound.setVisible(null);
     }
@@ -549,7 +549,8 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       return;
     }
     if (active !== state) return;
-    invalidateClosedProcess(state, sessionId);
+    // 显式关闭只结束进程。可见会话仍订阅自动重开后的视图和补丁。
+    invalidateClosedProcess(state, sessionId, true);
     send(state, { type: "sessionsChanged" });
   }
 
