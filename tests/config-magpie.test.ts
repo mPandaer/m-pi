@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { isLoopbackOrPrivateHost, validateMagpie, magpieProxyPort } from "../src/server/config.js";
-import { runSetMagpie } from "../src/server/cli/index.js";
+import { ConfigError, isLoopbackOrPrivateHost, loadConfig, validateMagpie, magpieProxyPort } from "../src/server/config.js";
+import { runSetMagpie, runSetPassword } from "../src/server/cli/index.js";
 
 describe("validateMagpie", () => {
   const ok = { pageUrl: "http://127.0.0.1:3430", pageKey: "0123456789abcdef" };
@@ -32,24 +32,37 @@ describe("validateMagpie", () => {
     expect(() => validateMagpie({ ...ok, proxyPort: 70000 }, 8787)).toThrow(/proxyPort/);
   });
   it("pageUrl 只接受回环或私网主机", () => {
-    const pageUrl = "http://8.8.8.8:3430";
-    expect(() => validateMagpie({ ...ok, pageUrl }, 8787)).toThrow(/pageUrl.*回环或私网.*http:\/\/8\.8\.8\.8/);
+    expect(() => validateMagpie({ ...ok, pageUrl: "http://8.8.8.8:3430" }, 8787)).toThrow(/pageUrl.*回环或私网/);
     expect(validateMagpie({ ...ok, pageUrl: "https://[::1]:3430" }, 8787)?.pageUrl)
       .toBe("https://[::1]:3430");
+  });
+  it("无效 URL 的配置错误只包含字段和规则，不回显任何 URL 内容", () => {
+    const hostname = "do-not-print-this-key.example";
+    const invalidUrls = {
+      pageUrl: `http://${hostname}:3430/pasted-secret`,
+      gatewayUrl: `ftp://user:secret@${hostname}/pasted-secret`,
+      publicOrigin: `https://${hostname}/pasted-secret`,
+    };
+    for (const [field, value] of Object.entries(invalidUrls)) {
+      let caught: unknown;
+      try {
+        validateMagpie({ ...ok, [field]: value }, 8787);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ConfigError);
+      const { message } = caught as ConfigError;
+      expect(message).toContain(field);
+      expect(message).not.toMatch(/do-not-print-this-key|pasted-secret|user:secret/);
+    }
   });
   it("接受显式 gatewayUrl、proxyPort 和 publicOrigin", () => {
     const config = { ...ok, gatewayUrl: "https://127.0.0.1:3440", proxyPort: 9000, publicOrigin: "https://example.com:9000" };
     expect(validateMagpie(config, 8787)).toEqual(config);
   });
-  it("拒绝非 HTTP(S) 的 gatewayUrl，错误不打印用户名或口令", () => {
-    let message = "";
-    try {
-      validateMagpie({ ...ok, gatewayUrl: "ftp://user:secret@127.0.0.1/path" }, 8787);
-    } catch (error) {
-      message = String(error);
-    }
-    expect(message).toMatch(/gatewayUrl.*ftp:\/\/127\.0\.0\.1/);
-    expect(message).not.toMatch(/user|secret|\/path/);
+  it("将 publicOrigin 的单个尾部斜杠规范化掉", () => {
+    expect(validateMagpie({ ...ok, publicOrigin: "https://example.com/" }, 8787)?.publicOrigin)
+      .toBe("https://example.com");
   });
   it("拒绝非法对象、越界默认端口和非整数端口", () => {
     expect(() => validateMagpie([], 8787)).toThrow(/magpie/);
@@ -112,7 +125,9 @@ describe("runSetMagpie", () => {
     const stdout = { write(chunk: string) { output += chunk; return true; } } as never;
     await runSetMagpie({ pageUrl, pageKey, configPath, stdout });
     const raw = JSON.parse(readFileSync(configPath, "utf8"));
-    expect(raw.magpie).toEqual({ pageUrl, pageKey, gatewayUrl: "http://127.0.0.1:3425", proxyPort: 8788 });
+    expect(raw.magpie).toEqual({ pageUrl, pageKey });
+    expect(loadConfig(configPath, { requirePassword: false }).magpie)
+      .toEqual({ pageUrl, pageKey, gatewayUrl: "http://127.0.0.1:3425", proxyPort: 8788 });
     expect(raw.cookieSecret).toEqual(expect.any(String));
     expect(raw.password).toBeUndefined();
     expect(statSync(configPath).mode & 0o777).toBe(0o600);
@@ -142,11 +157,21 @@ describe("runSetMagpie", () => {
     });
   });
 
-  it("修正已有页面配置时不写入原先缺省的可选字段", async () => {
+  it("更换口令与 Magpie 页面配置后均保留 publicOrigin: null，不写入默认反代端口", async () => {
     const configPath = newConfigPath();
-    writeFileSync(configPath, JSON.stringify({ cookieSecret: "s", magpie: { pageUrl: "bad", pageKey: "bad", publicOrigin: null } }));
-    await runSetMagpie({ pageUrl, pageKey, configPath, stdout: { write() {} } as never });
-    expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({ cookieSecret: "s", magpie: { pageUrl, pageKey } });
+    const magpie = { pageUrl: "https://localhost:8443", pageKey: "fedcba9876543210", publicOrigin: null, futureField: true };
+    writeFileSync(configPath, JSON.stringify({ cookieSecret: "s", magpie }));
+    const stdout = { write() {} } as never;
+
+    await runSetPassword({ password: "correct horse", configPath, stdout });
+    const afterPassword = JSON.parse(readFileSync(configPath, "utf8"));
+    expect(afterPassword.magpie).toEqual(magpie);
+    expect(afterPassword).not.toHaveProperty("magpieRaw");
+
+    await runSetMagpie({ pageUrl, pageKey, configPath, stdout });
+    expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({
+      ...afterPassword, magpie: { ...magpie, pageUrl, pageKey },
+    });
   });
 
   it("拒绝无效的新配置，不改动原文件", async () => {
@@ -165,6 +190,23 @@ describe("runSetMagpie", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(readFileSync(configPath, "utf8")).magpie).toMatchObject({ pageUrl, pageKey });
     expect(result.stdout).not.toContain(pageKey);
+  });
+
+  it("npm run set-magpie 从 stdin 读取 pageKey，不将其写入输出或 npm 日志", () => {
+    const configPath = newConfigPath();
+    const logsDir = join(dirname(configPath), "npm-logs");
+    const result = spawnSync("env", ["-u", "NODE_ENV", "npm", "--loglevel=verbose", "run", "set-magpie", "--", "--page-url", pageUrl, "--page-key", "-"], {
+      cwd: fileURLToPath(new URL("..", import.meta.url)),
+      encoding: "utf8", input: `${pageKey}\r\n`,
+      env: { ...process.env, M_PI_CONFIG: configPath, npm_config_logs_dir: logsDir },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(configPath, "utf8")).magpie).toMatchObject({ pageUrl, pageKey });
+    expect(result.stdout).toContain("--page-key -");
+    expect(result.stdout + result.stderr).not.toContain(pageKey);
+    const logs = readdirSync(logsDir).filter((name) => name.endsWith(".log"));
+    expect(logs.length).toBeGreaterThan(0);
+    for (const log of logs) expect(readFileSync(join(logsDir, log), "utf8")).not.toContain(pageKey);
   });
 
   it.each([["--page-url", pageUrl], ["--page-key", pageKey], ["--page-url", "--page-key", pageKey]])("CLI 缺参数时打印用法并返回 1：%j", (...args) => {

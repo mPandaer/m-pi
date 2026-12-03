@@ -22,6 +22,8 @@ export interface ConfigFile {
   piAgentDir: string; piInstallDir?: string; newSessionDefaults?: NewSessionDefaults | null;
   protectBackgroundWork?: boolean;
   magpie?: MagpieConfig | null;
+  // 磁盘原值；回写配置时保留未声明的字段与未显式设置的默认值。
+  magpieRaw?: unknown;
 }
 
 export type Config = ConfigFile & { password: PasswordRecord };
@@ -156,15 +158,11 @@ export function isLoopbackOrPrivateHost(hostname: string): boolean {
   return false;
 }
 
-function urlHostDetail(url: URL | null): string {
-  return url?.host ? `（${url.protocol}//${url.host}）` : "";
-}
-
 function magpieHttpUrl(value: unknown, field: string, path: string): { value: string; url: URL } {
   if (typeof value !== "string") throw invalid(path, `${field} 必须是 http(s) URL`);
   const url = URL.parse(value);
   if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
-    throw invalid(path, `${field} 必须是 http(s) URL${urlHostDetail(url)}`);
+    throw invalid(path, `${field} 必须是 http(s) URL`);
   }
   return { value, url };
 }
@@ -175,7 +173,7 @@ function validateMagpieConfig(raw: unknown, mainPort: number, path: string): Mag
 
   const page = magpieHttpUrl(raw.pageUrl, "magpie.pageUrl", path);
   if (!isLoopbackOrPrivateHost(page.url.hostname)) {
-    throw invalid(path, `magpie.pageUrl 必须使用回环或私网主机${urlHostDetail(page.url)}`);
+    throw invalid(path, "magpie.pageUrl 必须使用回环或私网主机");
   }
   if (typeof raw.pageKey !== "string" || raw.pageKey.length < 16) {
     throw invalid(path, "magpie.pageKey 必须是至少 16 字符的字符串");
@@ -190,7 +188,7 @@ function validateMagpieConfig(raw: unknown, mainPort: number, path: string): Mag
   if (raw.publicOrigin !== undefined && raw.publicOrigin !== null) {
     const { value, url } = magpieHttpUrl(raw.publicOrigin, "magpie.publicOrigin", path);
     if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value)) {
-      throw invalid(path, `magpie.publicOrigin 只能包含协议、主机和可选端口${urlHostDetail(url)}`);
+      throw invalid(path, "magpie.publicOrigin 只能包含协议、主机和可选端口");
     }
     publicOrigin = url.origin;
   }
@@ -272,7 +270,8 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
   const config: ConfigFile = {
     ...defaults,
     ...(parsed as Partial<ConfigFile>),
-    host, port, dbPath, logDir, piPath, secureCookie, cookieSecret, piAgentDir, protectBackgroundWork, magpie,
+    host, port, dbPath, logDir, piPath, secureCookie, cookieSecret, piAgentDir, protectBackgroundWork,
+    magpie, magpieRaw: parsed.magpie,
     ...(piInstallDir === undefined ? {} : { piInstallDir }),
     ...(newSessionDefaults === undefined ? {} : { newSessionDefaults }),
     ...(password ? { password } : {}),
@@ -282,19 +281,12 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
 }
 
 export function saveMagpiePage(path: string, page: Pick<MagpieConfig, "pageUrl" | "pageKey">, env: NodeJS.ProcessEnv): void {
-  if (!existsSync(path)) {
-    const config = defaultConfig(env);
-    config.magpie = validateMagpieConfig(page, config.port, path);
-    saveConfig(path, config);
-    return;
-  }
-
-  // 只修改页面连接字段，不把加载时补齐的默认值写回已有配置。
-  const original = readConfigFile(path);
-  const { publicOrigin, ...currentMagpie } = isRecord(original.magpie) ? original.magpie : {};
-  const magpie = { ...currentMagpie, pageUrl: page.pageUrl, pageKey: page.pageKey };
-  validateMagpieConfig({ ...magpie, publicOrigin }, configPort(original.port, path), path);
-  saveConfig(path, { magpie: { ...magpie, ...(typeof publicOrigin === "string" ? { publicOrigin } : {}) } });
+  // 只修改原始配置段的页面连接字段，不写入加载时补齐的默认值。
+  const original = existsSync(path) ? readConfigFile(path) : undefined;
+  const currentMagpie = isRecord(original?.magpie) ? original.magpie : {};
+  const magpieRaw = { ...currentMagpie, pageUrl: page.pageUrl, pageKey: page.pageKey };
+  validateMagpieConfig(magpieRaw, configPort(original?.port, path), path);
+  saveConfig(path, original ? { magpieRaw } : { ...defaultConfig(env), magpieRaw });
 }
 
 export function saveConfig(configPath: string, config: Partial<ConfigFile>): void {
@@ -308,8 +300,14 @@ export function saveConfig(configPath: string, config: Partial<ConfigFile>): voi
     // 文件不存在或不是 JSON 对象时，直接写入完整配置。
   }
 
+  const { magpieRaw, ...configFields } = config;
+  const persisted = {
+    ...original,
+    ...configFields,
+    ...(Object.hasOwn(config, "magpieRaw") ? { magpie: magpieRaw } : {}),
+  };
   const tmpPath = `${configPath}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify({ ...original, ...config }, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(tmpPath, `${JSON.stringify(persisted, null, 2)}\n`, { mode: 0o600 });
   chmodSync(tmpPath, 0o600);
   try {
     renameSync(tmpPath, configPath);

@@ -131,7 +131,7 @@ async function main(argv: string[]): Promise<number> {
     await runSetPassword({ env: process.env });
     return 0;
   }
-  const setMagpieUsage = "m-pi set-magpie --page-url <url> --page-key <key>";
+  const setMagpieUsage = "m-pi set-magpie --page-url <url> --page-key <key>（传 - 从标准输入读取）";
   if (argv[0] === "set-magpie") {
     let pageUrl: string | undefined;
     let pageKey: string | undefined;
@@ -149,7 +149,10 @@ async function main(argv: string[]): Promise<number> {
       process.stderr.write(`用法：${setMagpieUsage}\n`);
       return 1;
     }
-    await runSetMagpie({ pageUrl, pageKey, env: process.env });
+    const key = pageKey === "-"
+      ? await new StdinReader(process.stdin.setEncoding("utf8")).line()
+      : pageKey;
+    await runSetMagpie({ pageUrl, pageKey: key, env: process.env });
     return 0;
   }
   process.stderr.write(`用法：m-pi set-password\n      ${setMagpieUsage}\n`);

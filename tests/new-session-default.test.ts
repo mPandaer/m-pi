@@ -26,6 +26,11 @@ it("读写/清除 newSessionDefaults", async () => {
     expect(initial.statusCode).toBe(200);
     expect(initial.json()).toBeNull();
 
+    const configPath = join(ctx.dir, "config.json");
+    const magpie = { pageUrl: "http://127.0.0.1:3430", pageKey: "0123456789abcdef", publicOrigin: null, futureField: true };
+    const current = JSON.parse(readFileSync(configPath, "utf8"));
+    writeFileSync(configPath, JSON.stringify({ ...current, magpie }));
+
     const put = await ctx.app.inject({
       method: "PUT",
       url: "/api/settings/new-session-default",
@@ -42,7 +47,8 @@ it("读写/清除 newSessionDefaults", async () => {
     });
     expect(res.json()).toEqual({ provider: "relay", modelId: "m1", thinkingLevel: "high" });
     // 写回配置文件，而不是只改内存。
-    const saved = JSON.parse(readFileSync(join(ctx.dir, "config.json"), "utf8")) as Record<string, unknown>;
+    const saved = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+    expect(saved.magpie).toEqual(magpie);
     expect(saved.newSessionDefaults).toEqual({
       provider: "relay", modelId: "m1", thinkingLevel: "high",
     });

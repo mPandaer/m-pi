@@ -224,6 +224,19 @@ describe("saveConfig", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
+  it("加载时补齐 Magpie 默认值，回写 cookieSecret 时保留原始配置段", () => {
+    const magpie = { pageUrl: "http://127.0.0.1:3430", pageKey: "0123456789abcdef", publicOrigin: null, futureField: true };
+    const file = writeConfig({ password, magpie });
+    const config = loadConfig(file);
+    expect(config.magpie).toEqual({
+      pageUrl: magpie.pageUrl, pageKey: magpie.pageKey, gatewayUrl: "http://127.0.0.1:3425", proxyPort: 8788,
+    });
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    expect(saved.cookieSecret).toBe(config.cookieSecret);
+    expect(saved.magpie).toEqual(magpie);
+    expect(saved).not.toHaveProperty("magpieRaw");
+  });
+
   it("目录不可写时抛错且不改动原文件", () => {
     const dir = mkdtempSync(join(tmpdir(), "m-pi-config-"));
     const file = join(dir, "config.json");

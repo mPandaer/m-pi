@@ -161,7 +161,9 @@ m-pi 只负责宿主：一个反代、一条只读状态、一个 iframe、一�
 | SSH 隧道（`ssh -L 18787:127.0.0.1:8787`） | ⚠️ 需多加一条 | 客户端浏览器里 `Host` 是 `localhost`，`embedUrl` 会变成 `localhost:8788`，指向用户自己的机器。必须在部署文档里写成两条：`-L 18787:127.0.0.1:8787 -L 18788:127.0.0.1:8788`，并由设置页把 `embedUrl` 原样显示出来，方便用户自己补 |
 | 反向代理终止 TLS（`secureCookie: true`） | ❌ 本次不支持 | 反代是明文 http 端口：浏览器会按混合内容拦掉 iframe，而且收不到 `Secure` 会话 cookie。`GET /api/magpie` 对这种部署（`config.secureCookie === true`）直接返回 `notice`：「当前是 HTTPS 部署，magpie 嵌入暂不支持」，不渲染 iframe，pi 与会话不受影响 |
 
-设置口令的 CLI 一并扩展：`npm run set-magpie -- --page-url … --page-key …`（写同一份 config.json，`0600`）。
+设置口令的 CLI 一并扩展，写入同一份 `config.json`（权限 `0600`）。通过 npm 运行时用
+`npm run set-magpie -- --page-url http://127.0.0.1:3430 --page-key - < /path/to/page-key`，从标准输入读取 key，避免 npm 在脚本输出或调试日志中记录 key。不要把实际 key 放在 npm 参数中。
+直接调用 `m-pi set-magpie` 时仍支持 `--page-key <key>`，但参数可能出现在 shell 历史或进程列表中。
 
 ### 8.2 反代（`src/server/magpie/proxy.ts`）
 
