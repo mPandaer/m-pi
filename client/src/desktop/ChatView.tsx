@@ -2,21 +2,21 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import type { ChatEntry, CommandInfo, ContextUsage, ImageInput, SessionStatus, SubagentInfo } from "@shared/session.js";
 import type { PromptSendMode } from "@shared/ws.js";
 import type { VirtualItem } from "@tanstack/react-virtual";
-import { useScrollActivity } from "../hooks/useScrollActivity.js";
-import { useAutoScroll } from "../hooks/useAutoScroll.js";
+import { useScrollActivity } from "../core/hooks/useScrollActivity.js";
+import { useAutoScroll } from "../core/hooks/useAutoScroll.js";
 import {
   chatDisclosureFor,
   setChatDisclosure,
   subscribeChatDisclosure,
-} from "../lib/chat-disclosure.js";
-import { localImageBlobs } from "../lib/session-images.js";
-import { ImageLightbox } from "./ImageLightbox.js";
-import { projectChatRows } from "../lib/chat-rows.js";
-import type { PromptSubmission, StopStatus } from "../store/session.js";
-import { ChatRowView } from "./ChatEntryView.js";
+} from "../core/chat-disclosure.js";
+import { localImageBlobs } from "../core/session-images.js";
+import { ImageLightbox } from "../core/ui/ImageLightbox.js";
+import { projectChatRows } from "../core/chat-rows.js";
+import type { PromptSubmission, StopStatus } from "../core/store/session.js";
+import { ChatRowView } from "../core/ui/ChatEntryView.js";
 import { Composer } from "./Composer.js";
-import { PathFloat } from "./PathFloat.js";
-import { SubagentActivity } from "./SubagentActivity.js";
+import { PathFloat } from "../core/ui/PathFloat.js";
+import { SubagentActivity } from "../core/ui/SubagentActivity.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 import { VirtualEntries, VIRTUAL_THRESHOLD } from "./VirtualEntries.js";
 import type { VirtualEntriesController } from "./VirtualEntries.js";

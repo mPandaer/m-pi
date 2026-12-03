@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { isUnread, type Project, type SessionSummary } from "@shared/types.js";
-import { DisclosureIcon } from "./DisclosureIcon.js";
+import { DisclosureIcon } from "../core/ui/DisclosureIcon.js";
 import { SessionRow } from "./SessionRow.js";
 
 export interface ProjectGroupProps {

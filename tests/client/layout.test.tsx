@@ -3,11 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionSnapshot } from "../../src/shared/session.js";
 import type { Project, SessionSummary } from "../../src/shared/types.js";
-import { AppShell } from "../../client/src/components/AppShell.js";
-import { COLLAPSED_PROJECTS_KEY } from "../../client/src/hooks/useCollapsedProjects.js";
-import { SIDEBAR_WIDTH_KEY } from "../../client/src/hooks/useSidebarWidth.js";
-import { useAppStore } from "../../client/src/store/app.js";
-import { useSessionStore } from "../../client/src/store/session.js";
+import { AppShell } from "../../client/src/desktop/AppShell.js";
+import { COLLAPSED_PROJECTS_KEY } from "../../client/src/core/hooks/useCollapsedProjects.js";
+import { SIDEBAR_WIDTH_KEY } from "../../client/src/desktop/hooks/useSidebarWidth.js";
+import { useAppStore } from "../../client/src/core/store/app.js";
+import { useSessionStore } from "../../client/src/core/store/session.js";
 import { setVisibleView } from "./view.js";
 
 class FakeWebSocket {

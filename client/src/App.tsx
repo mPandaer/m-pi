@@ -1,8 +1,8 @@
 import { useEffect } from "react";
-import { AppShell } from "./components/AppShell.js";
-import { LoginPage } from "./components/LoginPage.js";
-import { useAppHeight } from "./hooks/useAppHeight.js";
-import { bootstrapAuth, signIn, useAuthStore } from "./store/auth.js";
+import { AppShell } from "./desktop/AppShell.js";
+import { LoginPage } from "./desktop/LoginPage.js";
+import { useAppHeight } from "./core/hooks/useAppHeight.js";
+import { bootstrapAuth, signIn, useAuthStore } from "./core/store/auth.js";
 
 export function App() {
   useAppHeight();

@@ -4,13 +4,13 @@ import type { CommandInfo, ContextUsage, ImageInput, ModelState, SessionStatus }
 import type { PromptSendMode } from "@shared/ws.js";
 import { APP_COMMANDS, isTuiOnly } from "@shared/commands.js";
 import { MAX_IMAGES_PER_MESSAGE } from "@shared/images.js";
-import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
-import { readDraft, writeDraft } from "../lib/draft.js";
-import { attachmentToInput, compressImage, makeAttachment, type Attachment } from "../lib/image-attach.js";
-import { useAppStore } from "../store/app.js";
-import { useSessionStore, type PromptSubmission, type StopStatus } from "../store/session.js";
+import { commandQuery, recordRecentCommand, routeInput } from "../core/commands.js";
+import { readDraft, writeDraft } from "../core/draft.js";
+import { attachmentToInput, compressImage, makeAttachment, type Attachment } from "../core/image-attach.js";
+import { useAppStore } from "../core/store/app.js";
+import { useSessionStore, type PromptSubmission, type StopStatus } from "../core/store/session.js";
 import { CommandPalette } from "./CommandPalette.js";
-import { ContextRing } from "./composer/ContextRing.js";
+import { ContextRing } from "../core/ui/ContextRing.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 
 const IMAGE_LIMIT_NOTICE = "一条消息最多 4 张图片";

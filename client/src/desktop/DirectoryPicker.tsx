@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, api } from "../lib/api.js";
+import { ApiError, api } from "../core/api.js";
 
 export interface DirectoryEntry {
   name: string;

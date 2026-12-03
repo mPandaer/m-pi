@@ -1,4 +1,4 @@
-import type { ConnectionStatus } from "../lib/socket.js";
+import type { ConnectionStatus } from "../core/socket.js";
 
 export interface TakeoverBannerProps {
   connection: ConnectionStatus;

@@ -3,7 +3,7 @@ import type { ServerMessage } from "@shared/ws.js";
 import {
   createSessionSocket,
   type ConnectionStatus,
-} from "../../client/src/lib/socket.js";
+} from "../../client/src/core/socket.js";
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];

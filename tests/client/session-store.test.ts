@@ -3,11 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry, SessionSnapshot, TurnState } from "@shared/session.js";
 import type { SessionSummary } from "@shared/types.js";
 import type { ClientMessage } from "@shared/ws.js";
-import { useAppStore } from "../../client/src/store/app.js";
-import { chatDisclosureFor, resetChatDisclosure, setChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
-import { localImageBlobs, localImageUrls } from "../../client/src/lib/session-images.js";
-import { applyPatch, createSessionStore, QUEUE_REQUEST_TIMEOUT_MS, useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
-import type { ConnectionStatus, SessionSocket, SocketHandlers } from "../../client/src/lib/socket.js";
+import { useAppStore } from "../../client/src/core/store/app.js";
+import { chatDisclosureFor, resetChatDisclosure, setChatDisclosure } from "../../client/src/core/chat-disclosure.js";
+import { localImageBlobs, localImageUrls } from "../../client/src/core/session-images.js";
+import { applyPatch, createSessionStore, QUEUE_REQUEST_TIMEOUT_MS, useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/core/store/session.js";
+import type { ConnectionStatus, SessionSocket, SocketHandlers } from "../../client/src/core/socket.js";
 
 function setStoreView(
   store: ReturnType<typeof createSessionStore>,

@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { ModelProviderInfo, ModelState } from "@shared/session.js";
 import type { ClientMessage } from "@shared/ws.js";
-import { createSessionStore } from "../../client/src/store/session.js";
-import type { SessionSocket } from "../../client/src/lib/socket.js";
+import { createSessionStore } from "../../client/src/core/store/session.js";
+import type { SessionSocket } from "../../client/src/core/socket.js";
 
 function fakeSocket(sent: ClientMessage[]): SessionSocket {
   return {

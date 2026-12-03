@@ -1,8 +1,8 @@
 import { elementScroll, useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { RefObject } from "react";
-import type { ChatRow } from "../lib/chat-rows.js";
-import { ChatRowView, type ChatRowViewProps } from "./ChatEntryView.js";
+import type { ChatRow } from "../core/chat-rows.js";
+import { ChatRowView, type ChatRowViewProps } from "../core/ui/ChatEntryView.js";
 
 /** 超过该条数启用虚拟滚动；门槛按原始条目规模判断，不随折叠变化。 */
 export const VIRTUAL_THRESHOLD = 200;

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { chipTexts, visibleChipCount } from "../../client/src/lib/subagent-chips.js";
+import { chipTexts, visibleChipCount } from "../../client/src/core/subagent-chips.js";
 
 it("同名 agent 追加 label 或序号", () => {
   expect(chipTexts([

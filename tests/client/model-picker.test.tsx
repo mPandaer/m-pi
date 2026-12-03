@@ -7,9 +7,9 @@ import type {
   ModelProviderInfo,
   ModelState,
 } from "../../src/shared/session.js";
-import { ModelPicker } from "../../client/src/components/ModelPicker.js";
-import * as api from "../../client/src/lib/api.js";
-import { useSessionStore } from "../../client/src/store/session.js";
+import { ModelPicker } from "../../client/src/desktop/ModelPicker.js";
+import * as api from "../../client/src/core/api.js";
+import { useSessionStore } from "../../client/src/core/store/session.js";
 
 const ORIGINAL = useSessionStore.getState();
 

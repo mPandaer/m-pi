@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { SessionHeader } from "../../client/src/components/SessionHeader.js";
+import { SessionHeader } from "../../client/src/desktop/SessionHeader.js";
 
 const base = {
   title: "移动端固定壳",

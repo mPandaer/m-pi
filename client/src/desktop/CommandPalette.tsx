@@ -5,7 +5,7 @@ import {
   groupCommands,
   readRecentCommands,
   recordRecentCommand,
-} from "../lib/commands.js";
+} from "../core/commands.js";
 
 export interface CommandPaletteProps {
   /** 命令来源；通常为快照里合并后的应用 + pi 命令。 */

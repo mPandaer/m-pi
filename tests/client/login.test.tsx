@@ -2,7 +2,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { LoginPage } from "../../client/src/components/LoginPage.js";
+import { LoginPage } from "../../client/src/desktop/LoginPage.js";
 
 it("口令错误显示中文提示，成功后回调", async () => {
   const onLogin = vi.fn();

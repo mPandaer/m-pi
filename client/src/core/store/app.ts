@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ApiError, api } from "../lib/api.js";
+import { ApiError, api } from "../api.js";
 import type { Project, SessionSummary } from "@shared/types.js";
 
 const SELECTED_SESSION_KEY = "m-pi.selectedSessionId";

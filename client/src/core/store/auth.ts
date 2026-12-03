@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { ApiError, login, logout, me } from "../lib/api.js";
+import { ApiError, login, logout, me } from "../api.js";
 import { useSessionStore } from "./session.js";
 
 export type AuthStatus = "loading" | "authenticated" | "anonymous";

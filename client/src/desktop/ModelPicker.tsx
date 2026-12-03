@@ -1,10 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { ModelOption, ModelProviderInfo, ModelState, NewSessionDefaults } from "@shared/session.js";
-import { ApiError, fetchNewSessionDefault, setNewSessionDefault } from "../lib/api.js";
-import { beginDefaultWrite } from "../lib/default-writes.js";
-import { useSessionStore } from "../store/session.js";
-import { ModelList, modelIdentity, modelKey } from "./model-picker/ModelList.js";
+import { ApiError, fetchNewSessionDefault, setNewSessionDefault } from "../core/api.js";
+import { beginDefaultWrite } from "../core/default-writes.js";
+import { useSessionStore } from "../core/store/session.js";
+import { ModelList, modelIdentity, modelKey } from "../core/ui/ModelList.js";
 
 export interface ModelAnchor {
   top: number;

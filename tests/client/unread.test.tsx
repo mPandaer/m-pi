@@ -5,12 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionSnapshot } from "../../src/shared/session.js";
 import { isUnread, type SessionSummary } from "../../src/shared/types.js";
 import type { ServerMessage } from "../../src/shared/ws.js";
-import { AppShell } from "../../client/src/components/AppShell.js";
-import { Sidebar } from "../../client/src/components/Sidebar.js";
-import { useNotifications } from "../../client/src/hooks/useNotifications.js";
-import { useUnread } from "../../client/src/hooks/useUnread.js";
-import { useAppStore } from "../../client/src/store/app.js";
-import { useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
+import { AppShell } from "../../client/src/desktop/AppShell.js";
+import { Sidebar } from "../../client/src/desktop/Sidebar.js";
+import { useNotifications } from "../../client/src/core/hooks/useNotifications.js";
+import { useUnread } from "../../client/src/core/hooks/useUnread.js";
+import { useAppStore } from "../../client/src/core/store/app.js";
+import { useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/core/store/session.js";
 import { setVisibleView } from "./view.js";
 
 function makeSession(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {

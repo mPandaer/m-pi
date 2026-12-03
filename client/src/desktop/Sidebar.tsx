@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { useScrollActivity } from "../hooks/useScrollActivity.js";
+import { useScrollActivity } from "../core/hooks/useScrollActivity.js";
 import type { Project, SessionSummary } from "@shared/types.js";
 import { EmptyState } from "./EmptyState.js";
 import { ProjectGroup } from "./ProjectGroup.js";

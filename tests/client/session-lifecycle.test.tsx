@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AppShell } from "../../client/src/components/AppShell.js";
-import { signOut } from "../../client/src/store/auth.js";
-import { useAppStore } from "../../client/src/store/app.js";
-import { useSessionStore } from "../../client/src/store/session.js";
+import { AppShell } from "../../client/src/desktop/AppShell.js";
+import { signOut } from "../../client/src/core/store/auth.js";
+import { useAppStore } from "../../client/src/core/store/app.js";
+import { useSessionStore } from "../../client/src/core/store/session.js";
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];

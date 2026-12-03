@@ -4,7 +4,7 @@ import {
   blobToBase64,
   compressImage,
   fitDimensions,
-} from "../../client/src/lib/image-attach.js";
+} from "../../client/src/core/image-attach.js";
 
 function pngFile(size = 1_000_000): File {
   return new File([new Uint8Array(size)], "image.png", { type: "image/png" });

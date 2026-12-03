@@ -2,13 +2,13 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry } from "../../src/shared/session.js";
-import { ChatEntryView } from "../../client/src/components/ChatEntryView.js";
-import { ChatView } from "../../client/src/components/ChatView.js";
-import { ToolCard } from "../../client/src/components/ToolCard.js";
+import { ChatEntryView } from "../../client/src/core/ui/ChatEntryView.js";
+import { ChatView } from "../../client/src/desktop/ChatView.js";
+import { ToolCard } from "../../client/src/core/ui/ToolCard.js";
 import { createViewState, reducePiLine } from "../../src/server/sessions/events.js";
-import { resetChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
-import { projectChatRows } from "../../client/src/lib/chat-rows.js";
-import type { ChatRow } from "../../client/src/lib/chat-rows.js";
+import { resetChatDisclosure } from "../../client/src/core/chat-disclosure.js";
+import { projectChatRows } from "../../client/src/core/chat-rows.js";
+import type { ChatRow } from "../../client/src/core/chat-rows.js";
 import { entriesToChat } from "../../src/server/sessions/history.js";
 import {
   BASH_CALL_ID,

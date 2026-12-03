@@ -2,7 +2,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MagpieStatus } from "../../src/shared/magpie.js";
-import { SettingsShell } from "../../client/src/components/settings/SettingsShell.js";
+import { SettingsShell } from "../../client/src/desktop/settings/SettingsShell.js";
 
 const STATUS: MagpieStatus = {
   configured: true,

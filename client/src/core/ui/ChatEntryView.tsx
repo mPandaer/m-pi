@@ -1,8 +1,8 @@
 import { DisclosureIcon } from "./DisclosureIcon.js";
 import { memo, useState } from "react";
 import type { ChatEntry } from "@shared/session.js";
-import type { ChatRow } from "../lib/chat-rows.js";
-import { imageSrcs } from "../lib/session-images.js";
+import type { ChatRow } from "../chat-rows.js";
+import { imageSrcs } from "../session-images.js";
 import { CopyButton } from "./CopyButton.js";
 
 import { Markdown } from "./Markdown.js";

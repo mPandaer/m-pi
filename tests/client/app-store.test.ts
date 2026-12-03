@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { useAppStore } from "../../client/src/store/app.js";
-import { createSessionStore } from "../../client/src/store/session.js";
+import { useAppStore } from "../../client/src/core/store/app.js";
+import { createSessionStore } from "../../client/src/core/store/session.js";
 import type { SessionSummary } from "../../src/shared/types.js";
 
 const SELECTED_SESSION_KEY = "m-pi.selectedSessionId";

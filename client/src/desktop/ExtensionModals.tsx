@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ExtensionRequest } from "@shared/session.js";
-import type { ConnectionStatus } from "../lib/socket.js";
+import type { ConnectionStatus } from "../core/socket.js";
 
 const DEFAULT_TITLE: Record<ExtensionRequest["kind"], string> = {
   confirm: "需要确认",

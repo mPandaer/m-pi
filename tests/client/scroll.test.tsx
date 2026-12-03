@@ -3,11 +3,11 @@ import { act, fireEvent, render, renderHook, screen, within } from "@testing-lib
 import type { RefObject } from "react";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry } from "@shared/session.js";
-import { VirtualEntries } from "../../client/src/components/VirtualEntries.js";
-import { projectChatRows } from "../../client/src/lib/chat-rows.js";
-import { ChatView } from "../../client/src/components/ChatView.js";
-import { resetChatDisclosure, setChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
-import { useAutoScroll } from "../../client/src/hooks/useAutoScroll.js";
+import { VirtualEntries } from "../../client/src/desktop/VirtualEntries.js";
+import { projectChatRows } from "../../client/src/core/chat-rows.js";
+import { ChatView } from "../../client/src/desktop/ChatView.js";
+import { resetChatDisclosure, setChatDisclosure } from "../../client/src/core/chat-disclosure.js";
+import { useAutoScroll } from "../../client/src/core/hooks/useAutoScroll.js";
 
 function makeEntries(count: number): ChatEntry[] {
   return Array.from({ length: count }, (_, index) => ({

@@ -3,18 +3,18 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry, SessionSnapshot } from "../../src/shared/session.js";
-import { ChatRowView } from "../../client/src/components/ChatEntryView.js";
-import { ChatView } from "../../client/src/components/ChatView.js";
-import { Composer } from "../../client/src/components/Composer.js";
-import { forgetLocalImages, localImageBlobs, localImageUrls, rememberLocalImages } from "../../client/src/lib/session-images.js";
-import type { ChatRow } from "../../client/src/lib/chat-rows.js";
-import { QUEUE_REQUEST_TIMEOUT_MS, useSessionStore, viewFromSnapshot } from "../../client/src/store/session.js";
+import { ChatRowView } from "../../client/src/core/ui/ChatEntryView.js";
+import { ChatView } from "../../client/src/desktop/ChatView.js";
+import { Composer } from "../../client/src/desktop/Composer.js";
+import { forgetLocalImages, localImageBlobs, localImageUrls, rememberLocalImages } from "../../client/src/core/session-images.js";
+import type { ChatRow } from "../../client/src/core/chat-rows.js";
+import { QUEUE_REQUEST_TIMEOUT_MS, useSessionStore, viewFromSnapshot } from "../../client/src/core/store/session.js";
 
-import { useAppStore } from "../../client/src/store/app.js";
-import { createSessionSocket } from "../../client/src/lib/socket.js";
+import { useAppStore } from "../../client/src/core/store/app.js";
+import { createSessionSocket } from "../../client/src/core/socket.js";
 import type { ClientMessage, ServerMessage } from "../../src/shared/ws.js";
 
-vi.mock("../../client/src/lib/socket.js", () => ({ createSessionSocket: vi.fn() }));
+vi.mock("../../client/src/core/socket.js", () => ({ createSessionSocket: vi.fn() }));
 
 function queuedRow(): ChatRow {
   return {

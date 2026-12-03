@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { MagpieStatus } from "@shared/magpie.js";
-import { fetchMagpieStatus } from "../../lib/api.js";
+import { fetchMagpieStatus } from "../../core/api.js";
 
 const MIGRATION_DISMISSED_KEY = "m-pi.magpieMigrationDismissed";
 

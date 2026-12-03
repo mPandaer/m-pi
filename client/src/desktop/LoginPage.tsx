@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { ApiError } from "../lib/api.js";
+import { ApiError } from "../core/api.js";
 
 export interface LoginPageProps {
   onSubmit(password: string): Promise<void>;

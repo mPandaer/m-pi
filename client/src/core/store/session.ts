@@ -11,16 +11,16 @@ import type {
 } from "@shared/session.js";
 import { validateImageInputs } from "@shared/images.js";
 import type { PatchFrame, PromptSendMode, ServerMessage } from "@shared/ws.js";
-import { fetchModelState } from "../lib/api.js";
-import { migrateChatRebuild } from "../lib/chat-rebuild.js";
-import { draftRevision, forgetDraftRevision, mergeDraft, readDraft, writeDraft } from "../lib/draft.js";
-import { forgetLocalImages, localImageBlobs, localImageUrls, releaseLocalImageUrls, rememberLocalImages } from "../lib/session-images.js";
+import { fetchModelState } from "../api.js";
+import { migrateChatRebuild } from "../chat-rebuild.js";
+import { draftRevision, forgetDraftRevision, mergeDraft, readDraft, writeDraft } from "../draft.js";
+import { forgetLocalImages, localImageBlobs, localImageUrls, releaseLocalImageUrls, rememberLocalImages } from "../session-images.js";
 import {
   createSessionSocket,
   type ConnectionStatus,
   type SessionSocket,
   type SocketHandlers,
-} from "../lib/socket.js";
+} from "../socket.js";
 import { useAppStore } from "./app.js";
 
 export interface SessionView {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildMagpieStatus } from "../../src/server/magpie/status.js";
 import { defaultConfig } from "../../src/server/config.js";
 import type { MagpieStatus } from "../../src/shared/magpie.js";
-import { SettingsShell } from "../../client/src/components/settings/SettingsShell.js";
+import { SettingsShell } from "../../client/src/desktop/settings/SettingsShell.js";
 
 const UNCONFIGURED: MagpieStatus = {
   configured: false,

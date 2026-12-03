@@ -1,6 +1,6 @@
 import type { ChatEntry } from "@shared/session.js";
-import { assistantTextInProcess } from "../lib/chat-rows.js";
-import type { ProcessRow } from "../lib/chat-rows.js";
+import { assistantTextInProcess } from "../chat-rows.js";
+import type { ProcessRow } from "../chat-rows.js";
 import { DisclosureIcon } from "./DisclosureIcon.js";
 import { Markdown } from "./Markdown.js";
 import { ToolCard } from "./ToolCard.js";

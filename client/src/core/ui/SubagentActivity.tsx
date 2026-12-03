@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 import type { SubagentInfo } from "@shared/session.js";
-import { chipTexts, visibleChipCount } from "../lib/subagent-chips.js";
+import { chipTexts, visibleChipCount } from "../subagent-chips.js";
 
 interface SubagentActivityProps {
   subagents: readonly SubagentInfo[];

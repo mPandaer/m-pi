@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { SessionStatus } from "@shared/session.js";
-import type { StopStatus } from "../store/session.js";
+import type { StopStatus } from "../core/store/session.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 import { SESSION_STATUS_LABEL } from "./SessionRow.js";
