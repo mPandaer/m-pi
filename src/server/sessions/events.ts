@@ -9,7 +9,7 @@ import {
   type TurnState,
 } from "../../shared/session.js";
 import type { PiLine } from "../rpc/client.js";
-import { readAssistantContent, readAssistantEnd } from "./content.js";
+import { readAssistantContent, readAssistantEnd, readImageBlocks } from "./content.js";
 import { findToolEntry, warnToolConflict } from "./tools.js";
 
 /** 活动 assistant 消息里的一个内容块，按 pi 的 contentIndex 存放。 */
@@ -54,6 +54,8 @@ interface StopRequest {
 interface TurnCandidate {
   userEntryId: string;
   text: string;
+  /** 这次 prompt 带的图片数；空文字时用于图片-only 归属匹配。 */
+  imageCount: number;
   /** 写出过同样用户文字的运行；多于一条时同样无法唯一归属。 */
   matchedTurnIds: string[];
   /** pi 已用 `started` 响应确认这次 prompt 启动了一轮运行。 */
@@ -191,6 +193,7 @@ export function beginTurnCandidate(state: SessionViewState, userEntry: ChatEntry
   state.turnCandidate = {
     userEntryId: userEntry.id,
     text: userEntry.text,
+    imageCount: userEntry.images?.length ?? 0,
     matchedTurnIds: [],
     started: false,
   };
@@ -319,22 +322,35 @@ function confirmStartedPrompt(state: SessionViewState): PatchOp[] {
 
 /**
  * pi 把用户消息写进对话：文本一致是证据之一，但 `handled` 的扩展命令也会写出同样文字，
- * 所以先暂存，等 prompt 结果到达再决定是否回填。
+ * 所以先暂存，等 prompt 结果到达再决定是否回填。图片-only 消息按「两边都只有图片」匹配。
  */
-function confirmUserMessage(state: SessionViewState, message: UnknownRecord): PatchOp[] {
+function confirmUserMessage(state: SessionViewState, message: UnknownRecord, entryId?: string): PatchOp[] {
   const candidate = state.turnCandidate;
   if (candidate === null) return [];
-  const incoming = text(message.content ?? message.text).trim();
-  if (incoming === "" || incoming !== candidate.text.trim()) return [];
+  const content = message.content ?? message.text;
+  const incoming = text(content).trim();
+  const incomingImages = readImageBlocks(content).length;
+  const textMatches = incoming !== "" && incoming === candidate.text.trim();
+  const imageOnlyMatches = incoming === "" && candidate.imageCount > 0 && incomingImages > 0;
+  if (!textMatches && !imageOnlyMatches) return [];
   const turnId = state.currentTurnId;
   // 只统计本次 prompt 之后启动的运行：之前的运行即使写出同样文字也不参与归属。
   if (turnId === null || !state.candidateTurnIds.includes(turnId)) return [];
   if (!candidate.matchedTurnIds.includes(turnId)) candidate.matchedTurnIds.push(turnId);
+  // pi 确认后把图片在会话文件里的条目 id 写回，供 HTTP 按需取字节。
+  const ops: PatchOp[] = [];
+  if (entryId !== undefined && candidate.imageCount > 0 && incomingImages > 0) {
+    const user = findEntry(state, candidate.userEntryId);
+    if (user !== undefined) {
+      user.imageRef = entryId;
+      ops.push({ op: "entry.upsert", entry: { ...user } });
+    }
+  }
   if (candidate.matchedTurnIds.length > 1) {
     // 两条运行写出同样的用户文字：这条气泡的归属永远无法确定。
     dropTurnCandidate(state);
   }
-  return [];
+  return ops;
 }
 
 function resolveToolEntry(state: SessionViewState, toolCallId: string): ChatEntry {
@@ -496,7 +512,14 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
       const message = record(data.message) ?? record(data.entry);
       if (message === null) return [];
       if (message.role === "user") {
-        if (startup === undefined) return confirmUserMessage(state, message);
+        if (startup === undefined) {
+          const persistedEntry = record(data.entry);
+          return confirmUserMessage(
+            state,
+            message,
+            typeof persistedEntry?.id === "string" ? persistedEntry.id : undefined,
+          );
+        }
         if (startup.persistedMessage !== undefined) return [];
         // 重建时没有 Web prompt，无法确认归属的用户消息独立保留。
         const entry: ChatEntry = {

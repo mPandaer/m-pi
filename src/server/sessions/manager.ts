@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizeModelFields } from "../../shared/model.js";
+import { imageBase64Bytes } from "../../shared/images.js";
 import {
   mergeEntries,
   statusFromEvents,
@@ -10,6 +11,7 @@ import {
   type CommandInfo,
   type ContextUsage,
   type ExtensionRequest,
+  type ImageInput,
   type ModelOption,
   type ModelState,
   type PatchOp,
@@ -17,6 +19,7 @@ import {
   type SessionState,
   type SubagentInfo,
 } from "../../shared/session.js";
+import type { PromptSendMode } from "../../shared/ws.js";
 import { DEFAULT_SESSION_TITLE, isUnread, type SessionSummary } from "../../shared/types.js";
 import type { Config, NewSessionDefaults } from "../config.js";
 import type { Db } from "../db.js";
@@ -102,7 +105,12 @@ export interface SessionManager {
   markRead(sessionId: string): SessionSummary | null;
   /** 关闭超过上限或空闲太久的 pi 进程；测试可直接调用。 */
   sweepIdleSessions(): Promise<void>;
-  prompt(sessionId: string, text: string, clientMessageId?: string): Promise<void>;
+  prompt(
+    sessionId: string,
+    text: string,
+    clientMessageId?: string,
+    options?: { images?: ImageInput[]; send?: PromptSendMode },
+  ): Promise<void>;
   abort(sessionId: string): Promise<void>;
   rename(sessionId: string, title: string): Promise<SessionSummary>;
   respondToExtension(sessionId: string, requestId: string, response: unknown): Promise<void>;
@@ -1278,7 +1286,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       return updated;
     },
 
-    async prompt(sessionId, text, clientMessageId) {
+    async prompt(sessionId, text, clientMessageId, options) {
       // 同一会话串行发送并落库，避免两个并发 prompt 同时插入元数据。
       return withPromptLock(sessionId, async () => {
         const session = await ensureRunning(sessionId);
@@ -1288,18 +1296,27 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         }
         session.awaitingPromptResponse = true;
         session.view.sawAssistantDelta = false;
+        const images = options?.images;
+        const viewImages = images === undefined ? undefined
+          : images.map(({ mimeType, data }) => ({ mimeType, bytes: imageBase64Bytes(data) }));
         // 用户消息必须在发送给 pi 之前进入视图：否则 assistant 事件先到会把回复排到用户消息前面。
         const userEntry: ChatEntry = {
           id: clientMessageId !== undefined ? `user-${clientMessageId}` : `user-${randomUUID()}`,
           type: "user",
           text,
+          ...(viewImages === undefined || viewImages.length === 0 ? {} : { images: viewImages }),
         };
         session.view.entries = mergeEntries(session.view.entries, [userEntry]);
         session.pendingOps.push({ op: "entry.upsert", entry: { ...userEntry } });
         beginTurnCandidate(session.view, userEntry);
         emitOps(session, true);
         try {
-          await proc.client.send("prompt", { message: text });
+          await proc.client.send("prompt", {
+            message: text,
+            ...(images === undefined ? {} : {
+              images: images.map(({ mimeType, data }) => ({ type: "image", data, mimeType })),
+            }),
+          });
         } catch (error) {
           session.awaitingPromptResponse = false;
           session.promptRequestId = undefined;
@@ -1317,7 +1334,11 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         if (sessions.get(sessionId) !== session || removingSessions.has(sessionId)
           || removingProjects.has(session.projectPath)) return;
 
-        const title = truncateTitle(session.title === DEFAULT_SESSION_TITLE ? text : session.title);
+        const title = truncateTitle(
+          session.title === DEFAULT_SESSION_TITLE
+            ? (text.trim() === "" ? "图片消息" : text)
+            : session.title,
+        );
 
         const at = timestamp();
         if (getSession(db, sessionId) === null) {

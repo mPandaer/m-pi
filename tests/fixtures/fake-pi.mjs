@@ -278,12 +278,19 @@ function handleCommand(command) {
   const fixtureHistory = step?.historyEntries;
   if (fixtureHistory !== undefined) {
     appendFixtureHistory(fixtureHistory, runTag, step?.uniqueToolIds === true);
-  } else if (command.type === "prompt" && typeof command.message === "string" && command.message !== ""
+  } else if (command.type === "prompt" && typeof command.message === "string"
+    && (command.message !== "" || (Array.isArray(command.images) && command.images.length > 0))
     && disposition === "accepted" && runsAgent) {
     appendHistory({
       id: `history-${entries.length + 1}`,
       type: "message",
-      message: { role: "user", content: [{ type: "text", text: command.message }] },
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: command.message },
+          ...(command.images ?? []).map((image) => ({ type: "image", mimeType: image.mimeType, data: image.data })),
+        ],
+      },
     });
   }
   // 真实 pi 的 prompt 在事件之前就返回 disposition；默认仍按「事件先、响应后」输出。
