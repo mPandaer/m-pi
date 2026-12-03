@@ -22,7 +22,8 @@
     "smoke:pi:model": "tsx scripts/smoke-pi.ts --model",
     "e2e:server": "npm run build:client && tsx e2e/server.ts",
     "start": "node dist/server/index.js",
-    "set-password": "tsx src/server/cli/index.ts set-password"
+    "set-password": "tsx src/server/cli/index.ts set-password",
+    "set-magpie": "tsx src/server/cli/index.ts set-magpie"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",

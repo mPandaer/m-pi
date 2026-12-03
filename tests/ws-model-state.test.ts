@@ -1,7 +1,7 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, it } from "vitest";
-import type { ProviderFileInfo } from "../src/shared/providers.js";
-import type { ProviderService } from "../src/server/providers/service.js";
+import { MAX_MODELS_FILE_BYTES } from "../src/server/pi-config.js";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { login, makeTestContext } from "./helpers/app.js";
 import { listenForWs, nextMessage, nextOfType, openWs } from "./helpers/ws.js";
@@ -42,36 +42,7 @@ function scenario(models: FakeModel[] = DEFAULT_MODELS, extraSteps: unknown[] = 
   };
 }
 
-const MANAGED_FILE: ProviderFileInfo = { path: "/tmp/models.json", state: "managed", revision: "h" };
-
-/** model-state 路由只依赖 getProviderNames；其余方法保留可用替身以满足类型。 */
-function stubProviderService(names: Map<string, string>): ProviderService {
-  const overview = {
-    file: MANAGED_FILE,
-    providers: [],
-    external: [],
-    backups: [],
-    sources: {},
-    builtinCatalog: { available: false, reason: "test" } as const,
-  };
-  return {
-    getOverview: async () => overview,
-    getBuiltinCatalog: async () => overview.builtinCatalog,
-    getBuiltinDetail: async () => null,
-    getProvider: async () => null,
-    getProviderNames: async () => names,
-    takeover: async () => ({ file: MANAGED_FILE, dropped: [], overrides: [] }),
-    listBackups: async () => [],
-    restore: async () => overview,
-    create: async () => ({ file: MANAGED_FILE, warnings: [], affectedSessions: [] }),
-    update: async () => ({ file: MANAGED_FILE, warnings: [], affectedSessions: [] }),
-    overwrite: async () => ({ file: MANAGED_FILE, warnings: [], affectedSessions: [] }),
-    remove: async () => ({ file: MANAGED_FILE, warnings: [], affectedSessions: [] }),
-    testModel: async (_id, modelId) => ({ ok: true, model: modelId }),
-  };
-}
-
-async function setup(options: { scenario?: unknown; providerService?: ProviderService } = {}) {
+async function setup(options: { scenario?: unknown } = {}) {
   const ctx = makeTestContext(options);
   const project = `${ctx.dir}/project`;
   mkdirSync(project);
@@ -189,16 +160,22 @@ it("没有 requestId 的设置消息保持 fire-and-forget，不回发 modelStat
   await ctx.close();
 });
 
-it("model-state 接口补充去重后的 providers 与托管标记", async () => {
-  const names = new Map([["relay", "Relay"], ["anthropic", "Anthropic"]]);
+it("model-state 接口从 models.json 读取显示名，去重且不标记为托管", async () => {
   const { ctx, cookie, session } = await setup({
     scenario: scenario([
       ...DEFAULT_MODELS,
       { id: "gpt-5", provider: "openai", name: "GPT-5" },
     ]),
-    providerService: stubProviderService(names),
   });
   try {
+    const { piAgentDir } = ctx.config;
+    mkdirSync(piAgentDir, { recursive: true });
+    writeFileSync(join(piAgentDir, "models.json"), JSON.stringify({
+      providers: {
+        relay: { name: "Relay" },
+        anthropic: { name: "Anthropic" },
+      },
+    }));
     const res = await ctx.app.inject({
       method: "GET",
       url: `/api/sessions/${session.id}/model-state`,
@@ -206,14 +183,37 @@ it("model-state 接口补充去重后的 providers 与托管标记", async () =>
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({
-      current: { provider: "relay", modelId: "m1" },
-      providers: [
-        { id: "relay", name: "Relay", managed: true },
-        { id: "anthropic", name: "Anthropic", managed: true },
-        { id: "openai", managed: false },
-      ],
+    const body = res.json();
+    expect(body.current).toMatchObject({ provider: "relay", modelId: "m1" });
+    expect(body.providers).toStrictEqual([
+      { id: "relay", name: "Relay", managed: false },
+      { id: "anthropic", name: "Anthropic", managed: false },
+      { id: "openai", managed: false },
+    ]);
+  } finally {
+    await ctx.close();
+  }
+});
+
+it("models.json 超过字节上限时 model-state 仍返回去重后的供应商，但省略名称", async () => {
+  const { ctx, cookie, session } = await setup({ scenario: scenario() });
+  try {
+    const { piAgentDir } = ctx.config;
+    mkdirSync(piAgentDir, { recursive: true });
+    const contents = JSON.stringify({ providers: { relay: { name: "Relay" } } });
+    writeFileSync(join(piAgentDir, "models.json"), contents.padEnd(MAX_MODELS_FILE_BYTES + 1024, " "));
+
+    const res = await ctx.app.inject({
+      method: "GET",
+      url: `/api/sessions/${session.id}/model-state`,
+      headers: { cookie },
     });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().providers).toStrictEqual([
+      { id: "relay", managed: false },
+      { id: "anthropic", managed: false },
+    ]);
   } finally {
     await ctx.close();
   }

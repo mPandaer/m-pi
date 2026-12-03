@@ -2,8 +2,17 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { defaultConfig, defaultConfigPath, loadConfig, saveConfig, type ConfigFile } from "../config.js";
+import { parseArgs } from "node:util";
+import { defaultConfig, defaultConfigPath, loadConfig, saveConfig, saveMagpiePage, type ConfigFile } from "../config.js";
 import { hashPassword, MIN_PASSWORD_LENGTH, PasswordTooShortError } from "../password.js";
+
+export interface SetMagpieOptions {
+  pageUrl: string;
+  pageKey: string;
+  configPath?: string;
+  env?: NodeJS.ProcessEnv;
+  stdout?: NodeJS.WritableStream;
+}
 
 export interface SetPasswordOptions {
   configPath?: string;
@@ -93,6 +102,13 @@ async function choosePassword(options: SetPasswordOptions): Promise<string> {
   return first;
 }
 
+export async function runSetMagpie(options: SetMagpieOptions): Promise<void> {
+  const env = options.env ?? process.env;
+  const configPath = options.configPath ?? defaultConfigPath(env);
+  saveMagpiePage(configPath, { pageUrl: options.pageUrl, pageKey: options.pageKey }, env);
+  (options.stdout ?? process.stdout).write(`已写入配置文件：${configPath}\n`);
+}
+
 export async function runSetPassword(options: SetPasswordOptions = {}): Promise<void> {
   const password = await choosePassword(options);
   if (password.length < MIN_PASSWORD_LENGTH) throw new PasswordTooShortError();
@@ -115,7 +131,31 @@ async function main(argv: string[]): Promise<number> {
     await runSetPassword({ env: process.env });
     return 0;
   }
-  process.stderr.write("用法：m-pi set-password\n");
+  const setMagpieUsage = "m-pi set-magpie --page-url <url> --page-key <key>（传 - 从标准输入读取）";
+  if (argv[0] === "set-magpie") {
+    let pageUrl: string | undefined;
+    let pageKey: string | undefined;
+    try {
+      const { values } = parseArgs({
+        args: argv.slice(1),
+        options: { "page-url": { type: "string" }, "page-key": { type: "string" } },
+      });
+      pageUrl = values["page-url"];
+      pageKey = values["page-key"];
+    } catch {
+      // 只打印用法，不回显可能含 pageKey 的命令行参数。
+    }
+    if (!pageUrl || !pageKey) {
+      process.stderr.write(`用法：${setMagpieUsage}\n`);
+      return 1;
+    }
+    const key = pageKey === "-"
+      ? await new StdinReader(process.stdin.setEncoding("utf8")).line()
+      : pageKey;
+    await runSetMagpie({ pageUrl, pageKey: key, env: process.env });
+    return 0;
+  }
+  process.stderr.write(`用法：m-pi set-password\n      ${setMagpieUsage}\n`);
   return 1;
 }
 

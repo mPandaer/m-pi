@@ -77,6 +77,23 @@ describe("loadConfig", () => {
     }
   });
 
+  it("magpie 缺省或为 null 时不启用集成", () => {
+    expect(loadConfig(writeConfig({ password, cookieSecret: "s" })).magpie).toBeNull();
+    expect(loadConfig(writeConfig({ password, cookieSecret: "s", magpie: null })).magpie).toBeNull();
+  });
+
+  it("按生效的主端口补齐 magpie 默认值，并在验证失败时带上配置路径", () => {
+    const magpie = { pageUrl: "http://127.0.0.1:3430", pageKey: "0123456789abcdef" };
+    expect(loadConfig(writeConfig({ password, cookieSecret: "s", magpie })).magpie).toEqual({
+      ...magpie, gatewayUrl: "http://127.0.0.1:3425", proxyPort: 8788,
+    });
+    expect(loadConfig(writeConfig({ password, cookieSecret: "s", port: 9000, magpie })).magpie?.proxyPort).toBe(9001);
+    const file = writeConfig({ password, cookieSecret: "s", port: 9000, magpie: { ...magpie, proxyPort: 9000 } });
+    expect(() => loadConfig(file)).toThrow(expect.objectContaining({
+      name: "ConfigError", code: "invalid", path: file, message: expect.stringContaining("magpie.proxyPort"),
+    }));
+  });
+
   it("后台保活默认关闭并且只接受布尔配置", () => {
     const env = { HOME: "/home/me" };
     const base = { password, cookieSecret: "s" };
@@ -158,23 +175,9 @@ describe("piAgentDir", () => {
   });
 });
 
-describe("piInstallDir", () => {
-  const env = { HOME: "/home/u" };
-  const base = { password, cookieSecret: "s" };
-
-  it("默认未设置，按 HOME 展开显式目录", () => {
-    expect(defaultConfig(env).piInstallDir).toBeUndefined();
-    expect(loadConfig(writeConfig(base), { env }).piInstallDir).toBeUndefined();
-    expect(loadConfig(writeConfig({ ...base, piInstallDir: "~/custom-install" }), { env }).piInstallDir)
-      .toBe("/home/u/custom-install");
-  });
-
-  it("拒绝非字符串安装目录并报 invalid", () => {
-    for (const piInstallDir of [1, null, {}]) {
-      expect(() => loadConfig(writeConfig({ ...base, piInstallDir }), { env }))
-        .toThrow(expect.objectContaining({ name: "ConfigError", code: "invalid", message: expect.stringContaining("piInstallDir") }));
-    }
-  });
+it("加载旧配置时忽略已移除的 piInstallDir", () => {
+  const file = writeConfig({ password, cookieSecret: "s", piInstallDir: "~/custom-install" });
+  expect(loadConfig(file, { env: { HOME: "/home/u" } })).not.toHaveProperty("piInstallDir");
 });
 
 describe("newSessionDefaults", () => {
@@ -205,6 +208,19 @@ describe("saveConfig", () => {
     saveConfig(file, cfg);
     expect(JSON.parse(readFileSync(file, "utf8")).futureField).toBe(42);
     expect(statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  it("加载时补齐 Magpie 默认值，回写 cookieSecret 时保留原始配置段", () => {
+    const magpie = { pageUrl: "http://127.0.0.1:3430", pageKey: "0123456789abcdef", publicOrigin: null, futureField: true };
+    const file = writeConfig({ password, magpie });
+    const config = loadConfig(file);
+    expect(config.magpie).toEqual({
+      pageUrl: magpie.pageUrl, pageKey: magpie.pageKey, gatewayUrl: "http://127.0.0.1:3425", proxyPort: 8788,
+    });
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    expect(saved.cookieSecret).toBe(config.cookieSecret);
+    expect(saved.magpie).toEqual(magpie);
+    expect(saved).not.toHaveProperty("magpieRaw");
   });
 
   it("目录不可写时抛错且不改动原文件", () => {

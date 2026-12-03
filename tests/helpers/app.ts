@@ -8,7 +8,6 @@ import { SESSION_COOKIE } from "../../src/server/auth.js";
 import type { Config } from "../../src/server/config.js";
 import { openDatabase, type Db } from "../../src/server/db.js";
 import { hashPassword } from "../../src/server/password.js";
-import type { ProviderService } from "../../src/server/providers/service.js";
 import { createSessionManager, type SessionManager } from "../../src/server/sessions/manager.js";
 
 const fakePiScript = fileURLToPath(new URL("../fixtures/fake-pi.mjs", import.meta.url));
@@ -16,7 +15,6 @@ const fakePiScript = fileURLToPath(new URL("../fixtures/fake-pi.mjs", import.met
 export function makeTestContext(options: {
   scenario?: unknown;
   outboundOptions?: Record<string, unknown>;
-  providerService?: ProviderService;
 } = {}): {
   dir: string; config: Config; db: Db; app: FastifyInstance; manager: SessionManager;
   setNow(ms: number): void; close(): Promise<void>;
@@ -65,7 +63,6 @@ export function makeTestContext(options: {
   const app = buildApp({
     config, configPath, db, now: () => nowMs, staticRoot, manager,
     ...(options.outboundOptions === undefined ? {} : { outboundOptions: options.outboundOptions }),
-    ...(options.providerService === undefined ? {} : { providerService: options.providerService }),
   });
 
   return {

@@ -262,39 +262,17 @@ npm run smoke:pi
 - `npm run test:e2e` 的 Chromium 回归通过 10 项，覆盖 390px 内容块横向拖动与键盘滚动、长正文换行、桌面两栏独立滚动、强制色模式下的滚动条和输入框焦点、项目折叠、窄屏侧栏关闭后的焦点恢复、复制按钮布局与虚拟长对话回到底部。
 - `npm run test:e2e -- e2e/idea-dark.spec.ts --browser=firefox` 通过 4 项，强制色模拟用例跳过。Chromium 窄屏触控模拟中，代码横滑与会话纵滑均通过。Firefox 覆盖式滑块拖动与实体触屏仍待手动验收。
 
-## 6. V2 供应商设置手工冒烟（2026-11-29，PASS）
+## 6. magpie 模型与供应商真机验收（2026-12-03，待验收）
 
-日期：2026-11-29
-范围：V2「设置 / provider 管理」与模型选择器（不属于 V1 验收结论）
-状态：**PASS**。在临时 `PI_CODING_AGENT_DIR` + 真实 CLIProxyAPI（`127.0.0.1:8317`）上执行；真实 `~/.pi/agent/models.json` 未改动，临时目录已清理。
+在启用 magpie 集成的服务器上，用电脑和手机逐条验证并记录实际结果。部署步骤见 [magpie 集成](deploy.md#12-magpie-集成可选)。
 
-实测记录：
+1. 电脑上打开 m-pi → 设置 →「模型与供应商」。iframe 正常显示，配色与 m-pi 一致。
+2. 在 iframe 中添加一个 API key 供应商。新建一个会话，确认模型出现在模型选择器中。运行中的 pi 进程不会重读 `models.json`。
+3. 添加一个订阅账号。授权后浏览器停在打不开的回调页时，复制完整的回调地址，粘回 magpie 的「Callback URL」框，确认登录完成。
+4. 在手机上完成同一套流程，确认任何时候都能点「← 返回会话」。
+5. 停掉 magpie，确认设置页提示不可达，已有会话和模型选择器仍照常工作。验证后重新启动 magpie。
 
-- 隔离启动：临时 config（端口 8788）+ 空 agent 目录；`GET /v1/models` 返回 200，5 个模型（`deepseek-flash`、`deepseek-flash(high)`、`deepseek-flash(medium)`、`glm-5.3-flash`、`glm-5.3-flash(high)`）。
-- 创建配置 → `models.json` 状态 `managed`，带 `$m-pi` 标记。
-- 拉取模型：5 个；供应商响应不含上下文/价格，models.dev 同 id 多供应商值冲突，按设计不猜，`contextWindow/maxTokens` 用默认 128000/16384，`reasoning` 标目录来源。
-- 保存 `smoke-relay` / `deepseek-flash`：写盘 + 回读通过；`pi --list-models` 显示 `smoke-relay deepseek-flash 128K 16.4K`。
-- 测试模型：m-pi 直连返回 `ok:true`，回复含「你好！」，约 477ms。
-- 新会话默认：设置 `smoke-relay/deepseek-flash` 后新建会话，`model-state.current` 即该模型；`providers` 里 `smoke-relay` 标 `managed:true` 并带显示名。
-- 真实一轮：`PI_CODING_AGENT_DIR=<tmp> pi --provider smoke-relay --model deepseek-flash --no-tools --no-session -p '请只回复：冒烟通过'` → `冒烟通过`。
-- 说明：本次保存的是最小模型字段（id/name），pi 默认 `reasoning=false`，所以 `thinkingLevels` 只有 `off`；UI 从目录预填时会带上 `reasoning:true`，不影响连通性结论。
-
-自动化已覆盖的部分（可重复执行，使用假 pi 与假上游 `127.0.0.1:4174`）：
-
-- `e2e/providers.spec.ts` → 创建配置、拉取模型、保存、测试模型、返回会话切模型；接管 dry-run 的丢弃项预览；外部修改后的 drift 横幅与「覆盖」恢复。
-- 命令：`npm run test:e2e`。
-
-可重复的真实环境步骤（建议先在临时 agent 目录执行，避免改动真实 `~/.pi/agent/models.json`）：
-
-1. 以临时配置启动 m-pi，并设置 `PI_CODING_AGENT_DIR` 指向新的空目录（例如 `mktemp -d`），然后在浏览器打开设置 → 创建配置 → 添加供应商，Base URL 填真实 CLIProxyAPI 的 `http://127.0.0.1:8317/v1`。
-2. 点「获取模型列表」，确认拉取到真实模型；勾选一个，保存，确认页面显示「models.json 由 m-pi 管理」且重新打开设置后供应商仍在。
-3. 点该模型的「测试」→「确认测试」，确认返回文本（真实供应商可能产生少量费用）。
-4. 返回会话，打开模型 chip，切换到刚保存的供应商/模型，确认 chip 更新；发送一轮对话确认下一轮生效。
-5. 在模型选择器打开「模型」列表，展开末尾的「新会话默认」，点击「设为新会话默认」。新建会话，确认使用该默认模型。
-6. 重启 m-pi 与 pi 进程后再看设置页，确认 `get_available_models` 仍加载带 `$m-pi` 标记的文件（pi 升级后也执行这一条）。
-7. 重新打开设置页，确认来源徽章仍在（来源从 m-pi 的 state 文件读取，而不是从 `models.json` 推导）。
-
-记录要求：逐条填写 PASS/FAIL 与实际输出；若使用临时 agent 目录，结束后删除该目录并确认真实 `~/.pi/agent/models.json` 未被修改。
+自动化用假 magpie 覆盖 iframe、反代认证、离线时新建会话、390 × 844 布局和 CSP，可用 `npm run test:e2e -- e2e/magpie.spec.ts` 重跑。配色、真实供应商、订阅登录和手机真机表现以以上验收为准。
 
 ## 7. 对话优化与阅读锚点验收（2026-11-29）
 

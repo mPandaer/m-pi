@@ -155,6 +155,7 @@ V1 不内置 TLS，默认 `secureCookie: false`。只有在**前方有反向代�
 
 - 不要在反向代理里做路径改写；`/`、`/api`、`/ws` 都由同一个服务处理，WebSocket 需要透传 `Upgrade`。
 - 不要把端口直接暴露到公网；即使有 TLS，V1 的访问边界仍是 VPN。
+- 本版本的 magpie iframe 不支持前方终止 TLS 的 HTTPS 部署，详见 [magpie 集成](#12-magpie-集成可选)。
 
 ## 7. 数据与备份
 
@@ -279,3 +280,14 @@ npm run smoke:pi:model
 - 配置权限为 `600`；监听 `127.0.0.1:8787`，验收通过 `ssh -L 18787:127.0.0.1:8787` 隧道访问。
 - `TimeoutStopSec=20`：有会话时 `systemctl stop` 约 0.05s 完成，停止后无 `pi --mode rpc` 或 Node 服务残留进程。
 - 真实 pi 1.7.0 的隔离冒烟、模型冒烟与 `pi --resume`/终端继续均通过，详见 [acceptance.md](acceptance.md)。
+
+## 12. magpie 集成（可选）
+
+magpie 管理模型与供应商；m-pi 的设置页嵌入 magpie 的界面，对 pi 的模型配置只读。未配置或 magpie 停止时，m-pi 仍可启动和使用会话。
+
+**完整步骤见专题手册：[magpie 集成部署手册](deploy-magpie.md)**（安装、systemd 单元、页面密钥、`set-magpie`、验证、SSH 隧道、故障排查、升级与回滚、验收清单）。
+
+两步必须记住的前提：
+
+1. 升级前按[手册第 3 节](deploy-magpie.md#3-升级前先备份-pi-的模型配置)确认 pi 实际使用的 agent 目录并备份 `models.json`（可能含明文 key）。
+2. 浏览器必须用同一主机名访问主端口与反代端口；主端口 8787 时反代默认 8788。反代端口只走 VPN 或 SSH 隧道，**任何能登录 m-pi 的人都能在设置页修改 magpie 的供应商与密钥**；上游 3430、3425 不得对外开放。

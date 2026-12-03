@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { dirname, isAbsolute, join } from "node:path";
 import type { NewSessionDefaults } from "../shared/session.js";
 
@@ -7,11 +8,22 @@ export type { NewSessionDefaults };
 
 export interface PasswordRecord { algo: "scrypt"; salt: string; hash: string }
 
+export interface MagpieConfig {
+  pageUrl: string;
+  pageKey: string;
+  gatewayUrl?: string;
+  proxyPort?: number;
+  publicOrigin?: string;
+}
+
 export interface ConfigFile {
   host: string; port: number; password?: PasswordRecord; cookieSecret: string;
   piPath: string; dbPath: string; logDir: string; secureCookie: boolean;
-  piAgentDir: string; piInstallDir?: string; newSessionDefaults?: NewSessionDefaults | null;
+  piAgentDir: string; newSessionDefaults?: NewSessionDefaults | null;
   protectBackgroundWork?: boolean;
+  magpie?: MagpieConfig | null;
+  // 磁盘原值；回写配置时保留未声明的字段与未显式设置的默认值。
+  magpieRaw?: unknown;
 }
 
 export type Config = ConfigFile & { password: PasswordRecord };
@@ -59,10 +71,12 @@ export function defaultConfigPath(env: NodeJS.ProcessEnv = process.env): string 
   return join(homeDir(env), ".config", "m-pi", "config.json");
 }
 
+const DEFAULT_PORT = 8787;
+
 function baseConfig(): ConfigFile {
   return {
     host: "127.0.0.1",
-    port: 8787,
+    port: DEFAULT_PORT,
     piPath: "pi",
     dbPath: "~/.local/state/m-pi/m-pi.db",
     logDir: "~/.local/state/m-pi/logs",
@@ -126,10 +140,82 @@ export function validateNewSessionDefaults(raw: unknown, path: string): NewSessi
   };
 }
 
-export function loadConfig(configPath?: string, options: LoadConfigOptions = {}): ConfigFile {
-  const env = options.env ?? process.env;
-  const path = configPath ?? defaultConfigPath(env);
+export function isLoopbackOrPrivateHost(hostname: string): boolean {
+  if (hostname.toLowerCase() === "localhost") return true;
+  const host = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+  const family = isIP(host);
+  if (family === 4) {
+    const [first, second = 0] = host.split(".").map(Number);
+    return first === 127 || first === 10 ||
+      (first === 172 && second >= 16 && second <= 31) ||
+      (first === 192 && second === 168) || (first === 169 && second === 254);
+  }
+  if (family === 6) {
+    const prefix = Number.parseInt(host, 16);
+    return (prefix & 0xfe00) === 0xfc00 || (prefix & 0xffc0) === 0xfe80 ||
+      URL.parse(`http://[${host}]`)?.hostname === "[::1]";
+  }
+  return false;
+}
 
+function magpieHttpUrl(value: unknown, field: string, path: string): { value: string; url: URL } {
+  const detail = `${field} 必须是 http(s) URL`;
+  if (typeof value !== "string") throw invalid(path, detail);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw invalid(path, detail);
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw invalid(path, detail);
+  return { value, url };
+}
+
+function validateMagpieConfig(raw: unknown, mainPort: number, path: string): MagpieConfig | null {
+  if (raw === undefined || raw === null) return null;
+  if (!isRecord(raw)) throw invalid(path, "magpie 必须是对象或 null");
+
+  const page = magpieHttpUrl(raw.pageUrl, "magpie.pageUrl", path);
+  if (!isLoopbackOrPrivateHost(page.url.hostname)) {
+    throw invalid(path, "magpie.pageUrl 必须使用回环或私网主机");
+  }
+  if (typeof raw.pageKey !== "string" || !/^[A-Za-z0-9._~-]{16,}$/.test(raw.pageKey)) {
+    throw invalid(path, "magpie.pageKey 至少需要 16 个字符，且只能包含英文字母、数字或 . _ ~ -");
+  }
+  const gatewayUrl = raw.gatewayUrl === undefined ? "http://127.0.0.1:3425"
+    : magpieHttpUrl(raw.gatewayUrl, "magpie.gatewayUrl", path).value;
+  const proxyPort = raw.proxyPort === undefined ? mainPort + 1 : raw.proxyPort;
+  if (typeof proxyPort !== "number" || !Number.isInteger(proxyPort) || proxyPort < 1 || proxyPort > 65535 || proxyPort === mainPort) {
+    throw invalid(path, "magpie.proxyPort 必须是 1 至 65535 的整数，且不能等于主端口");
+  }
+  let publicOrigin: string | undefined;
+  if (raw.publicOrigin !== undefined && raw.publicOrigin !== null) {
+    const { url } = magpieHttpUrl(raw.publicOrigin, "magpie.publicOrigin", path);
+    if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" || url.pathname !== "/") {
+      throw invalid(path, "magpie.publicOrigin 只能包含协议、主机和可选端口");
+    }
+    publicOrigin = `${url.protocol}//${url.host}`;
+  }
+  return { pageUrl: page.value, pageKey: raw.pageKey, gatewayUrl, proxyPort, ...(publicOrigin === undefined ? {} : { publicOrigin }) };
+}
+
+export function validateMagpie(raw: unknown, mainPort: number): MagpieConfig | null {
+  return validateMagpieConfig(raw, mainPort, "");
+}
+
+export function magpieProxyPort(config: ConfigFile): number | null {
+  return config.magpie ? config.magpie.proxyPort ?? config.port + 1 : null;
+}
+
+function configPort(raw: unknown, path: string): number {
+  const port = raw === undefined ? DEFAULT_PORT : raw;
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw invalid(path, "port 必须是 1 至 65535 的整数");
+  }
+  return port;
+}
+
+function readConfigFile(path: string): Record<string, unknown> {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -144,7 +230,13 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
     throw invalid(path, "不是合法的 JSON");
   }
   if (!isRecord(parsed)) throw invalid(path, "顶层必须是 JSON 对象");
+  return parsed;
+}
 
+export function loadConfig(configPath?: string, options: LoadConfigOptions = {}): ConfigFile {
+  const env = options.env ?? process.env;
+  const path = configPath ?? defaultConfigPath(env);
+  const parsed = readConfigFile(path);
   const defaults = baseConfig();
   const host = stringField(parsed, "host", defaults.host, path);
   const piPath = stringField(parsed, "piPath", defaults.piPath, path);
@@ -160,16 +252,11 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
     piAgentDir = expandHome(stringField(parsed, "piAgentDir", "", path), env);
   }
   if (!isAbsolute(piAgentDir)) throw invalid(path, "piAgentDir 必须是绝对路径或以 ~/ 开头");
-  const piInstallDir = parsed.piInstallDir === undefined
-    ? undefined
-    : expandHome(stringField(parsed, "piInstallDir", "", path), env);
 
   const newSessionDefaults = validateNewSessionDefaults(parsed.newSessionDefaults, path);
 
-  const port = parsed.port === undefined ? defaults.port : parsed.port;
-  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw invalid(path, "port 必须是 1 至 65535 的整数");
-  }
+  const port = configPort(parsed.port, path);
+  const magpie = validateMagpieConfig(parsed.magpie, port, path);
   const secureCookie = parsed.secureCookie === undefined ? defaults.secureCookie : parsed.secureCookie;
   if (typeof secureCookie !== "boolean") throw invalid(path, "secureCookie 必须是布尔值");
   const protectBackgroundWork = parsed.protectBackgroundWork === undefined ? false : parsed.protectBackgroundWork;
@@ -181,11 +268,13 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
   const cookieSecret = validSecret ?? defaults.cookieSecret;
   const missingSecret = validSecret === undefined;
 
+  // 忽略旧版供应商目录配置，避免将其带入运行时配置。
+  delete parsed.piInstallDir;
   const config: ConfigFile = {
     ...defaults,
     ...(parsed as Partial<ConfigFile>),
     host, port, dbPath, logDir, piPath, secureCookie, cookieSecret, piAgentDir, protectBackgroundWork,
-    ...(piInstallDir === undefined ? {} : { piInstallDir }),
+    magpie, magpieRaw: parsed.magpie,
     ...(newSessionDefaults === undefined ? {} : { newSessionDefaults }),
     ...(password ? { password } : {}),
   };
@@ -193,7 +282,16 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
   return config;
 }
 
-export function saveConfig(configPath: string, config: ConfigFile): void {
+export function saveMagpiePage(path: string, page: Pick<MagpieConfig, "pageUrl" | "pageKey">, env: NodeJS.ProcessEnv): void {
+  // 只修改原始配置段的页面连接字段，不写入加载时补齐的默认值。
+  const original = existsSync(path) ? readConfigFile(path) : undefined;
+  const currentMagpie = isRecord(original?.magpie) ? original.magpie : {};
+  const magpieRaw = { ...currentMagpie, pageUrl: page.pageUrl, pageKey: page.pageKey };
+  validateMagpieConfig(magpieRaw, configPort(original?.port, path), path);
+  saveConfig(path, original ? { magpieRaw } : { ...defaultConfig(env), magpieRaw });
+}
+
+export function saveConfig(configPath: string, config: Partial<ConfigFile>): void {
   mkdirSync(dirname(configPath), { recursive: true });
 
   let original: Record<string, unknown> = {};
@@ -204,8 +302,14 @@ export function saveConfig(configPath: string, config: ConfigFile): void {
     // 文件不存在或不是 JSON 对象时，直接写入完整配置。
   }
 
+  const { magpieRaw, ...configFields } = config;
+  const persisted = {
+    ...original,
+    ...configFields,
+    ...(Object.hasOwn(config, "magpieRaw") ? { magpie: magpieRaw } : {}),
+  };
   const tmpPath = `${configPath}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify({ ...original, ...config }, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(tmpPath, `${JSON.stringify(persisted, null, 2)}\n`, { mode: 0o600 });
   chmodSync(tmpPath, 0o600);
   try {
     renameSync(tmpPath, configPath);
