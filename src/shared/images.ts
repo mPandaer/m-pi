@@ -6,9 +6,10 @@ export const IMAGE_MIME_TYPES: readonly ImageMimeType[] = [
   "image/png", "image/jpeg", "image/webp", "image/gif",
 ];
 
-const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+/** 只接受规范化 base64：长度为 4 的倍数，填充与末组长度联动。 */
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
-/** base64 解码后的字节数：每 4 个字符 3 字节，减去填充。 */
+/** base64 解码后的字节数：每 4 个字符 3 字节，减去填充；通过校验的输入总是整数。 */
 export function imageBase64Bytes(data: string): number {
   if (data === "") return 0;
   const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;

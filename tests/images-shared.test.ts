@@ -17,8 +17,17 @@ describe("validateImageInputs", () => {
     expect(validateImageInputs([])).toEqual({ ok: true, images: [] });
   });
 
+  it("非数组拒绝", () => {
+    expect(validateImageInputs("x")).toEqual({ ok: false, reason: "图片格式不合法" });
+  });
+
   it("接受白名单 mime 与合法 base64", () => {
     expect(validateImageInputs([ok])).toEqual({ ok: true, images: [ok] });
+  });
+
+  it("恰好 4 张通过", () => {
+    const images = [ok, ok, ok, ok];
+    expect(validateImageInputs(images)).toEqual({ ok: true, images });
   });
 
   it("超过 4 张拒绝", () => {
@@ -33,6 +42,29 @@ describe("validateImageInputs", () => {
 
   it("非 base64 拒绝", () => {
     expect(validateImageInputs([{ mimeType: "image/png", data: "not base64!!" }]).ok).toBe(false);
+  });
+
+  it("非规范 base64 拒绝：长度须为 4 的倍数，填充与长度联动", () => {
+    for (const data of ["A", "AAA", "A==", "AA=", "AAAA=", "AAAA=="]) {
+      expect(validateImageInputs([{ mimeType: "image/png", data }]), data).toEqual({
+        ok: false, reason: "图片数据不合法",
+      });
+    }
+  });
+
+  it("单张恰好 1.5MB 通过", () => {
+    const data = "A".repeat(2_000_000); // 解码后 1_500_000 字节
+    expect(imageBase64Bytes(data)).toBe(1_500_000);
+    expect(validateImageInputs([{ mimeType: "image/png", data }])).toEqual({
+      ok: true, images: [{ mimeType: "image/png", data }],
+    });
+  });
+
+  it("校验通过的图片解码字节都是整数", () => {
+    for (const data of ["AAAA", "AA==", "AAA=", "A".repeat(2_000_000)]) {
+      expect(validateImageInputs([{ mimeType: "image/png", data }]).ok).toBe(true);
+      expect(Number.isInteger(imageBase64Bytes(data))).toBe(true);
+    }
   });
 
   it("单张超过 1.5MB 拒绝", () => {
