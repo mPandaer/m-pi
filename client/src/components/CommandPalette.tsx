@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { CommandInfo } from "@shared/session.js";
 import {
   filterCommands,
@@ -14,9 +14,12 @@ export interface CommandPaletteProps {
   onClose(): void;
   /** 当前 `/` 后的查询；缺省时不额外过滤。 */
   query?: string;
+  /** 关联的输入框。键盘事件必须来自输入框或面板。 */
+  keyScope?: RefObject<HTMLElement | null>;
 }
 
-export function CommandPalette({ commands, onPick, onClose, query }: CommandPaletteProps) {
+export function CommandPalette({ commands, onPick, onClose, query, keyScope }: CommandPaletteProps) {
+  const paletteRef = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(0);
 
   const groups = useMemo(
@@ -32,6 +35,8 @@ export function CommandPalette({ commands, onPick, onClose, query }: CommandPale
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {
+      const target = event.target;
+      if (!(target instanceof Node) || (!keyScope?.current?.contains(target) && !paletteRef.current?.contains(target))) return;
       // 中文输入法组合期间的 Enter 不能选中命令。
       if (event.isComposing || event.keyCode === 229) return;
 
@@ -68,7 +73,7 @@ export function CommandPalette({ commands, onPick, onClose, query }: CommandPale
 
     document.addEventListener("keydown", handleKeyDown, true);
     return () => document.removeEventListener("keydown", handleKeyDown, true);
-  }, [activePosition, enabledPositions, flat, onClose, onPick]);
+  }, [activePosition, enabledPositions, flat, onClose, onPick, keyScope]);
 
   function pick(command: CommandInfo): void {
     if (command.disabledReason !== undefined) return;
@@ -78,6 +83,7 @@ export function CommandPalette({ commands, onPick, onClose, query }: CommandPale
 
   return (
     <div
+      ref={paletteRef}
       data-testid="command-palette"
       role="listbox"
       aria-label="命令面板"

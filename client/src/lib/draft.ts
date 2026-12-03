@@ -1,4 +1,6 @@
 const DRAFT_PREFIX = "m-pi:draft:";
+// 编辑版本属于当前页面，跨 Composer 重挂保留，无需持久化。
+const revisions = new Map<string, number>();
 
 export function draftKey(sessionId: string): string {
   return `${DRAFT_PREFIX}${sessionId}`;
@@ -9,7 +11,16 @@ export function readDraft(sessionId: string): string {
   return localStorage.getItem(draftKey(sessionId)) ?? "";
 }
 
+export function draftRevision(sessionId: string): number {
+  return revisions.get(sessionId) ?? 0;
+}
+
+export function forgetDraftRevision(sessionId: string): void {
+  revisions.delete(sessionId);
+}
+
 export function writeDraft(sessionId: string, value: string): void {
+  revisions.set(sessionId, draftRevision(sessionId) + 1);
   if (typeof localStorage === "undefined") return;
   const key = draftKey(sessionId);
   if (value === "") localStorage.removeItem(key);

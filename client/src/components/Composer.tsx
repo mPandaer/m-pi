@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, JSX, KeyboardEvent } from "react";
 import type { CommandInfo, ContextUsage, ImageInput, ModelState, SessionStatus } from "@shared/session.js";
 import type { PromptSendMode } from "@shared/ws.js";
-import { APP_COMMANDS } from "@shared/commands.js";
+import { APP_COMMANDS, isTuiOnly } from "@shared/commands.js";
 import { MAX_IMAGES_PER_MESSAGE } from "@shared/images.js";
 import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
 import { readDraft, writeDraft } from "../lib/draft.js";
@@ -133,8 +133,13 @@ export function Composer({
     ? ""
     : (modelState.current.label ?? modelState.current.modelId);
   const modelSupportsImages = supportsImages(modelState);
-  const awaitingSubmission = submission?.outcome === "pending" || submission?.outcome === "unknown";
-  const canSubmit = !stopping && connected && !creatingSession && !awaitingSubmission;
+  const outcome = submission?.outcome;
+  const unknownNotice = typeof outcome === "object" && outcome.status === "unknown" ? outcome.notice : null;
+  const awaitingSubmission = outcome === "pending" || unknownNotice !== null;
+  const canSend = !stopping && connected && !creatingSession;
+  const canSubmit = canSend && !awaitingSubmission;
+  const inputToken = firstToken(text);
+  const canActivateSend = canSend && (canSubmit || findCommand(inputToken)?.source === "app" || isTuiOnly(inputToken));
   const sendState = useRef({ canSubmit, onSend });
   useLayoutEffect(() => {
     sendState.current = { canSubmit, onSend };
@@ -200,10 +205,11 @@ export function Composer({
     if (submission.outcome === "accepted") {
       if (submitted?.entryId === submission.entryId) removeAttachments(submitted.attachments);
       const draft = readDraft(sessionId);
-      draftRef.current = { text: draft };
-      setText(draft);
-      setNotice(null);
-      setPaletteOpen(false);
+      if (draft !== draftRef.current.text) {
+        draftRef.current = { text: draft };
+        setText(draft);
+        setPaletteOpen(false);
+      }
     } else {
       // 重挂时从原会话的提交恢复图片。同一个输入框保留用户在等待期间的附件修改。
       if (submitted?.entryId !== submission.entryId) {
@@ -212,9 +218,11 @@ export function Composer({
           attachments: restoreAttachments(scope, submission.blobs),
         };
       }
-      if (typeof submission.outcome === "object") setNotice(submission.outcome.notice);
     }
-    if (submission.outcome === "accepted" || typeof submission.outcome === "object") {
+    const rejection = typeof submission.outcome === "object" && submission.outcome.status === "rejected"
+      ? submission.outcome.notice : null;
+    if (rejection !== null) setNotice(rejection);
+    if (submission.outcome === "accepted" || rejection !== null) {
       submittedRef.current = null;
       useSessionStore.getState().takeSubmission(sessionId, submission.entryId);
     }
@@ -416,7 +424,7 @@ export function Composer({
 
   function send(): void {
     const scope = attachmentScope.current;
-    if (scope === null || sendingRef.current || !canSubmit || useAppStore.getState().creatingSession) return;
+    if (scope === null || sendingRef.current || !canSend || useAppStore.getState().creatingSession) return;
     const { text } = draftRef.current;
     if (text.trim() === "" && attachmentsRef.current.length === 0) return;
 
@@ -459,6 +467,7 @@ export function Composer({
         sent = true;
       },
       sendPrompt: (promptText) => {
+        if (!canSubmit) return;
         // 扩展命令保留纯文本调用，技能和模板展开为提示词，可以随 prompt 带图。
         if (tokenCommand?.source !== "extension") {
           if (scope.slots.some(({ attachment }) => attachment === undefined)) {
@@ -580,9 +589,8 @@ export function Composer({
   }
 
   const actionNotice = modelSupportsImages && notice === IMAGE_MODEL_NOTICE ? null : notice;
-  const visibleNotice = actionNotice ?? (submission?.outcome === "unknown"
-    ? "发送状态未知，重连后以快照为准"
-    : !modelSupportsImages && attachments.length > 0 ? IMAGE_MODEL_NOTICE : null);
+  const visibleNotice = actionNotice ?? unknownNotice
+    ?? (!modelSupportsImages && attachments.length > 0 ? IMAGE_MODEL_NOTICE : null);
 
   return (
     <div ref={composerRef} data-testid="composer" className="flex min-h-0 flex-col py-3">
@@ -595,6 +603,7 @@ export function Composer({
           <CommandPalette
             commands={commands}
             query={paletteQuery}
+            keyScope={textareaRef}
             onPick={handlePick}
             onClose={closePalette}
           />
@@ -714,7 +723,7 @@ export function Composer({
                     aria-label="排队发送"
                     title="Enter 排队，本轮结束后发出"
                     onClick={send}
-                    disabled={(text.trim() === "" && attachments.length === 0) || !canSubmit || sending}
+                    disabled={(text.trim() === "" && attachments.length === 0) || !canActivateSend || sending}
                     className="inline-flex size-8 items-center justify-center rounded-md border border-[var(--mpi-focus)] bg-[var(--mpi-focus)]/15 text-[var(--mpi-focus)] transition hover:bg-[var(--mpi-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--mpi-border)] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
                   >
                     <SendIcon />
@@ -737,7 +746,7 @@ export function Composer({
                 aria-label="发送"
                 title="发送"
                 onClick={send}
-                disabled={(text.trim() === "" && attachments.length === 0) || !canSubmit || sending}
+                disabled={(text.trim() === "" && attachments.length === 0) || !canActivateSend || sending}
                 className="inline-flex size-8 items-center justify-center rounded-md bg-[var(--mpi-action)] text-white transition hover:bg-[#3c68bf] disabled:cursor-not-allowed disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
                 <SendIcon />

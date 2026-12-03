@@ -8,7 +8,7 @@ import { ChatView } from "../../client/src/components/ChatView.js";
 import { Composer } from "../../client/src/components/Composer.js";
 import { forgetLocalImages, localImageBlobs, localImageUrls, rememberLocalImages } from "../../client/src/lib/session-images.js";
 import type { ChatRow } from "../../client/src/lib/chat-rows.js";
-import { QUEUE_REQUEST_TIMEOUT_MS, SUBMISSION_FEEDBACK_TTL_MS, useSessionStore, viewFromSnapshot } from "../../client/src/store/session.js";
+import { QUEUE_REQUEST_TIMEOUT_MS, useSessionStore, viewFromSnapshot } from "../../client/src/store/session.js";
 
 import { useAppStore } from "../../client/src/store/app.js";
 import { createSessionSocket } from "../../client/src/lib/socket.js";
@@ -140,6 +140,7 @@ it("子代理行与输入区之间有留白", () => {
 afterEach(() => {
   useSessionStore.getState().disconnect();
   forgetLocalImages("user-img");
+  vi.useRealTimers();
 });
 
 const imageModel = {
@@ -288,6 +289,67 @@ it("空闲发送确认只清理提交时的草稿，等待期间的新文字仍�
   expect(localStorage.getItem("m-pi:draft:s1")).toBe("下一条草稿");
 });
 
+it("确认旧提交不会清空等待期间删掉后重新输入的同文草稿", () => {
+  const { composer, receive, sent } = sessionHarness();
+  render(composer());
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "继续" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  const prompt = sent.find((message) => message.type === "prompt")!;
+  fireEvent.change(input, { target: { value: "" } });
+  fireEvent.change(input, { target: { value: "继续" } });
+  const entry: ChatEntry = { id: `user-${prompt.clientMessageId}`, type: "user", text: "继续", queued: true };
+  receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{ op: "entry.upsert", entry }] });
+  expect(input).toHaveValue("继续");
+  expect(localStorage.getItem("m-pi:draft:s1")).toBe("继续");
+});
+
+it.each(["Enter", "发送按钮"])("待确认期间通过 %s 立即执行 /name，但不能再次提交普通消息", (trigger) => {
+  const { receive, sent } = sessionHarness();
+  const store = useSessionStore.getState();
+  render(<Composer sessionId="s1" status="completed-read" onSend={store.sendMessage} onRunCommand={store.runCommand} onStop={vi.fn()} />);
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "继续" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.change(input, { target: { value: "后续消息" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+  fireEvent.change(input, { target: { value: "/name 新标题" } });
+  if (trigger === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+  else fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  expect(sent).toEqual([
+    expect.objectContaining({ type: "prompt", text: "继续" }),
+    expect.objectContaining({ type: "runCommand", name: "/name", args: "新标题" }),
+  ]);
+  const prompt = sent.find((message) => message.type === "prompt")!;
+  receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{
+    op: "entry.upsert", entry: { id: `user-${prompt.clientMessageId}`, type: "user", text: "继续" },
+  }] });
+  expect(input).toHaveValue("");
+});
+
+it("空闲直发超时后，同请求的迟到拒绝替换结果未知提示", () => {
+  vi.useFakeTimers();
+  const { composer, receive, sent } = sessionHarness();
+  render(composer("s1", vi.fn(), "completed-read"));
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "原草稿" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  const prompt = sent.find((message) => message.type === "prompt")!;
+  expect(prompt.send).toBeUndefined();
+  act(() => vi.advanceTimersByTime(QUEUE_REQUEST_TIMEOUT_MS));
+  expect(screen.getByRole("status")).toHaveTextContent(/结果未知/);
+  act(() => vi.advanceTimersByTime(61_000));
+  receive({ type: "error", code: "internal", sessionId: "s2", requestId: prompt.clientMessageId!, message: "会话不匹配" });
+  expect(screen.getByRole("status")).toHaveTextContent(/结果未知/);
+  receive({ type: "error", code: "internal", sessionId: "s1", requestId: prompt.clientMessageId!, message: "pi 最终拒绝了消息" });
+  expect(screen.getByRole("status")).toHaveTextContent("pi 最终拒绝了消息");
+  expect(screen.getByRole("status")).not.toHaveTextContent(/结果未知/);
+  expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
+  expect(input).toHaveValue("原草稿");
+  expect(useSessionStore.getState().error).toBeNull();
+});
+
 async function submitImageOnly(sent: ClientMessage[]) {
   fireEvent.paste(screen.getByRole("textbox"), {
     clipboardData: { files: [new File(["gif"], "test.gif", { type: "image/gif" })] },
@@ -298,7 +360,7 @@ async function submitImageOnly(sent: ClientMessage[]) {
   return sent.find((message) => message.type === "prompt")!;
 }
 
-it("图片提交被拒时返回原会话仍可见附件与提示", async () => {
+it("图片提交被拒后超过 60 秒返回原会话，仍可见附件与提示", async () => {
   const { composer, receive, sent } = sessionHarness();
   const { rerender } = render(composer());
   const prompt = await submitImageOnly(sent);
@@ -307,34 +369,39 @@ it("图片提交被拒时返回原会话仍可见附件与提示", async () => {
   rerender(composer("s2"));
   const input = screen.getByRole("textbox");
   fireEvent.change(input, { target: { value: "另一会话的草稿" } });
+  vi.useFakeTimers();
   receive({ type: "error", code: "internal", sessionId: "s1", requestId: prompt.clientMessageId!, message: "原会话拒绝了这张图" });
   expect(input).toHaveValue("另一会话的草稿");
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  act(() => vi.advanceTimersByTime(61_000));
   act(() => useSessionStore.setState({ visibleId: "s1" }));
   rerender(composer());
-  expect(await screen.findByRole("status")).toHaveTextContent("原会话拒绝了这张图");
+  expect(screen.getByRole("status")).toHaveTextContent("原会话拒绝了这张图");
   expect(screen.getAllByAltText("已添加的图片")).toHaveLength(1);
   expect(URL.createObjectURL).toHaveBeenLastCalledWith(blob);
 });
 
-it("断线后快照确认排队接受，撤回仍恢复同一 Blob", async () => {
-  const { composer, receive, sent, snapshot, status, withdraw } = sessionHarness();
+it("断线跨过确认超时后快照确认排队接受，撤回仍恢复同一 Blob", () => {
+  const { composer, receive, snapshot, status, withdraw } = sessionHarness();
+  const blob = new Blob(["gif"], { type: "image/gif" });
+  vi.useFakeTimers();
+  const entryId = useSessionStore.getState().sendMessage("", [{ mimeType: "image/gif", data: "eA==" }], "queue", [blob]);
   render(composer());
-  const prompt = await submitImageOnly(sent);
-  const entry = { ...queuedImage(""), id: `user-${prompt.clientMessageId}` };
-  const [blob] = localImageBlobs(entry.id)!;
+  const entry = { ...queuedImage(""), id: entryId as string };
   const [url] = localImageUrls(entry.id)!;
   status("reconnecting");
   expect(URL.revokeObjectURL).toHaveBeenCalledWith(url);
   expect(localImageUrls(entry.id)).toBeUndefined();
   expect(localImageBlobs(entry.id)).toEqual([blob]);
+  act(() => vi.advanceTimersByTime(QUEUE_REQUEST_TIMEOUT_MS + 1));
+  expect(screen.getByRole("status")).toHaveTextContent(/未知/);
   status("open");
   receive({ ...snapshot, type: "snapshot", protocolVersion: 3 });
   // A snapshot can precede the result of a request still being handled on the server.
   expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
   expect(localImageBlobs(entry.id)).toEqual([blob]);
   receive({ ...snapshot, type: "snapshot", protocolVersion: 3, revision: 2, entries: [entry] });
-  await waitFor(() => expect(screen.queryByAltText("已添加的图片")).not.toBeInTheDocument());
+  expect(screen.queryByAltText("已添加的图片")).not.toBeInTheDocument();
   expect(localImageBlobs(entry.id)).toEqual([blob]);
   withdraw(entry.id, { text: "", imageCount: 1 });
   expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
@@ -379,39 +446,50 @@ it("从会话列表移除时清理未消费的撤回反馈和气泡 Blob", async
   }
 });
 
-it("无人消费的撤回反馈、超时提交和被淘汰的气泡副本均有期限", () => {
+it("热视图淘汰清理待确认的提交和气泡 Blob，未消费的撤回反馈继续保留", () => {
   vi.useFakeTimers();
-  try {
-    const { sent, receive, withdraw } = sessionHarness();
-    const store = useSessionStore.getState();
-    const blob = new Blob(["gif"], { type: "image/gif" });
-    const images = [{ mimeType: "image/gif" as const, data: "eA==" }];
-    const queuedId = store.sendMessage("", images, "queue", [blob]);
-    expect(queuedId).toEqual(expect.any(String));
-    const queued = { ...queuedImage(""), id: queuedId as string };
-    receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{ op: "entry.upsert", entry: queued }] });
-    withdraw(queued.id, { text: "撤回", imageCount: 1 });
-    expect(useSessionStore.getState().queueFeedback.get("s1")).toEqual([{ blobs: [blob], imageCount: 1, focus: true }]);
-    const timedOut = store.sendMessage("", images, "queue", [blob]) as string;
-    act(() => vi.advanceTimersByTime(QUEUE_REQUEST_TIMEOUT_MS));
-    const prompt = sent.filter((message) => message.type === "prompt").at(-1)!;
-    receive({ type: "error", code: "internal", sessionId: "s1", requestId: prompt.clientMessageId!, message: "迟到的拒绝" });
-    expect(useSessionStore.getState().submissions.get("s1")?.outcome).toEqual({ notice: "等待发送确认超时，结果未知" });
-    expect(localImageBlobs(timedOut)).toBeUndefined();
-    receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 2, revision: 3, ops: [{ op: "state.patch", state: { status: "completed-read" } }] });
-    store.touchHot("s1");
-    useSessionStore.setState({ visibleId: "s7" });
-    for (const session of ["s2", "s3", "s4", "s5", "s6", "s7"]) store.touchHot(session);
-    expect(useSessionStore.getState().views.has("s1")).toBe(false);
-    expect(localImageUrls(queued.id)).toBeUndefined();
-    expect(localImageBlobs(queued.id)).toEqual([blob]);
-    act(() => vi.advanceTimersByTime(SUBMISSION_FEEDBACK_TTL_MS));
-    expect(useSessionStore.getState().submissions.has("s1")).toBe(false);
-    expect(useSessionStore.getState().queueFeedback.has("s1")).toBe(false);
-    expect(localImageBlobs(queued.id)).toBeUndefined();
-  } finally {
-    vi.useRealTimers();
-  }
+  const { composer, receive, withdraw } = sessionHarness();
+  const store = useSessionStore.getState();
+  const blob = new Blob(["gif"], { type: "image/gif" });
+  const images = [{ mimeType: "image/gif" as const, data: "eA==" }];
+  const queued = { ...queuedImage(""), id: store.sendMessage("", images, "queue", [blob]) as string };
+  receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{ op: "entry.upsert", entry: queued }] });
+  withdraw(queued.id, { text: "撤回", imageCount: 1 });
+  const pendingId = store.sendMessage("", images, "queue", [blob]) as string;
+  expect(localImageBlobs(pendingId)).toEqual([blob]);
+  receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 2, revision: 3, ops: [{ op: "state.patch", state: { status: "completed-read" } }] });
+  store.touchHot("s1");
+  useSessionStore.setState({ visibleId: "s7" });
+  for (const session of ["s2", "s3", "s4", "s5", "s6", "s7"]) store.touchHot(session);
+  expect(useSessionStore.getState().views.has("s1")).toBe(false);
+  expect(useSessionStore.getState().submissions.has("s1")).toBe(false);
+  expect(localImageBlobs(pendingId)).toBeUndefined();
+  expect(localImageUrls(queued.id)).toBeUndefined();
+  act(() => vi.advanceTimersByTime(61_000));
+  expect(localImageBlobs(queued.id)).toEqual([blob]);
+  render(composer());
+  expect(screen.getByRole("textbox")).toHaveValue("撤回");
+  expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
+  expect(URL.createObjectURL).toHaveBeenLastCalledWith(blob);
+  expect(useSessionStore.getState().queueFeedback.has("s1")).toBe(false);
+});
+
+it("进程关闭只清理对应会话的待确认提交，迟到拒绝不复活它", () => {
+  vi.useFakeTimers();
+  const { receive, sent } = sessionHarness();
+  const blob = new Blob(["gif"], { type: "image/gif" });
+  const entryId = useSessionStore.getState().sendMessage("", [{ mimeType: "image/gif", data: "eA==" }], "queue", [blob]) as string;
+  receive({ type: "session.invalidate", protocolVersion: 3, sessionId: "s2", reason: "process-closed" });
+  expect(useSessionStore.getState().submissions.has("s1")).toBe(true);
+  receive({ type: "session.invalidate", protocolVersion: 3, sessionId: "s1", reason: "process-closed" });
+  expect(useSessionStore.getState().submissions.has("s1")).toBe(false);
+  expect(localImageBlobs(entryId)).toBeUndefined();
+  expect(localImageUrls(entryId)).toBeUndefined();
+  act(() => vi.advanceTimersByTime(61_000));
+  const prompt = sent.find((message) => message.type === "prompt")!;
+  receive({ type: "error", code: "internal", sessionId: "s1", requestId: prompt.clientMessageId!, message: "迟到拒绝" });
+  expect(useSessionStore.getState().submissions.has("s1")).toBe(false);
+  expect(useSessionStore.getState().queueFeedback.has("s1")).toBe(false);
 });
 
 it("切换已挂载的 composer 后，撤回回执只更新发起会话的草稿，不抢焦点", () => {
@@ -476,6 +554,34 @@ it("Esc 关闭大图时恢复仍挂载的图片按钮焦点", async () => {
   expect(trigger).not.toHaveFocus();
   await userEvent.keyboard("{Escape}");
   expect(trigger).toHaveFocus();
+});
+
+it("大图关闭按钮接收 Enter，不执行背景面板选中的 /new", async () => {
+  const onRunCommand = vi.fn();
+  render(<ChatView sessionId="s1" expectedSessionId="s1" entries={[imageEntry()]} onSend={vi.fn()} onRunCommand={onRunCommand} />);
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "/new" } });
+  expect(screen.getByRole("option", { selected: true })).toHaveAttribute("data-command", "/new");
+  const trigger = screen.getByRole("button", { name: "图片 1" });
+  await userEvent.click(trigger);
+  expect(screen.getByRole("button", { name: "关闭图片预览" })).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(onRunCommand).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(trigger).toHaveFocus();
+});
+
+it("大图的正反 Tab 留在关闭按钮，背景命令面板选项不变", async () => {
+  render(<ChatView sessionId="s1" expectedSessionId="s1" entries={[imageEntry()]} onSend={vi.fn()} />);
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "/" } });
+  expect(screen.getAllByRole("option").length).toBeGreaterThan(1);
+  const selected = screen.getByRole("option", { selected: true });
+  await userEvent.click(screen.getByRole("button", { name: "图片 1" }));
+  const close = screen.getByRole("button", { name: "关闭图片预览" });
+  for (const shift of [false, true]) {
+    await userEvent.tab({ shift });
+    expect(close).toHaveFocus();
+    expect(selected).toHaveAttribute("aria-selected", "true");
+  }
 });
 
 it("纯图消息无图片来源时，显示图片数量占位", () => {
