@@ -67,7 +67,7 @@ export interface SessionStore {
   subscribe(sessionId: string): void;
   /** 把一个会话加入热集合（LRU，最多 5 个），并向服务端同步 watch。 */
   touchHot(sessionId: string): void;
-  /** 返回提交条目 id，草稿在对应条目确认后清理。 */
+  /** 返回提交条目 id，草稿在收到对应的接受回执或排队条目后清理。 */
   sendMessage(text: string, images?: ImageInput[], send?: PromptSendMode, blobs?: readonly Blob[]): PromptSubmission;
   /** 撤回后合并会话草稿，并将附件和提示交给该会话的输入区。 */
   withdrawQueued(entryId: string): void;
@@ -323,7 +323,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
       });
     }
 
-    /** 结果未知仍属于待确认，同一条目的权威行或拒绝可以迟到。 */
+    /** 结果未知仍属于待确认，接受回执、排队条目或拒绝可以迟到。 */
     function markSubmissionUnknown(sessionId: string, submission: Submission, notice: string): void {
       clearTimeout(submission.timer);
       updateSubmission(sessionId, {
@@ -408,10 +408,11 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
     function confirmPromptEntry(sessionId: string, entry: ChatEntry): void {
       if (entry.type !== "user" || !entry.id.startsWith("user-")) return;
       const submission = awaitingSubmission(sessionId);
-      if (submission?.entryId === entry.id && entry.promptPending !== true) {
+      // 排队条目证明已入队。普通用户条目在 pi 接受前就会发布，须等回执。
+      if (submission?.entryId === entry.id && entry.queued === true) {
         settleSubmission(sessionId, submission);
       }
-      if (localImageEntries.get(entry.id) !== sessionId || entry.promptPending === true) return;
+      if (localImageEntries.get(entry.id) !== sessionId) return;
       if (!entry.queued && entry.imageRef !== undefined) {
         forgetPromptImages(entry.id);
       } else if (localImageUrls(entry.id) === undefined) {
@@ -879,6 +880,13 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           }
 
           case "commandResult": {
+            if (message.requestId.startsWith("prompt-")) {
+              const submission = awaitingSubmission(message.sessionId);
+              if (message.ok && submission?.entryId === `user-${message.requestId}`) {
+                settleSubmission(message.sessionId, submission);
+              }
+              return;
+            }
             if (message.requestId.startsWith("queue-")) {
               const receipt = pendingQueueReceipts.get(message.requestId);
               if (receipt === undefined || receipt.sessionId !== message.sessionId) return;

@@ -302,13 +302,22 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
         return;
       }
     }
+    let accepted = false;
     try {
       await manager.prompt(sessionId, text, clientMessageId, {
         ...(images.length > 0 ? { images } : {}),
         ...(sendMode === undefined ? {} : { send: sendMode }),
+        onAccepted: () => {
+          accepted = true;
+          if (active === state && clientMessageId !== undefined) {
+            send(state, { type: "commandResult", sessionId, requestId: clientMessageId, ok: true });
+          }
+        },
       });
     } catch (error) {
       if (active !== state) return;
+      // 已接受的消息不能因后续落库或停止失败被当成发送拒绝。
+      if (accepted && clientMessageId !== undefined) return;
       send(state, { type: "error", sessionId, ...request, code: "internal", message: errorMessage(error) });
     }
   }

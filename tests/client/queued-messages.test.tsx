@@ -244,6 +244,8 @@ it("服务器拒绝第六条图文消息时保留原输入，在 composer 提示
   const notice = "本轮已排 5 条，等一条发完再加";
   receive({ type: "error", code: "internal", sessionId: "s1", requestId: prompt.clientMessageId!, message: notice });
   expect(input).toHaveValue("第六条");
+  expect(screen.getByRole("button", { name: "排队发送" })).toBeEnabled();
+  expect(useSessionStore.getState().views.get("s1")?.entries).toEqual(entries);
   expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
   expect(await within(screen.getByTestId("composer")).findByRole("status")).toHaveTextContent(notice);
   expect(useSessionStore.getState().error).toBeNull();
@@ -251,27 +253,38 @@ it("服务器拒绝第六条图文消息时保留原输入，在 composer 提示
   expect(URL.revokeObjectURL).toHaveBeenCalledWith(bubbleUrl);
 });
 
-it.each([false, true])("普通提交被拒仍保留输入（空闲回退乐观行：%s）", async (fallback) => {
+it.each([false, true])("空闲 RPC 在乐观行之后拒绝图文提交（空闲回退：%s）", async (fallback) => {
   const { composer, receive, sent } = sessionHarness();
-  render(composer("s1", vi.fn(), fallback ? "running" : "completed-read"));
+  const { rerender } = render(composer("s1", vi.fn(), fallback ? "running" : "completed-read"));
   const input = screen.getByRole("textbox");
   fireEvent.change(input, { target: { value: "原草稿" } });
+  fireEvent.paste(input, { clipboardData: { files: [new File(["gif"], "test.gif", { type: "image/gif" })] } });
+  const attachment = await screen.findByAltText("已添加的图片");
   fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(sent.some((message) => message.type === "prompt")).toBe(true));
   const prompt = sent.find((message) => message.type === "prompt")!;
   expect(prompt.send).toBe(fallback ? "queue" : undefined);
-  if (fallback) {
-    receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{
-      op: "entry.upsert", entry: { id: `user-${prompt.clientMessageId}`, type: "user", text: "原草稿", promptPending: true },
-    }] });
-    // Give any mistaken success callback a chance to clear the input before the error arrives.
-    await act(async () => {});
-  }
+  const entryId = `user-${prompt.clientMessageId}`;
+  const [blob] = localImageBlobs(entryId)!;
+  receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{
+    op: "entry.upsert", entry: { id: entryId, type: "user", text: "原草稿", images: [{ mimeType: "image/gif", bytes: 3 }] },
+  }] });
   expect(input).toHaveValue("原草稿");
-  const message = fallback ? "pi 拒绝了消息" : "本轮已排 5 条，等一条发完再加";
-  receive({ type: "error", code: "internal", sessionId: "s1", requestId: prompt.clientMessageId!, message });
-  expect(await within(screen.getByTestId("composer")).findByRole("status")).toHaveTextContent(message);
-  expect(input).toHaveValue("原草稿");
+  expect(attachment).toBeInTheDocument();
+  act(() => useSessionStore.setState({ visibleId: "s2" }));
+  rerender(composer("s2"));
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "另一会话的草稿" } });
+  receive({ type: "error", code: "internal", sessionId: "s1", requestId: prompt.clientMessageId!, message: "pi 拒绝了消息" });
+  expect(screen.getByRole("textbox")).toHaveValue("另一会话的草稿");
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  act(() => useSessionStore.setState({ visibleId: "s1" }));
+  rerender(composer());
+  expect(screen.getByRole("status")).toHaveTextContent("pi 拒绝了消息");
+  expect(screen.getByRole("textbox")).toHaveValue("原草稿");
+  expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
+  expect(URL.createObjectURL).toHaveBeenLastCalledWith(blob);
   expect(useSessionStore.getState().error).toBeNull();
+  expect(localImageBlobs(entryId)).toBeUndefined();
 });
 
 it("空闲发送确认只清理提交时的草稿，等待期间的新文字仍保留", () => {
@@ -284,9 +297,35 @@ it("空闲发送确认只清理提交时的草稿，等待期间的新文字仍�
   const entry: ChatEntry = { id: `user-${prompt.clientMessageId}`, type: "user", text: "原草稿" };
   fireEvent.change(input, { target: { value: "下一条草稿" } });
   receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{ op: "entry.upsert", entry }] });
+  expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+  receive({ type: "commandResult", sessionId: "s2", requestId: prompt.clientMessageId!, ok: true });
+  receive({ type: "commandResult", sessionId: "s1", requestId: "prompt-other", ok: true });
+  expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+  receive({ type: "commandResult", sessionId: "s1", requestId: prompt.clientMessageId!, ok: true });
   expect(input).toHaveValue("下一条草稿");
   expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
+  expect(useSessionStore.getState().commandResult).toBeNull();
   expect(localStorage.getItem("m-pi:draft:s1")).toBe("下一条草稿");
+});
+
+it("空闲图文提交收到匹配的接受回执后清理输入区，保留气泡图片", async () => {
+  const { composer, receive, sent } = sessionHarness();
+  render(composer("s1", vi.fn(), "completed-read"));
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "发送图片" } });
+  fireEvent.paste(input, { clipboardData: { files: [new File(["gif"], "test.gif", { type: "image/gif" })] } });
+  await screen.findByAltText("已添加的图片");
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(sent.some((message) => message.type === "prompt")).toBe(true));
+  const { clientMessageId } = sent.find((message) => message.type === "prompt")!;
+  const entryId = `user-${clientMessageId}`;
+  const [url] = localImageUrls(entryId)!;
+  receive({ type: "commandResult", sessionId: "s1", requestId: clientMessageId!, ok: true });
+  expect(input).toHaveValue("");
+  expect(screen.queryByAltText("已添加的图片")).not.toBeInTheDocument();
+  expect(useSessionStore.getState().submissions.has("s1")).toBe(false);
+  expect(useSessionStore.getState().commandResult).toBeNull();
+  expect(localImageUrls(entryId)).toEqual([url]);
 });
 
 it("确认旧提交不会清空等待期间删掉后重新输入的同文草稿", () => {
@@ -325,6 +364,7 @@ it.each(["Enter", "发送按钮"])("待确认期间通过 %s 立即执行 /name�
   receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{
     op: "entry.upsert", entry: { id: `user-${prompt.clientMessageId}`, type: "user", text: "继续" },
   }] });
+  receive({ type: "commandResult", sessionId: "s1", requestId: prompt.clientMessageId!, ok: true });
   expect(input).toHaveValue("");
 });
 

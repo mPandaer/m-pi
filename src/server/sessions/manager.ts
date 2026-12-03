@@ -110,7 +110,7 @@ export interface SessionManager {
     sessionId: string,
     text: string,
     clientMessageId?: string,
-    options?: { images?: ImageInput[]; send?: PromptSendMode },
+    options?: { images?: ImageInput[]; send?: PromptSendMode; onAccepted?: () => void },
   ): Promise<void>;
   /** 撤回一条排队消息；条目不存在时抛错，成功返回文字与图片数。 */
   withdrawQueued(sessionId: string, entryId: string): Promise<{ text: string; imageCount: number }>;
@@ -1543,15 +1543,20 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         const send = options?.send ?? "auto";
 
         // 运行中默认排队；direct 才是「停掉当前轮立刻发这一条」。
-        if (running && send !== "direct") {
-          enqueuePrompt(session, text, clientMessageId, images);
-          return;
-        }
-        if (running && send === "direct") {
+        if (running) {
           const entryId = enqueuePrompt(session, text, clientMessageId, images);
+          options?.onAccepted?.();
+          if (send !== "direct") return;
           session.promoteId = entryId;
           session.queuePause = undefined;
-          await closeAfterOpening(session, { reason: "user_stop" });
+          try {
+            await closeAfterOpening(session, { reason: "user_stop" });
+          } catch (error) {
+            // 消息已经入队。停止失败只写入会话视图，不撤销接受回执。
+            session.view.error = errorMessage(error);
+            emitOps(session, true);
+            throw error;
+          }
           return;
         }
 
@@ -1568,7 +1573,6 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           id: entryId,
           type: "user",
           text,
-          promptPending: true,
           ...(viewImages === undefined || viewImages.length === 0 ? {} : { images: viewImages }),
         };
         session.view.entries = mergeEntries(session.view.entries, [userEntry]);
@@ -1577,24 +1581,13 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         try {
           acceptedBy = await dispatchPrompt(session, entryId, text, images);
         } catch (error) {
-          session.view.entries = session.view.entries.filter((entry) => entry.id !== entryId);
-          session.pendingOps.push({ op: "entry.remove", id: entryId });
-          // 普通 prompt 主动关闭时沿用原回执语义。
-          if (session.closing && error instanceof RpcClientClosedError) {
-            emitOps(session, true);
-            return;
-          }
+          // 主动关闭且 pi 未回执时，保留原调用语义，不确认发送。
+          if (session.closing && error instanceof RpcClientClosedError) return;
           session.view.error = errorMessage(error);
           emitOps(session, true);
           throw error;
         }
-        // 保留 reducer 已回填的轮次归属和 imageRef；只有 pi 回执才能结束乐观状态。
-        const accepted = session.view.entries.find((entry) => entry.id === entryId);
-        if (accepted !== undefined) {
-          delete accepted.promptPending;
-          session.pendingOps.push({ op: "entry.upsert", entry: { ...accepted } });
-          emitOps(session, true);
-        }
+        options?.onAccepted?.();
         try {
           await persistAcceptedPrompt(session, acceptedBy, text);
         } catch (error) {

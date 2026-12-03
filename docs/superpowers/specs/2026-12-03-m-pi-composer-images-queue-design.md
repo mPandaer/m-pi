@@ -131,8 +131,6 @@
 interface ChatEntry {
   /** 已排队、尚未发送的用户消息。 */
   queued?: boolean;
-  /** 空闲直发的乐观用户条目仍在等待 pi 回执。 */
-  promptPending?: true;
   /** 图片元数据；base64 不走 WS。 */
   images?: Array<{ mimeType: string; bytes: number; width?: number; height?: number }>;
   /** 这批图片在 pi 会话文件里的条目 id；刚发出、pi 还没确认时缺省。 */
@@ -201,7 +199,7 @@ interface ChatEntry {
 ### store（`store/session.ts`）
 
 - `sendMessage(text, images, send)`：空闲/运行两条路径；运行中默认发 `send: "queue"`。
-- 空闲和运行中的提交都按发起会话等待权威补丁或快照。入队行可直接确认。空闲直发先发布带 `promptPending` 的乐观行，pi 接受后通过 `entry.upsert` 清除标记，拒绝则移除该行。确认后只清理未修改的草稿和已提交的附件。拒绝沿用 `error`，用 `requestId: clientMessageId` 关联原提交，并在对应输入区提示。
+- 空闲直发先发布乐观用户条目，再向 pi 发送。入队或 pi 接受后，用现有 `commandResult` 帧确认提交。拒绝用 `error` 帧在对应输入区提示，保留草稿和附件。两种回执都用 `requestId: clientMessageId` 按会话关联。队列投影中的 `queued` 条目也可用于确认入队。直发拒绝时，乐观条目保留且不归入轮次。确认后只清理未修改的草稿和已提交的附件。
 - 断线先释放未确认提交的气泡 URL，保留 Blob 供重连快照核对。等待 15 秒后显示「结果未知」，关联与 Blob 继续保留，迟到的同请求拒绝会替换提示。快照缺行时仍等待确认。用户可以点击未知提示旁的「清除未确认的发送」，释放该次提交的图片副本并恢复普通发送。输入区提示「已放弃确认，消息可能已经发出」，并保留文字草稿和其他附件。待确认记录止于关联的权威确认、关联拒绝、会话移除、进程关闭或用户显式清除。未消费的拒绝与撤回反馈由会话保留，直到输入区消费或会话移除。热视图淘汰时释放已接受排队图片的 Blob 和 URL，待确认提交仍保留关联与 Blob 供后续核对。
 - 草稿编辑版本按会话保留，确认时只清理提交时的版本。等待确认仅拦截走 `prompt` 的输入，应用命令仍可执行。命令面板只处理来自输入框或面板内部的键盘事件。
 - `withdrawQueued(entryId)`、`promoteQueued(entryId)`：按 `requestId` 和 `sessionId` 匹配回执。离线或写入失败时提示未发送，写入后断线或超时则提示结果未知。撤回回填和焦点均按发起会话处理。
