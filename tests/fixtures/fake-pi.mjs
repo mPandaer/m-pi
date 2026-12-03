@@ -41,6 +41,24 @@ function recordCall(command) {
   appendFileSync(callsFile, `${JSON.stringify({ method: type, params })}\n`);
 }
 
+// 场景提供 promptsFile 时，把每条收到的 prompt 的 message 追加成一行。
+// 供排队测试按进程记录已发出的 prompt，用 waitForPrompt(n) 等它到达。
+const promptsFile = typeof scenario.promptsFile === "string" && scenario.promptsFile !== ""
+  ? (isAbsolute(scenario.promptsFile)
+    ? scenario.promptsFile
+    : resolve(
+      scenarioPath !== undefined && !scenarioPath.startsWith("--")
+        ? dirname(scenarioPath)
+        : process.cwd(),
+      scenario.promptsFile,
+    ))
+  : null;
+
+function recordPrompt(command) {
+  if (promptsFile === null || command.type !== "prompt") return;
+  appendFileSync(promptsFile, `${JSON.stringify({ message: command.message })}\n`);
+}
+
 const version = typeof scenario.version === "string" ? scenario.version : "1.6.0";
 if (args.includes("--version")) {
   process.stdout.write(`${version}\n`);
@@ -255,6 +273,7 @@ let activePromptStep = null;
 
 function handleCommand(command) {
   recordCall(command);
+  recordPrompt(command);
   if (command.type === "abort" && activePromptStep?.abortSettles === true) {
     writeLine({ type: "agent_settled", aborted: true });
     activePromptStep = null;
@@ -362,10 +381,12 @@ function handleCommand(command) {
     if (exitAfterEvents) process.stdout.write("", () => process.exit(exitCodeAfterEvents));
   };
   const stages = step?.eventStages ?? [{ gate: step?.releaseEvents, events: step?.delayedEvents ?? [] }];
+  // 没有 persistHistory 时没有 sessionFilePath；用场景里的 state.sessionFile 作为放行文件基址。
+  const gateBasePath = sessionFilePath ?? (typeof state.sessionFile === "string" ? state.sessionFile : undefined);
   for (const { gate, events } of stages) {
     if (events.length === 0) continue;
-    if (typeof gate === "string" && sessionFilePath !== undefined) {
-      const path = `${sessionFilePath}.${gate}.release`;
+    if (typeof gate === "string" && gateBasePath !== undefined) {
+      const path = `${gateBasePath}.${gate}.release`;
       const poll = setInterval(() => {
         if (!existsSync(path)) return;
         clearInterval(poll);
