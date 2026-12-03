@@ -1,0 +1,948 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>m-pi 手机端 · 完整交互原型</title>
+<style>
+  :root {
+    --canvas:#1e1f22; --sidebar:#2b2d30; --border:#393b40; --text:#bcbec4; --surface:#25262a;
+    --raised:#303236; --muted:#a6a8ad; --strong:#dfe1e5; --hover:#34363a; --selected:#2e436e;
+    --focus:#6c9ef8; --action:#335fba; --bubble:#2f3a54; --bubble-border:#3d4a69;
+    --warn:#d9a13b; --danger:#e06c60;
+  }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { height:100%; }
+  body {
+    margin:0; background:#101113; color:var(--text);
+    font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    display:flex; align-items:center; justify-content:center;
+  }
+  .stage { width:100%; max-width:390px; height:100%; max-height:844px; display:flex; }
+
+  /* ---------- 手机壳 ---------- */
+  .phone {
+    position:relative; width:100%; height:100%; display:flex; flex-direction:column;
+    background:var(--canvas); overflow:hidden;
+  }
+  @media (min-width:520px) {
+    .phone {
+      border:1px solid #3a3d41; border-radius:26px; height:820px;
+      box-shadow:0 24px 60px rgba(0,0,0,.6);
+    }
+  }
+  .statusbar {
+    flex:none; display:flex; justify-content:space-between; align-items:center;
+    padding:7px 18px 2px; font-size:11px; color:var(--muted);
+    padding-top:calc(7px + env(safe-area-inset-top,0px));
+  }
+  .topbar {
+    flex:none; display:flex; align-items:center; gap:8px;
+    padding:7px 10px 8px; border-bottom:1px solid var(--border);
+  }
+  .topbar h1 {
+    margin:0; flex:1; min-width:0; font-size:14px; font-weight:600; color:var(--strong);
+    text-align:center; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+  .topbar h1.left { text-align:left; }
+  .iconbtn {
+    width:34px; height:32px; flex:none; display:inline-flex; align-items:center; justify-content:center;
+    border:1px solid var(--border); border-radius:8px; background:none; color:var(--muted);
+    font-family:inherit; font-size:15px; cursor:pointer;
+  }
+  .iconbtn:active { background:var(--hover); color:var(--strong); }
+  .iconbtn.plain { border:none; width:30px; }
+  .backbtn {
+    flex:none; display:inline-flex; align-items:center; gap:3px; padding:6px 2px;
+    border:none; background:none; color:var(--focus); font-family:inherit; font-size:14px; cursor:pointer;
+  }
+  .chiprun {
+    flex:none; font-size:11px; color:var(--focus); border:1px solid rgba(108,158,248,.35);
+    background:rgba(108,158,248,.12); border-radius:999px; padding:1px 8px;
+  }
+  .chipdone { flex:none; font-size:11px; color:var(--muted); }
+
+  .screen { flex:1; min-height:0; display:flex; flex-direction:column; }
+  .scroll { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
+  .scroll::-webkit-scrollbar { width:0; }
+
+  /* ---------- 对话 ---------- */
+  .feed { padding:12px 14px 10px; }
+  .msg-user {
+    margin-left:auto; width:fit-content; max-width:86%; background:var(--bubble);
+    border:1px solid var(--bubble-border); border-radius:14px; padding:8px 12px;
+    font-size:14px; color:var(--strong); white-space:pre-wrap; word-break:break-word;
+  }
+  .msg-ai { margin-top:12px; font-size:14px; color:var(--text); }
+  .msg-ai p { margin:0 0 9px; }
+  .msg-ai code { font-family:ui-monospace,Menlo,monospace; font-size:12.5px; background:#2b2d30;
+                 padding:1px 5px; border-radius:4px; color:#e1e4e8; }
+  .codeblock { border:1px solid var(--border); border-radius:9px; overflow:hidden; margin:9px 0; background:#17181a; }
+  .codeblock .cbh { display:flex; justify-content:space-between; padding:5px 9px; font-size:11px;
+                    color:var(--muted); background:var(--raised); border-bottom:1px solid var(--border); }
+  .codeblock pre { margin:0; padding:9px 10px; overflow-x:auto; font-family:ui-monospace,Menlo,monospace;
+                   font-size:11.5px; line-height:1.6; color:#cfd3d9; }
+  .gap { height:10px; }
+
+  .queued {
+    margin-left:auto; width:fit-content; max-width:86%; margin-top:12px;
+    border:1px dashed var(--focus); background:var(--bubble); border-radius:14px; padding:7px 11px;
+    font-size:13.5px; color:var(--strong);
+  }
+  .queued .qh { display:flex; align-items:center; gap:8px; font-size:11px; color:var(--focus); margin-bottom:3px; }
+  .queued .qh .acts { margin-left:auto; display:flex; gap:10px; }
+  .queued .qh .acts button { background:none; border:none; color:var(--focus); font-family:inherit;
+                             font-size:11px; text-decoration:underline; text-underline-offset:2px; cursor:pointer; padding:4px; }
+
+  /* ---------- 执行过程卡 ---------- */
+  .proc { border:1px solid var(--border); background:var(--surface); border-radius:12px; overflow:hidden; margin:12px 0; }
+  .prochead {
+    display:flex; align-items:center; gap:9px; width:100%; text-align:left; cursor:pointer;
+    padding:10px 12px; background:none; border:none; font-family:inherit;
+  }
+  .prochead:active { background:var(--raised); }
+  .pulse { width:14px; height:14px; flex:none; border-radius:50%; border:2px solid rgba(108,158,248,.25);
+           border-top-color:var(--focus); animation:spin 900ms linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .prochead .pt { font-size:13px; color:var(--strong); flex:none; }
+  .prochead .pa { flex:1; min-width:0; font-size:13px; color:var(--text);
+                  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .prochead .chev { flex:none; color:var(--muted); font-size:11px; transition:transform 150ms; }
+  .proc.open .chev { transform:rotate(90deg); }
+  .procbody { display:none; border-top:1px solid var(--border); padding:4px 0; }
+  .proc.open .procbody { display:block; }
+  .step { display:flex; gap:8px; padding:6px 12px; font-size:12.5px; color:var(--text); }
+  .step .mk { flex:none; width:12px; font-size:11px; padding-top:2px; color:#6fbf8f; }
+  .step.run .mk { color:var(--focus); }
+  .step .wl { flex:1; min-width:0; }
+  .step code { font-family:ui-monospace,Menlo,monospace; font-size:12px; background:var(--canvas);
+               padding:1px 5px; border-radius:4px; }
+  .step .out { margin-top:5px; background:var(--canvas); border-radius:6px; padding:6px 8px;
+               font-family:ui-monospace,Menlo,monospace; font-size:11.5px; color:#9fa3aa; white-space:pre-wrap; }
+  .proc.done .pulse { border:none; animation:none; background:rgba(111,191,143,.15); color:#6fbf8f;
+                      width:14px; height:14px; display:inline-flex; align-items:center; justify-content:center; font-size:10px; }
+  .proc.done .prochead { padding:7px 12px; }
+  .proc.done .prochead .pt { color:var(--muted); font-weight:400; font-size:12.5px; }
+  .proc.done .prochead .pa { display:none; }
+
+  /* ---------- 输入区 ---------- */
+  .composer { flex:none; border-top:1px solid var(--border); background:var(--canvas);
+              padding:9px 12px calc(10px + env(safe-area-inset-bottom,0px)); }
+  .cbox { border:1px solid var(--border); border-radius:14px; background:var(--surface); }
+  .cbox:focus-within { border-color:var(--focus); }
+  .cinput {
+    display:block; width:100%; border:none; outline:none; resize:none; background:none;
+    padding:10px 12px 6px; font:inherit; font-size:15px; line-height:1.5; color:var(--strong);
+    min-height:46px; max-height:150px; overflow-y:auto;
+  }
+  .cinput::placeholder { color:#6a6d74; }
+  .toolrow { display:flex; align-items:center; gap:6px; padding:6px 2px 0; }
+  .chip { font-size:11.5px; color:var(--muted); padding:5px 7px; border-radius:7px; max-width:150px;
+          overflow:hidden; text-overflow:ellipsis; white-space:nowrap; border:none; background:none;
+          font-family:inherit; cursor:pointer; }
+  .chip:active { background:var(--hover); }
+  .ring { width:18px; height:18px; flex:none; border-radius:50%; border:2px solid var(--border);
+          border-top-color:var(--focus); background:none; padding:0; cursor:pointer; }
+  .attach { width:34px; height:34px; flex:none; display:inline-flex; align-items:center; justify-content:center;
+            border:none; background:none; color:var(--muted); font-size:15px; border-radius:8px; cursor:pointer; }
+  .attach:active { background:var(--hover); }
+  .sendbtn {
+    margin-left:auto; flex:none; display:inline-flex; align-items:center; gap:6px;
+    height:38px; padding:0 16px; border:none; border-radius:11px; background:var(--action);
+    color:#fff; font-family:inherit; font-size:14px; font-weight:600; cursor:pointer;
+  }
+  .sendbtn:active { background:#3c68bf; }
+  .sendbtn.stop { background:var(--danger); }
+  .sendbtn[disabled] { background:var(--raised); color:var(--muted); }
+
+  /* ---------- 命令面板 ---------- */
+  .palette {
+    position:absolute; left:12px; right:12px; z-index:15;
+    max-height:40%; overflow-y:auto; background:var(--surface); border:1px solid var(--border);
+    border-radius:12px; box-shadow:0 12px 30px rgba(0,0,0,.5); padding:4px;
+  }
+  .palette .pgroup { padding:7px 9px 3px; font-size:10.5px; color:var(--muted); }
+  .pitem { display:block; width:100%; text-align:left; background:none; border:none; cursor:pointer;
+           padding:10px 9px; border-radius:8px; font-family:inherit; font-size:13.5px; color:var(--strong); }
+  .pitem:active { background:var(--hover); }
+  .pitem .pd { display:block; font-size:11.5px; color:var(--muted); margin-top:1px; }
+
+  /* ---------- 抽屉 ---------- */
+  .layer { position:absolute; inset:0; z-index:40; display:none; }
+  .layer.on { display:block; }
+  .backdrop { position:absolute; inset:0; background:rgba(0,0,0,.6); }
+  .drawer {
+    position:absolute; top:0; bottom:0; left:0; width:min(320px,84%); background:var(--sidebar);
+    border-right:1px solid var(--border); display:flex; flex-direction:column;
+    padding-top:env(safe-area-inset-top,0px);
+    animation:slidein 180ms ease;
+  }
+  @keyframes slidein { from { transform:translateX(-100%); } to { transform:translateX(0); } }
+  .drawerhead { display:flex; align-items:center; justify-content:space-between; padding:12px 12px 8px; }
+  .drawerhead b { font-size:13px; color:var(--strong); }
+  .dlist { flex:1; min-height:0; overflow-y:auto; padding:2px 8px 96px; }
+  .dlist::-webkit-scrollbar { width:0; }
+  .proj { display:flex; align-items:center; gap:6px; padding:7px 4px 7px 6px; border-radius:9px;
+          font-size:13px; font-weight:600; color:var(--strong); }
+  .proj .caret { font-size:10px; color:var(--muted); width:9px; flex:none; }
+  .proj .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .proj .cnt { flex:none; font-size:10px; font-weight:600; border-radius:999px; padding:0 6px;
+               background:var(--warn); color:#17181a; line-height:16px; }
+  .slist { list-style:none; margin:0 0 2px; padding:0 0 0 12px; }
+  .srow { display:flex; align-items:flex-start; gap:6px; padding:8px 0 8px 9px;
+          border-left:1px solid var(--border); border-radius:0 9px 9px 0; }
+  .srow.sel { background:var(--selected); }
+  .srow .dot { width:7px; height:7px; border-radius:50%; flex:none; margin-top:7px; }
+  .dot.run { background:#4d8bff; } .dot.unread { background:var(--warn); } .dot.read { background:#6a6d74; }
+  .srow .st { flex:1; min-width:0; cursor:pointer; }
+  .srow .l1 { font-size:13px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .srow.sel .l1 { color:#f0f3fa; font-weight:500; }
+  .srow .l2 { display:flex; gap:5px; font-size:11px; color:var(--muted); margin-top:1px; }
+  .srow.sel .l2 { color:#b9c8e8; }
+  .tagr { font-size:10px; border-radius:4px; padding:0 5px; line-height:15px;
+          background:rgba(77,139,255,.18); color:#9dc0ff; }
+  .rowmore { flex:none; width:32px; height:32px; display:inline-flex; align-items:center; justify-content:center;
+             background:none; border:none; color:var(--muted); font-size:15px; letter-spacing:1px;
+             border-radius:8px; cursor:pointer; }
+  .rowmore:active { background:var(--raised); color:var(--strong); }
+  .srow.sel .rowmore { color:#c7d6f5; }
+  .dfoot { display:flex; gap:4px; border-top:1px solid var(--border); padding:5px 6px; }
+  .dfoot button { flex:1; text-align:center; background:none; border:none; font-family:inherit;
+                  font-size:12.5px; color:var(--muted); padding:9px 4px; border-radius:8px; cursor:pointer; }
+  .dfoot button:active { background:var(--hover); color:var(--strong); }
+  .fab {
+    position:absolute; right:16px; bottom:calc(66px + env(safe-area-inset-bottom,0px));
+    width:54px; height:54px; border-radius:50%; border:none; background:var(--action); color:#fff;
+    font-size:26px; line-height:1; display:flex; align-items:center; justify-content:center;
+    box-shadow:0 8px 20px rgba(0,0,0,.45); cursor:pointer;
+  }
+  .fab:active { background:#3c68bf; }
+
+  /* ---------- 底部 sheet ---------- */
+  .sheet {
+    position:absolute; left:0; right:0; bottom:0; background:var(--surface);
+    border-top:1px solid var(--border); border-radius:16px 16px 0 0;
+    display:flex; flex-direction:column; max-height:84%;
+    padding-bottom:env(safe-area-inset-bottom,0px);
+    animation:slideup 180ms ease;
+  }
+  @keyframes slideup { from { transform:translateY(100%); } to { transform:translateY(0); } }
+  .grabber { width:36px; height:4px; border-radius:999px; background:#55585e; margin:7px auto 4px; flex:none; }
+  .stitle { padding:6px 16px 8px; font-size:13px; font-weight:600; color:var(--strong); flex:none; }
+  .ssub { padding:0 16px 10px; font-size:12.5px; color:var(--muted); flex:none; line-height:1.6; }
+  .sbody { flex:1 1 auto; min-height:0; overflow-y:auto; }
+  .sbody::-webkit-scrollbar { width:0; }
+  .sitem { display:flex; align-items:center; gap:10px; width:100%; text-align:left; background:none;
+           border:none; border-top:1px solid var(--border); font-family:inherit; font-size:15px;
+           color:var(--strong); padding:14px 16px; cursor:pointer; }
+  .sitem:first-child { border-top:none; }
+  .sitem:active { background:var(--hover); }
+  .sitem.danger { color:var(--danger); }
+  .sitem .sub { display:block; font-size:11.5px; color:var(--muted); margin-top:2px; }
+  .sitem .last { margin-left:auto; font-size:10px; border-radius:4px; padding:0 5px; line-height:15px;
+                 background:rgba(108,158,248,.16); color:#9dc0ff; }
+  .sact { display:flex; gap:8px; padding:10px 12px 14px; flex:none; border-top:1px solid var(--border); }
+  .sbtn { flex:1; font-family:inherit; font-size:15px; padding:12px; border-radius:10px;
+          background:var(--canvas); color:var(--strong); border:1px solid var(--border); cursor:pointer; }
+  .sbtn.primary { background:var(--action); border-color:var(--action); color:#fff; font-weight:600; }
+  .sbtn.danger { background:var(--danger); border-color:var(--danger); color:#fff; font-weight:600; }
+
+  /* ---------- 模型 sheet ---------- */
+  .chips { display:flex; gap:7px; flex-wrap:wrap; padding:2px 16px 12px; border-bottom:1px solid var(--border); flex:none; }
+  .mchip { font-size:12.5px; padding:7px 13px; border-radius:999px; border:1px solid var(--border);
+           background:var(--canvas); color:var(--text); font-family:inherit; cursor:pointer; }
+  .mchip[aria-pressed="true"] { background:#2e436e; border-color:#3f5c93; color:#eaf0ff; }
+  .msearch { display:flex; align-items:center; gap:7px; margin:10px 16px; background:var(--canvas);
+             border:1px solid var(--border); border-radius:9px; padding:8px 10px; font-size:13.5px; color:#6a6d74; }
+  .msearch input { flex:1; min-width:0; background:none; border:none; outline:none;
+                   font:inherit; font-size:13.5px; color:var(--strong); }
+  .msec { padding:10px 16px 4px; font-size:11px; color:var(--muted); }
+  .mitem { display:flex; align-items:center; gap:9px; width:100%; text-align:left; background:none;
+           border:none; font-family:inherit; font-size:14px; color:var(--text); padding:12px 16px; cursor:pointer; }
+  .mitem:active { background:var(--hover); }
+  .mitem .ck { flex:none; width:14px; color:var(--focus); font-size:12px; }
+  .mitem .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--strong); }
+  .mitem.cur .nm { color:var(--focus); }
+  .mitem .pv { flex:none; font-size:11px; color:var(--muted); }
+  .mfoot { border-top:1px solid var(--border); padding:10px 16px 14px; font-size:11.5px; color:var(--muted); flex:none; }
+  .mfoot .line { display:flex; gap:8px; margin-top:7px; }
+  .mfoot .mini { font-family:inherit; font-size:12px; padding:6px 10px; border-radius:8px;
+                 border:1px solid var(--border); background:var(--canvas); color:var(--strong); cursor:pointer; }
+
+  /* ---------- 设置 ---------- */
+  .glabel { padding:16px 18px 6px; font-size:11.5px; color:var(--muted); }
+  .group { background:var(--surface); border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
+  .item { display:flex; align-items:center; gap:10px; width:100%; text-align:left; background:none;
+          border:none; font-family:inherit; font-size:15px; color:var(--strong); padding:14px 16px; cursor:pointer; }
+  .item + .item { border-top:1px solid var(--border); }
+  .item:active { background:var(--hover); }
+  .item .ico { flex:none; width:22px; text-align:center; color:var(--muted); }
+  .item .lb { flex:1; min-width:0; }
+  .item .vl { flex:none; font-size:12.5px; color:var(--muted); }
+  .item .ch { flex:none; color:#6a6d74; font-size:13px; }
+  .item.danger { color:var(--danger); }
+  .note { padding:14px 18px 24px; font-size:11.5px; color:#6a6d74; line-height:1.7; }
+
+  /* magpie 嵌入 */
+  .embed { padding:12px; }
+  .ecard { background:var(--surface); border:1px solid var(--border); border-radius:10px;
+           padding:12px; margin-bottom:10px; font-size:13px; }
+  .ecard b { color:var(--strong); font-weight:600; }
+  .ecard small { display:block; color:var(--muted); font-size:11.5px; margin-top:3px; }
+  .online { display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--muted); margin-left:6px; }
+  .online i { width:7px; height:7px; border-radius:50%; background:var(--focus); display:inline-block; }
+
+  .toast {
+    position:absolute; left:50%; bottom:110px; transform:translateX(-50%);
+    background:rgba(52,54,58,.96); color:var(--strong); font-size:12.5px;
+    padding:9px 14px; border-radius:10px; z-index:80; white-space:nowrap;
+    box-shadow:0 8px 20px rgba(0,0,0,.45);
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="phone" id="phone">
+    <div class="statusbar"><span>9:41</span><span>▮▮▮</span></div>
+    <div class="topbar" id="topbar"></div>
+    <div class="screen">
+      <div class="scroll" id="screenBody"></div>
+      <div class="composer" id="composerHost"></div>
+    </div>
+    <div class="layer" id="overlays"></div>
+  </div>
+</div>
+
+<script>
+/* =====================================================================
+   数据
+   ===================================================================== */
+
+const MODELS = [
+  { name:'claude-sonnet-4.5', provider:'anthropic', group:'Anthropic' },
+  { name:'claude-opus-4.1',   provider:'anthropic', group:'Anthropic' },
+  { name:'gpt-5.1-codex',     provider:'openrouter', group:'OpenRouter' },
+  { name:'gemini-3-pro',      provider:'openrouter', group:'OpenRouter' },
+  { name:'qwen3-max',         provider:'openrouter', group:'OpenRouter' },
+];
+
+const state = {
+  view: 'chat',                 // chat | settings | magpie
+  title: '加一个导出按钮',
+  model: 'claude-sonnet-4.5',
+  thinking: 'high',
+  running: true,
+  stopped: false,
+  step: 0,
+  cardOpen: false,
+  queued: null,
+  drawer: false,
+  overlay: null,                // null | {kind, ...}
+  palette: false,
+  draft: '',
+  messages: [
+    { role:'user', text:'帮我在这页加一个导出按钮，另外补一个导出前的确认。' },
+  ],
+  projects: [
+    { name:'m-pi', path:'/home/lwh/agent-work/m-pi', unread:2, sessions:[
+      { id:'s1', title:'加一个导出按钮', status:'run', time:'3 分钟前', current:true },
+      { id:'s2', title:'修 diff 卡片的横向滚动', status:'unread', time:'昨天 22:14' },
+      { id:'s3', title:'移动端固定壳验收', status:'read', time:'周一' },
+    ]},
+    { name:'m-doc', path:'/home/lwh/agent-work/m-doc', unread:0, sessions:[
+      { id:'s4', title:'白板预览缩略图', status:'unread', time:'昨天', needAction:true },
+      { id:'s5', title:'大纲卡片悬浮时机', status:'read', time:'11-29' },
+    ]},
+  ],
+};
+
+/* 一轮执行的过程，逐条推进 */
+const STEPS = [
+  { act:'正在读取 <span class=mono>Composer.tsx</span>', label:'读取 <code>client/src/components/Composer.tsx</code>', out:null },
+  { act:'正在搜索 <span class=mono>export</span>', label:'在 <code>src/components</code> 搜索 <code>export</code>', out:null },
+  { act:'正在修改 <span class=mono>Composer.tsx</span>', label:'修改 <code>Composer.tsx</code> <span style="color:#6fbf8f">+18</span> <span style="color:#e06c60">−3</span>', out:null },
+  { act:'正在运行 <span class=mono>pnpm test</span>', label:'运行 <code>pnpm test</code>', out:'1 failed · 导出按钮缺少 aria-label' },
+  { act:'正在补 <span class=mono>aria-label</span>', label:'补上 <code>aria-label="导出会话"</code>', out:null },
+  { act:'正在运行 <span class=mono>pnpm test</span>', label:'再跑一次 <code>pnpm test</code>', out:'38 passed' },
+];
+
+let timer = null;
+function startRun() {
+  clearInterval(timer);
+  state.running = true;
+  state.stopped = false;
+  state.step = 0;
+  render();
+  timer = setInterval(() => {
+    state.step += 1;
+    if (state.step >= STEPS.length) {
+      clearInterval(timer);
+      state.running = false;
+      state.step = STEPS.length;
+      state.messages.push({ role:'ai', text:'已经加好了。导出按钮放在输入区右侧，点击后会先弹一次确认再下载；顺手把 <code>aria-label</code> 也补上了。' });
+    }
+    render();
+  }, 1700);
+}
+
+/* =====================================================================
+   渲染
+   ===================================================================== */
+
+const $ = (id) => document.getElementById(id);
+
+function render() {
+  renderTopbar();
+  renderScreen();
+  renderComposer();
+  renderOverlays();
+}
+
+function renderTopbar() {
+  const bar = $('topbar');
+  if (state.view === 'chat') {
+    bar.innerHTML = `
+      <button class="iconbtn" onclick="openDrawer()" aria-label="打开项目列表">☰</button>
+      <h1>${esc(state.title)}</h1>
+      ${state.running ? '<span class="chiprun">运行中</span>' : '<span class="chipdone">已完成</span>'}
+      <button class="iconbtn" onclick="openSessionActions()" aria-label="会话操作">⋯</button>`;
+    return;
+  }
+  if (state.view === 'settings') {
+    bar.innerHTML = `
+      <button class="backbtn" onclick="go('chat')">← 会话</button>
+      <h1>设置</h1>
+      <span style="width:34px"></span>`;
+    return;
+  }
+  bar.innerHTML = `
+    <button class="backbtn" onclick="go('settings')">← 设置</button>
+    <h1>模型与供应商</h1>
+    <button class="iconbtn" onclick="openInfo()" aria-label="关于这个页面">ⓘ</button>`;
+}
+
+function renderScreen() {
+  const body = $('screenBody');
+  if (state.view === 'settings') { body.innerHTML = settingsHtml(); return; }
+  if (state.view === 'magpie') { body.innerHTML = magpieHtml(); return; }
+  body.innerHTML = chatHtml();
+  // 贴底
+  requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
+}
+
+function chatHtml() {
+  const parts = [`<div class="feed">`];
+  const lastUser = state.messages.map((m) => m.role).lastIndexOf('user');
+  const hasCard = state.running || state.step > 0 || state.stopped;
+  let cardPlaced = false;
+
+  state.messages.forEach((message, index) => {
+    if (message.role === 'user') {
+      parts.push(`<div class="msg-user">${esc(message.text)}</div>`);
+      // 卡永远紧跟提问：卡在上、结论在下
+      if (hasCard && index === lastUser) { parts.push(procHtml()); cardPlaced = true; }
+      return;
+    }
+    parts.push(`<div class="msg-ai"><p>${message.text}</p></div>`);
+  });
+
+  if (hasCard && !cardPlaced) parts.push(procHtml());
+
+  if (state.queued !== null) {
+    parts.push(`
+      <div class="queued">
+        <div class="qh"><span>排队中</span><span class="acts">
+          <button onclick="promote()">立即发</button>
+          <button onclick="withdraw()" aria-label="撤回">×</button>
+        </span></div>
+        ${esc(state.queued)}
+      </div>`);
+  }
+
+  if (state.step >= 4 && state.step < STEPS.length) {
+    parts.push(`
+      <div class="msg-ai" style="margin-top:10px">
+        <p>顺带看一下现在的实现：</p>
+        <div class="codeblock">
+          <div class="cbh"><span>tsx</span><span>复制</span></div>
+          <pre>&lt;button aria-label="导出会话"
+  onClick={() =&gt; setConfirm(true)}&gt;
+  导出
+&lt;/button&gt;</pre>
+        </div>
+      </div>`);
+  }
+
+  parts.push(`</div>`);
+  return parts.join('');
+}
+
+function procHtml() {
+  const done = !state.running && state.step >= STEPS.length;
+  const current = STEPS[Math.min(state.step, STEPS.length - 1)];
+  const rows = [];
+  for (let i = 0; i < Math.min(state.step, STEPS.length); i += 1) {
+    const step = STEPS[i];
+    rows.push(`<div class="step"><span class="mk">✓</span><span class="wl">${step.label}${step.out ? `<div class="out">${esc(step.out)}</div>` : ''}</span></div>`);
+  }
+  if (!done) {
+    const step = STEPS[state.step];
+    if (step) {
+      rows.push(`<div class="step run"><span class="mk">◐</span><span class="wl">${step.label}${step.out ? `<div class="out">${esc(step.out)}</div>` : ''}</span></div>`);
+    }
+  }
+  return `
+    <div class="proc ${done ? 'done' : ''} ${state.cardOpen ? 'open' : ''}">
+      <button class="prochead" onclick="toggleCard()">
+        <span class="pulse">${done ? '✓' : ''}</span>
+        <span class="pt">${state.stopped ? '已停止' : done ? '执行完成' : '执行中'}</span>
+        <span class="pa">${done ? '' : current.act}</span>
+        <span class="chev">›</span>
+      </button>
+      <div class="procbody">${rows.join('')}</div>
+    </div>`;
+}
+
+function settingsHtml() {
+  return `
+    <div class="glabel">模型</div>
+    <div class="group">
+      <button class="item" onclick="go('magpie')">
+        <span class="ico">◈</span><span class="lb">模型与供应商</span>
+        <span class="vl">magpie 在线</span><span class="ch">›</span>
+      </button>
+      <button class="item" onclick="openModelSheet()">
+        <span class="ico">◔</span><span class="lb">新会话默认模型</span>
+        <span class="vl">${esc(state.model)}</span><span class="ch">›</span>
+      </button>
+    </div>
+    <div class="glabel">账号</div>
+    <div class="group">
+      <button class="item danger" onclick="openLogout()">
+        <span class="ico">⎋</span><span class="lb">退出登录</span>
+      </button>
+    </div>
+    <div class="glabel">关于</div>
+    <div class="group">
+      <button class="item" onclick="toast('m-pi v1.2.0 · pi 1.7.0')">
+        <span class="ico">ⓘ</span><span class="lb">版本</span><span class="vl">v1.2.0</span>
+      </button>
+    </div>
+    <p class="note">单用户、单口令。手机端所有设置都在这一页；模型与供应商由 magpie 管理。</p>`;
+}
+
+function magpieHtml() {
+  return `
+    <div class="embed">
+      <div class="ecard"><b>Anthropic</b><span class="online"><i></i>在线</span><small>anthropic · api key 已配置</small></div>
+      <div class="ecard"><b>OpenRouter</b><small>openrouter · 12 个模型</small></div>
+      <div class="ecard"><b>本地 Ollama</b><small>localhost:11434 · 3 个模型</small></div>
+      <div class="ecard" style="border-style:dashed;color:var(--muted);font-size:12.5px">＋ 添加供应商</div>
+    </div>`;
+}
+
+function renderComposer() {
+  const host = $('composerHost');
+  if (state.view !== 'chat') { host.style.display = 'none'; return; }
+  host.style.display = '';
+  const sendLabel = state.running ? '排队' : '发送';
+  host.innerHTML = `
+    <div class="cbox">
+      <textarea class="cinput" id="input" rows="1" placeholder="输入消息…（Enter 换行，点发送才发出）">${esc(state.draft)}</textarea>
+    </div>
+    <div class="toolrow">
+      <button class="chip" onclick="openModelSheet()">${esc(state.model)}</button>
+      <button class="ring" onclick="toast('上下文 34K / 200K · 17%')" aria-label="上下文占用"></button>
+      <button class="attach" onclick="toast('演示：调用系统图片选择')" aria-label="添加图片">📎</button>
+      ${state.running
+        ? `<button class="sendbtn" onclick="sendMessage()">排队 ↑</button>
+           <button class="sendbtn stop" style="padding:0 12px;margin-left:6px" onclick="stopRun()" aria-label="停止">■</button>`
+        : `<button class="sendbtn" onclick="sendMessage()">${sendLabel} ↑</button>`}
+    </div>`;
+
+  const input = $('input');
+  input.addEventListener('input', () => {
+    state.draft = input.value;
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
+    const showPalette = input.value.startsWith('/') && !input.value.includes('\n');
+    if (showPalette !== state.palette) { state.palette = showPalette; renderOverlays(); }
+    else if (showPalette) renderOverlays();
+  });
+}
+
+/* =====================================================================
+   覆盖层：抽屉、动作表、模型、扩展、信息
+   ===================================================================== */
+
+function renderOverlays() {
+  const host = $('overlays');
+  const parts = [];
+
+  if (state.drawer) parts.push(drawerHtml());
+  if (state.palette) parts.push(paletteHtml());
+  if (state.overlay) parts.push(overlayHtml(state.overlay));
+  if (parts.length === 0) { host.classList.remove('on'); host.innerHTML = ''; return; }
+  host.classList.add('on');
+  host.innerHTML = parts.join('');
+}
+
+function drawerHtml() {
+  const groups = state.projects.map((project) => {
+    const rows = project.sessions.map((session) => `
+      <li class="srow ${session.current ? 'sel' : ''}">
+        <span class="dot ${session.status}"></span>
+        <span class="st" onclick="pickSession('${session.id}')">
+          <div class="l1">${esc(session.title)}</div>
+          <div class="l2">
+            ${session.needAction ? '<span class="tagr">需要操作</span>' : ''}
+            <span>${statusWord(session.status)}</span><span>·</span><span>${esc(session.time)}</span>
+          </div>
+        </span>
+        <button class="rowmore" onclick="openSessionSheet('${session.id}')" aria-label="更多">⋯</button>
+      </li>`).join('');
+    return `
+      <div class="proj">
+        <span class="caret">▾</span><span>▣</span>
+        <span class="nm">${esc(project.name)}</span>
+        ${project.unread > 0 ? `<span class="cnt">${project.unread}</span>` : ''}
+        <button class="rowmore" onclick="openProjectSheet('${esc(project.name)}')" aria-label="项目操作">⋯</button>
+      </div>
+      <ul class="slist">${rows}</ul>`;
+  }).join('');
+
+  return `
+    <div class="backdrop" onclick="closeDrawer()"></div>
+    <div class="drawer">
+      <div class="drawerhead"><b>m-pi</b>
+        <button class="iconbtn plain" onclick="closeDrawer()" aria-label="关闭">×</button>
+      </div>
+      <div class="dlist">${groups}</div>
+      <div class="dfoot">
+        <button onclick="toast('演示：添加项目（目录浏览）')">＋ 添加项目</button>
+        <button onclick="closeDrawer(); go('settings')">⚙ 设置</button>
+      </div>
+      <button class="fab" onclick="openProjectPicker()" aria-label="新建会话">＋</button>
+    </div>`;
+}
+
+function paletteHtml() {
+  return `
+    <div class="palette" style="bottom:112px">
+      <div class="pgroup">应用</div>
+      <button class="pitem" onclick="pickCommand('/new')">/new<span class="pd">新建会话</span></button>
+      <button class="pitem" onclick="pickCommand('/model')">/model<span class="pd">切换模型</span></button>
+      <button class="pitem" onclick="pickCommand('/export')">/export<span class="pd">导出会话记录</span></button>
+      <button class="pitem" onclick="pickCommand('/compact')">/compact<span class="pd">压缩会话上下文</span></button>
+      <div class="pgroup">扩展 / 技能</div>
+      <button class="pitem" onclick="pickCommand('/review')">/review<span class="pd">代码评审</span></button>
+    </div>`;
+}
+
+function overlayHtml(overlay) {
+  const backdrop = `<div class="backdrop" onclick="closeOverlay()"></div>`;
+  if (overlay.kind === 'sheet') {
+    const items = overlay.items.map((item) => `
+      <button class="sitem ${item.danger ? 'danger' : ''}" onclick="runSheetItem('${item.id}')">
+        <span>${esc(item.label)}${item.sub ? `<span class="sub">${esc(item.sub)}</span>` : ''}</span>
+        ${item.tag ? `<span class="last">${esc(item.tag)}</span>` : ''}
+      </button>`).join('');
+    return backdrop + `
+      <div class="sheet" style="max-height:${overlay.tall ? '80%' : '62%'}">
+        <div class="grabber"></div>
+        ${overlay.title ? `<div class="stitle">${esc(overlay.title)}</div>` : ''}
+        ${overlay.sub ? `<div class="ssub">${overlay.sub}</div>` : ''}
+        <div class="sbody">${items}</div>
+        <div class="sact"><button class="sbtn" onclick="closeOverlay()">取消</button></div>
+      </div>`;
+  }
+  if (overlay.kind === 'model') {
+    const levels = ['off','low','medium','high'];
+    const chipHtml = levels.map((level) => `<button class="mchip" aria-pressed="${level === state.thinking}" onclick="setThinking('${level}')">${level}</button>`).join('');
+    let group = '';
+    const list = MODELS.filter((model) => !overlay.query || model.name.includes(overlay.query)).map((model) => {
+      let html = '';
+      if (model.group !== group) { group = model.group; html += `<div class="msec">${model.group}</div>`; }
+      const current = model.name === state.model;
+      return html + `
+        <button class="mitem ${current ? 'cur' : ''}" onclick="setModel('${model.name}')">
+          <span class="ck">${current ? '✓' : ''}</span>
+          <span class="nm">${model.name}</span>
+          <span class="pv">${model.provider}</span>
+        </button>`;
+    }).join('');
+    return backdrop + `
+      <div class="sheet" style="max-height:82%">
+        <div class="grabber"></div>
+        <div class="stitle">模型与思考强度</div>
+        <div class="chips">${chipHtml}</div>
+        <div class="msearch">⌕<input id="msearch" placeholder="搜索模型" value="${esc(overlay.query || '')}"
+          oninput="searchModels(this.value)"></div>
+        <div class="sbody">${list}</div>
+        <div class="mfoot">新会话默认：${esc(state.model)} · ${esc(state.thinking)}
+          <div class="line">
+            <button class="mini" onclick="toast('已设为新会话默认')">设为默认</button>
+            <button class="mini" onclick="toast('已改为跟随 pi 默认')">跟随 pi</button>
+          </div>
+        </div>
+        <div class="sact"><button class="sbtn" onclick="closeOverlay()">完成</button></div>
+      </div>`;
+  }
+  if (overlay.kind === 'info') {
+    return backdrop + `
+      <div class="sheet" style="max-height:70%">
+        <div class="grabber"></div>
+        <div class="stitle">关于这个页面</div>
+        <div class="sbody" style="padding:0 16px 8px">
+          <p style="font-size:13px;line-height:1.7;margin:0 0 8px">从别的电脑登录订阅时，授权后浏览器会停在打不开的 localhost 地址。复制那条完整地址，粘回 magpie 的「Callback URL」框。</p>
+          <p style="font-size:13px;line-height:1.7;margin:0 0 8px">新模型会在新会话或重连后出现在模型选择器里。运行中的 pi 不会重新读取 models.json。</p>
+          <p style="font-size:13px;line-height:1.7;margin:0">原有 2 个供应商仍在 models.json 里（pi 继续可用）；要修改它们，在 magpie 里重建。</p>
+        </div>
+        <div class="sact"><button class="sbtn" onclick="closeOverlay()">知道了</button></div>
+      </div>`;
+  }
+  if (overlay.kind === 'extension') {
+    return backdrop + `
+      <div class="sheet" style="max-height:74%">
+        <div class="grabber"></div>
+        <div class="stitle">需要确认</div>
+        <div class="ssub">即将执行 <code style="font-family:ui-monospace,Menlo,monospace;font-size:12px;background:var(--canvas);padding:1px 5px;border-radius:4px">rm -rf dist/client</code>，该目录会被删除后重建。</div>
+        <div class="sbody" style="padding:0 12px 6px">
+          <button class="sitem" style="border:1px solid var(--border);border-radius:10px;margin-bottom:8px" onclick="closeOverlay();toast('已选择：仅运行测试')">仅运行测试</button>
+          <button class="sitem" style="border:1px solid var(--border);border-radius:10px" onclick="closeOverlay();toast('已选择：运行测试并重建')">运行测试并重建</button>
+        </div>
+        <div class="sact">
+          <button class="sbtn" onclick="closeOverlay();toast('已取消')">取消</button>
+          <button class="sbtn primary" onclick="closeOverlay();toast('已确认')">确认</button>
+        </div>
+      </div>`;
+  }
+  if (overlay.kind === 'logout') {
+    return backdrop + `
+      <div class="sheet" style="max-height:40%">
+        <div class="grabber"></div>
+        <div class="stitle">退出登录</div>
+        <div class="ssub">退出后需要重新输入口令才能继续使用 m-pi。正在运行的会话不会中断。</div>
+        <div class="sact">
+          <button class="sbtn" onclick="closeOverlay()">取消</button>
+          <button class="sbtn danger" onclick="closeOverlay();toast('演示：已退出登录')">退出</button>
+        </div>
+      </div>`;
+  }
+  return '';
+}
+
+/* =====================================================================
+   动作
+   ===================================================================== */
+
+function esc(value) {
+  return String(value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function statusWord(status) {
+  return status === 'run' ? '运行中' : status === 'unread' ? '已完成未读' : '已完成已读';
+}
+function go(view) { state.view = view; closeOverlay(); render(); }
+
+function openDrawer() { state.drawer = true; renderOverlays(); }
+function closeDrawer() { state.drawer = false; renderOverlays(); }
+
+function pickSession(id) {
+  for (const project of state.projects) {
+    for (const session of project.sessions) {
+      session.current = session.id === id;
+      if (session.current) {
+        state.title = session.title;
+        state.messages = [{ role:'user', text:`继续：${session.title}` }];
+        state.step = 0;
+        clearInterval(timer);
+        timer = null;
+        state.running = false;
+        state.cardOpen = false;
+      }
+    }
+  }
+  closeDrawer();
+  state.view = 'chat';
+  render();
+}
+
+function toggleCard() { state.cardOpen = !state.cardOpen; render(); }
+
+function openSessionSheet(id) {
+  const session = findSession(id);
+  state.overlay = {
+    kind:'sheet', title: session ? session.title : '',
+    items: [
+      { id:'rename', label:'重命名' },
+      { id:'close', label:'关闭进程' },
+      { id:'export', label:'导出会话' },
+      { id:'remove', label:'从列表移除', danger:true },
+    ],
+  };
+  renderOverlays();
+}
+
+function openProjectSheet(name) {
+  state.overlay = {
+    kind:'sheet', title: name,
+    items: [
+      { id:'newSession', label:'新建会话' },
+      { id:'projectSettings', label:'项目设置' },
+      { id:'removeProject', label:'移除项目', danger:true },
+    ],
+  };
+  renderOverlays();
+}
+
+function openSessionActions() {
+  state.overlay = {
+    kind:'sheet', title: state.title,
+    items: [
+      { id:'rename', label:'重命名' },
+      { id:'close', label:'关闭进程' },
+      { id:'export', label:'导出会话' },
+      { id:'demoExt', label:'模拟扩展请求（演示）' },
+      { id:'remove', label:'从列表移除', danger:true },
+    ],
+  };
+  renderOverlays();
+}
+
+function openProjectPicker() {
+  state.overlay = {
+    kind:'sheet', title:'在哪个项目里新建？', tall:true,
+    items: state.projects.map((project, index) => ({
+      id:`newIn${index}`, label:project.name, sub:project.path,
+      ...(index === 0 ? { tag:'上次使用' } : {}),
+    })),
+  };
+  renderOverlays();
+}
+
+function runSheetItem(id) {
+  if (id.startsWith('newIn')) {
+    const project = state.projects[Number(id.slice(5))];
+    closeOverlay();
+    closeDrawer();
+    state.title = '新会话';
+    state.messages = [];
+    state.step = 0;
+    state.running = false;
+    clearInterval(timer);
+    render();
+    toast(`已在 ${project.name} 中新建会话`);
+    return;
+  }
+  const actions = {
+    rename:() => toast('演示：弹出重命名输入'),
+    close:() => toast('已结束该会话的 pi 进程'),
+    export:() => toast('演示：导出 HTML 到新标签'),
+    remove:() => toast('已从列表移除（会话文件保留）'),
+    newSession:() => toast('演示：在该项目新建会话'),
+    projectSettings:() => toast('演示：项目设置'),
+    removeProject:() => toast('演示：移除项目需二次确认'),
+    demoExt:() => { closeOverlay(); state.overlay = { kind:'extension' }; renderOverlays(); },
+  };
+  (actions[id] || (() => {}))();
+}
+
+function findSession(id) {
+  for (const project of state.projects) {
+    const found = project.sessions.find((session) => session.id === id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function openModelSheet() { state.overlay = { kind:'model', query:'' }; renderOverlays(); }
+function setModel(name) {
+  state.model = name;
+  state.overlay = { kind:'model', query:state.overlay.query || '' };
+  renderOverlays();
+  toast(`已切换到 ${name}`);
+}
+function setThinking(level) {
+  state.thinking = level;
+  state.overlay = { kind:'model', query:state.overlay.query || '' };
+  renderOverlays();
+}
+function searchModels(query) {
+  const overlay = state.overlay;
+  state.overlay = { kind:'model', query };
+  renderOverlays();
+  const field = $('msearch');
+  if (field) { field.focus(); field.setSelectionRange(field.value.length, field.value.length); }
+}
+function openInfo() { state.overlay = { kind:'info' }; renderOverlays(); }
+function openLogout() { state.overlay = { kind:'logout' }; renderOverlays(); }
+function closeOverlay() { state.overlay = null; renderOverlays(); }
+
+function pickCommand(command) {
+  state.draft = `${command} `;
+  state.palette = false;
+  render();
+  const input = $('input');
+  if (input) input.focus();
+}
+
+function sendMessage() {
+  const text = state.draft.trim();
+  if (text === '') return;
+  state.draft = '';
+  if (state.running) {
+    state.queued = text;
+    render();
+    return;
+  }
+  state.messages.push({ role:'user', text });
+  if (state.step >= STEPS.length) { state.step = 0; }
+  startRun();
+}
+
+function promote() {
+  if (state.queued === null) return;
+  const text = state.queued;
+  state.queued = null;
+  state.messages.push({ role:'user', text });
+  state.step = 0;
+  startRun();
+}
+
+function withdraw() {
+  const text = state.queued;
+  state.queued = null;
+  state.draft = state.draft === '' ? text : `${state.draft}\n${text}`;
+  render();
+  const input = $('input');
+  if (input) input.focus();
+}
+
+function stopRun() {
+  clearInterval(timer);
+  state.running = false;
+  state.stopped = true;
+  state.step = STEPS.length;
+  render();
+  toast('已请求停止');
+}
+
+let toastTimer = null;
+function toast(message) {
+  const phone = $('phone');
+  const old = phone.querySelector('.toast');
+  if (old) old.remove();
+  const node = document.createElement('div');
+  node.className = 'toast';
+  node.textContent = message;
+  phone.append(node);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.remove(), 1800);
+}
+
+/* 启动 */
+render();
+setTimeout(startRun, 600);
+</script>
+</body>
+</html>
