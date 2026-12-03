@@ -107,6 +107,11 @@ function appendHistory(entry) {
   if (historyFile === null) return;
   entries.push(entry);
   appendFileSync(historyFile, `${JSON.stringify(entry)}\n`);
+  // 图片 HTTP 接口按 get_state 报告的会话文件路径读字节；把同一份条目镜像到那里，
+  // 否则报告路径（sessionFilePath）里没有历史，按需取图会 404。
+  if (sessionFilePath !== undefined && sessionFilePath !== historyFile) {
+    appendFileSync(sessionFilePath, `${JSON.stringify(entry)}\n`);
+  }
 }
 
 // 同源场景提供完整的一轮 pi 条目，接到已有历史后重编号，保持会话内 id 唯一。
@@ -295,23 +300,31 @@ function handleCommand(command) {
     ? step.events.map((event) => uniqueToolIds(event, runTag))
     : step?.events ?? [];
   const fixtureHistory = step?.historyEntries;
+  const promptImages = Array.isArray(command.images) ? command.images : [];
+  const userContent = command.type === "prompt" && typeof command.message === "string"
+    ? [
+        { type: "text", text: command.message },
+        ...promptImages.map((image) => ({ type: "image", mimeType: image.mimeType, data: image.data })),
+      ]
+    : undefined;
+  let userEntryId;
   if (fixtureHistory !== undefined) {
     appendFixtureHistory(fixtureHistory, runTag, step?.uniqueToolIds === true);
   } else if (command.type === "prompt" && typeof command.message === "string"
-    && (command.message !== "" || (Array.isArray(command.images) && command.images.length > 0))
+    && (command.message !== "" || promptImages.length > 0)
     && disposition === "accepted" && runsAgent) {
+    userEntryId = `history-${entries.length + 1}`;
     appendHistory({
-      id: `history-${entries.length + 1}`,
+      id: userEntryId,
       type: "message",
-      message: {
-        role: "user",
-        content: [
-          { type: "text", text: command.message },
-          ...(command.images ?? []).map((image) => ({ type: "image", mimeType: image.mimeType, data: image.data })),
-        ],
-      },
+      message: { role: "user", content: userContent },
     });
   }
+  // 真实 pi 在开始运行前用 message_end 确认用户消息，并带回落盘条目 id；
+  // 图片消息靠这个 id 把 imageRef 写回视图，HTTP 接口才能按 id 取字节。
+  const userConfirmation = userEntryId !== undefined && promptImages.length > 0
+    ? { type: "message_end", message: { role: "user", content: userContent }, entry: { id: userEntryId } }
+    : null;
   // 真实 pi 的 prompt 在事件之前就返回 disposition；默认仍按「事件先、响应后」输出。
   const responseFirst = step?.responseFirst === true;
   const response = responseLine(command, step);
@@ -325,9 +338,14 @@ function handleCommand(command) {
   const lines = [];
   if (!deferredResponse && responseFirst && response !== null) lines.push(response);
   for (const raw of step?.rawLines ?? []) lines.push(raw);
+  let userConfirmed = false;
   for (const event of promptEvents) {
     lines.push(JSON.stringify(event));
     if (fixtureHistory === undefined) recordEvent(event);
+    if (!userConfirmed && userConfirmation !== null && event.type === "agent_start") {
+      lines.push(JSON.stringify(userConfirmation));
+      userConfirmed = true;
+    }
   }
   if (!deferredResponse && !responseFirst && response !== null) lines.push(response);
   if (deferredResponse) {
