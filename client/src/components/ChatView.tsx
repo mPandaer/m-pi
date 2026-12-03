@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { ChatEntry, CommandInfo, ContextUsage, SessionStatus, SubagentInfo } from "@shared/session.js";
+import type { ChatEntry, CommandInfo, ContextUsage, ImageInput, SessionStatus, SubagentInfo } from "@shared/session.js";
 import type { VirtualItem } from "@tanstack/react-virtual";
 import { useScrollActivity } from "../hooks/useScrollActivity.js";
 import { useAutoScroll } from "../hooks/useAutoScroll.js";
@@ -31,7 +31,7 @@ export interface ChatViewProps {
   /** 会话状态；未传入时按空闲处理。 */
   status?: SessionStatus;
   /** 传入时在底部渲染输入区；返回 false 表示消息未真正发出。 */
-  onSend?: (text: string) => boolean | void;
+  onSend?: (text: string, images?: ImageInput[]) => boolean | void;
   onStop?: () => void;
   /** 快照里合并后的命令，传给底部输入区的命令面板。 */
   commands?: CommandInfo[];
@@ -165,10 +165,10 @@ export function ChatView({
   // 也不要把旧快照挂到新会话头下面。hooks 必须始终调用，故在声明后返回。
   if (!snapshotMatches) return null;
 
-  function handleSend(text: string): boolean | void {
+  function handleSend(text: string, images?: ImageInput[]): boolean | void {
     // 发送新消息后恢复贴底（即使此前用户上滚）。
     scrollToBottom();
-    return onSend?.(text);
+    return onSend?.(text, images);
   }
 
   const empty = all.length === 0;

@@ -1,11 +1,27 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { ModelState } from "../../src/shared/session.js";
+import type { ImageInput, ModelState } from "../../src/shared/session.js";
 import { Composer } from "../../client/src/components/Composer.js";
 import { useSessionStore } from "../../client/src/store/session.js";
 
+const imageAttachMock = vi.hoisted(() => ({
+  compressImage: vi.fn(),
+}));
+
+vi.mock("../../client/src/lib/image-attach.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../client/src/lib/image-attach.js")>();
+  return {
+    ...actual,
+    compressImage: imageAttachMock.compressImage,
+  };
+});
+
 const DRAFT_KEY = "m-pi:draft:s1";
+
+function imageFile(name: string, size = 16): File {
+  return new File([new Uint8Array(size)], name, { type: "image/png" });
+}
 
 function setup(props: Partial<Parameters<typeof Composer>[0]> = {}) {
   const onSend = vi.fn();
@@ -32,6 +48,16 @@ function setup(props: Partial<Parameters<typeof Composer>[0]> = {}) {
 beforeEach(() => {
   localStorage.clear();
   useSessionStore.setState({ modelStates: new Map() });
+  imageAttachMock.compressImage.mockReset();
+  imageAttachMock.compressImage.mockImplementation(async (file: File) => ({
+    id: `att-${file.name}-${file.size}`,
+    blob: file,
+    mimeType: "image/png" as const,
+    bytes: file.size,
+    previewUrl: `blob:test-${file.name}`,
+  }));
+  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:test") });
 });
 
 it("输入文本按 Enter 调 onSend 并清空输入框", () => {
@@ -110,18 +136,20 @@ it("运行中按钮显示停止、点击调 onStop，输入框保留内容但不
   expect(onStop).toHaveBeenCalledTimes(1);
 });
 
-it("显示当前模型与思考级别，点击打开模型选择器", async () => {
+it("模型 chip 只显示 label，不含 provider 与思考级别", async () => {
   const onOpenModel = vi.fn();
   const loadModelState = vi.fn().mockResolvedValue({
-    models: [{ provider: "anthropic", modelId: "claude-sonnet-4" }],
-    current: { provider: "anthropic", modelId: "claude-sonnet-4" },
+    models: [{ provider: "anthropic", modelId: "claude-sonnet-4", label: "claude-sonnet-4.5" }],
+    current: { provider: "anthropic", modelId: "claude-sonnet-4", label: "claude-sonnet-4.5" },
     thinkingLevels: ["low"],
     currentThinkingLevel: "low",
   });
   setup({ onOpenModel, loadModelState });
 
   const label = await screen.findByTestId("composer-model");
-  expect(label).toHaveTextContent("anthropic/claude-sonnet-4 · 思考 low");
+  expect(label).toHaveTextContent("claude-sonnet-4.5");
+  expect(label).not.toHaveTextContent("anthropic/");
+  expect(label).not.toHaveTextContent("思考");
 
   fireEvent.click(label);
   expect(onOpenModel).toHaveBeenCalledTimes(1);
@@ -142,8 +170,8 @@ it("连接未打开时不发送，提示未发送并保留草稿", () => {
 
 it("chip 读取共享 modelStates 并随 store 更新", async () => {
   const state: ModelState = {
-    models: [{ provider: "anthropic", modelId: "claude-sonnet-4" }],
-    current: { provider: "anthropic", modelId: "claude-sonnet-4" },
+    models: [{ provider: "anthropic", modelId: "claude-sonnet-4", label: "Claude Sonnet" }],
+    current: { provider: "anthropic", modelId: "claude-sonnet-4", label: "Claude Sonnet" },
     thinkingLevels: ["low", "high"],
     currentThinkingLevel: "low",
   };
@@ -154,14 +182,17 @@ it("chip 读取共享 modelStates 并随 store 更新", async () => {
   );
 
   const chip = await screen.findByTestId("composer-model");
-  expect(chip).toHaveTextContent("anthropic/claude-sonnet-4 · 思考 low");
+  expect(chip).toHaveTextContent("Claude Sonnet");
 
   act(() => {
     useSessionStore.setState({
-      modelStates: new Map([["s1", { ...state, currentThinkingLevel: "high" }]]),
+      modelStates: new Map([["s1", {
+        ...state,
+        current: { ...state.current!, label: "Sonnet 4.5" },
+      }]]),
     });
   });
-  expect(chip).toHaveTextContent("思考 high");
+  expect(chip).toHaveTextContent("Sonnet 4.5");
 });
 
 it("当前模型不可用时 chip 保留原值并标警告", async () => {
@@ -178,7 +209,7 @@ it("当前模型不可用时 chip 保留原值并标警告", async () => {
   );
 
   const chip = await screen.findByTestId("composer-model");
-  expect(chip).toHaveTextContent("relay/ghost");
+  expect(chip).toHaveTextContent("ghost");
   expect(chip).toHaveAttribute("data-unavailable", "true");
 });
 
@@ -294,4 +325,83 @@ it("传入 contextUsage 时在发送键左侧渲染上下文环", () => {
   // 环在发送键之前（DOM 顺序即视觉顺序）。
   const send = screen.getByRole("button", { name: "发送" });
   expect(ring.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("粘贴图片后出现 64px 缩略图与删除按钮", async () => {
+  const { textarea } = setup();
+  fireEvent.paste(textarea, { clipboardData: { files: [imageFile("a.png")] } });
+
+  const img = await screen.findByAltText("已添加的图片");
+  expect(img).toHaveAttribute("src", "blob:test-a.png");
+  expect(img).toHaveClass("size-16");
+
+  const remove = screen.getByRole("button", { name: "移除图片" });
+  fireEvent.click(remove);
+  expect(screen.queryByAltText("已添加的图片")).not.toBeInTheDocument();
+});
+
+it("点回形针触发隐藏的 file 输入", () => {
+  const clickSpy = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+  try {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "添加图片" }));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    clickSpy.mockRestore();
+  }
+});
+
+it("超过 4 张时截断并提示", async () => {
+  const { textarea } = setup();
+  const files = ["a", "b", "c", "d", "e"].map((name) => imageFile(`${name}.png`));
+  fireEvent.paste(textarea, { clipboardData: { files } });
+
+  expect(await screen.findByRole("status")).toHaveTextContent("一条消息最多 4 张图片");
+  await waitFor(() => expect(screen.getAllByAltText("已添加的图片")).toHaveLength(4));
+});
+
+it("文字为空但有图也允许发送，图片随消息一起发出", async () => {
+  const { onSend, textarea } = setup();
+  fireEvent.paste(textarea, { clipboardData: { files: [imageFile("a.png")] } });
+  await screen.findByAltText("已添加的图片");
+
+  const send = screen.getByRole("button", { name: "发送" });
+  expect(send).not.toBeDisabled();
+  fireEvent.click(send);
+
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  const [text, images] = onSend.mock.calls[0] as [string, ImageInput[]];
+  expect(text).toBe("");
+  expect(images).toHaveLength(1);
+  expect(images[0]).toMatchObject({ mimeType: "image/png" });
+  expect(images[0].data).toMatch(/^[A-Za-z0-9+/]+={0,2}$/);
+  expect(screen.queryByAltText("已添加的图片")).not.toBeInTheDocument();
+});
+
+it("发送失败时保留附件与提示", async () => {
+  const onSend = vi.fn(() => false);
+  const { textarea } = setup({ onSend });
+  fireEvent.paste(textarea, { clipboardData: { files: [imageFile("a.png")] } });
+  await screen.findByAltText("已添加的图片");
+
+  fireEvent.click(screen.getByRole("button", { name: "发送" }));
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("未连接，消息未发送");
+});
+
+it("模型不支持图片时禁用回形针并提示", async () => {
+  const state: ModelState = {
+    models: [{ provider: "anthropic", modelId: "text-only", input: ["text"] }],
+    current: { provider: "anthropic", modelId: "text-only", input: ["text"] },
+    thinkingLevels: [],
+    currentThinkingLevel: null,
+  };
+  useSessionStore.setState({ modelStates: new Map([["s1", state]]) });
+
+  render(<Composer sessionId="s1" status="completed-read" onSend={vi.fn()} onStop={vi.fn()} />);
+
+  const paperclip = await screen.findByRole("button", { name: "添加图片" });
+  expect(paperclip).toBeDisabled();
+  expect(paperclip).toHaveAttribute("title", "当前模型不支持图片");
 });

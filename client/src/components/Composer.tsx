@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { JSX, KeyboardEvent } from "react";
-import type { CommandInfo, ContextUsage, ModelState, SessionStatus } from "@shared/session.js";
+import type { ClipboardEvent, DragEvent, JSX, KeyboardEvent } from "react";
+import type { CommandInfo, ContextUsage, ImageInput, ModelState, SessionStatus } from "@shared/session.js";
 import { APP_COMMANDS } from "@shared/commands.js";
+import { MAX_IMAGES_PER_MESSAGE } from "@shared/images.js";
 import { commandQuery, recordRecentCommand, routeInput } from "../lib/commands.js";
+import { attachmentToInput, compressImage, type Attachment } from "../lib/image-attach.js";
 import { useAppStore } from "../store/app.js";
 import { useSessionStore, type StopStatus } from "../store/session.js";
 import { CommandPalette } from "./CommandPalette.js";
@@ -23,6 +25,14 @@ function StopIcon(): JSX.Element {
   return (
     <svg data-icon="stop" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-3.5" fill="currentColor">
       <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
+    </svg>
+  );
+}
+
+function PaperclipIcon(): JSX.Element {
+  return (
+    <svg data-icon="paperclip" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M14 7.5l-7 7a4 4 0 0 1-5.657-5.657l7-7a3 3 0 0 1 4.243 4.243l-7 7a2 2 0 0 1-2.829-2.829l6-6" />
     </svg>
   );
 }
@@ -47,8 +57,8 @@ function writeDraft(sessionId: string, value: string): void {
 export interface ComposerProps {
   sessionId: string;
   status: SessionStatus;
-  /** 返回 false 表示消息没有真正发出（如连接未打开），输入与草稿必须保留。 */
-  onSend(text: string): boolean | void;
+  /** 返回 false 表示消息没有真正发出（如连接未打开），输入、草稿与附件必须保留。 */
+  onSend(text: string, images?: ImageInput[]): boolean | void;
   onStop(): void;
   /** 快照里合并后的命令；缺省只提供应用命令。 */
   commands?: CommandInfo[];
@@ -96,6 +106,10 @@ export function Composer({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const attachmentsRef = useRef<Attachment[]>([]);
+  attachmentsRef.current = attachments;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
   const pendingCaretRef = useRef<number | null>(null);
   // Escape 关闭面板后，浏览器可能补发同一位置的 select 事件；记录被关闭的位置，
@@ -111,14 +125,13 @@ export function Composer({
     ? "停止状态未知"
     : stopStatus === "requested" ? "正在停止" : "停止";
 
-  const modelParts: string[] = [];
-  if (modelState?.current != null) {
-    modelParts.push(`${modelState.current.provider}/${modelState.current.modelId}`);
-  }
-  if (modelState?.currentThinkingLevel != null) {
-    modelParts.push(`思考 ${modelState.currentThinkingLevel}`);
-  }
-  const modelText = modelParts.join(" · ");
+  const modelText = modelState?.current == null
+    ? ""
+    : (modelState.current.label ?? modelState.current.modelId);
+  // 模型能力里没有声明 image 输入时禁用回形针；未知（input 缺省）视为可用。
+  const modelSupportsImages = modelState?.current == null
+    || modelState.current.input === undefined
+    || modelState.current.input.includes("image");
   // 当前模型不在可用列表时 chip 保留原值并标警告色。
   const modelUnavailable = modelState !== undefined
     && modelState.current != null
@@ -136,6 +149,15 @@ export function Composer({
     setPaletteOpen(false);
     setNotice(null);
   }, [sessionId]);
+
+  // 卸载时回收所有预览 URL；切换会话时 ChatView 用 key 重挂 Composer，也走这里。
+  useEffect(() => {
+    return () => {
+      for (const attachment of attachmentsRef.current) {
+        URL.revokeObjectURL(attachment.previewUrl);
+      }
+    };
+  }, []);
 
   // 模型状态由共享 store 持有；进入会话时若尚未加载，补拉一次。
   useEffect(() => {
@@ -233,6 +255,7 @@ export function Composer({
 
   function finishSend(): void {
     updateText("");
+    clearAttachments();
     setPaletteOpen(false);
     focusAtEnd();
   }
@@ -243,15 +266,92 @@ export function Composer({
     );
   }
 
-  function send(): void {
+  function revokeAttachmentList(list: Attachment[]): void {
+    for (const attachment of list) {
+      URL.revokeObjectURL(attachment.previewUrl);
+    }
+  }
+
+  function removeAttachment(id: string): void {
+    const target = attachments.find((attachment) => attachment.id === id);
+    if (target !== undefined) URL.revokeObjectURL(target.previewUrl);
+    setAttachments((prev) => prev.filter((attachment) => attachment.id !== id));
+  }
+
+  function clearAttachments(): void {
+    revokeAttachmentList(attachmentsRef.current);
+    setAttachments([]);
+  }
+
+  function imageFilesFrom(list: FileList | File[]): File[] {
+    return Array.from(list).filter((file) => file.type.startsWith("image/"));
+  }
+
+  async function addFiles(files: File[]): Promise<void> {
+    if (files.length === 0) return;
+    const remaining = Math.max(0, MAX_IMAGES_PER_MESSAGE - attachmentsRef.current.length);
+    const accepted = files.slice(0, remaining);
+    if (files.length > remaining) {
+      setNotice("一条消息最多 4 张图片");
+    }
+    if (accepted.length === 0) return;
+
+    const results = await Promise.allSettled(accepted.map((file) => compressImage(file)));
+    const added: Attachment[] = [];
+    let firstError: string | null = null;
+    for (const result of results) {
+      if (result.status === "fulfilled") {
+        added.push(result.value);
+      } else if (firstError === null) {
+        firstError = result.reason instanceof Error ? result.reason.message : "图片处理失败";
+      }
+    }
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added]);
+    }
+    if (firstError !== null) setNotice(firstError);
+  }
+
+  function onPaste(event: ClipboardEvent<HTMLTextAreaElement>): void {
+    const files = imageFilesFrom(event.clipboardData.files);
+    if (files.length === 0) return;
+    event.preventDefault();
+    void addFiles(files);
+  }
+
+  function onDrop(event: DragEvent<HTMLDivElement>): void {
+    event.preventDefault();
+    void addFiles(imageFilesFrom(event.dataTransfer.files));
+  }
+
+  async function send(): Promise<void> {
     if (running || stopping || !connected || useAppStore.getState().creatingSession) return;
-    if (text.trim() === "") return;
+    const hasText = text.trim() !== "";
+    const hasImages = attachments.length > 0;
+    if (!hasText && !hasImages) return;
 
     const token = firstToken(text);
     const tokenCommand = findCommand(token);
     if (tokenCommand?.disabledReason !== undefined) {
       setNotice(`命令 ${tokenCommand.name} 不可用：${tokenCommand.disabledReason}`);
       setPaletteOpen(false);
+      return;
+    }
+
+    // 带图消息不按命令路由：命令没有图片承载，整段作为普通消息发送。
+    if (hasImages) {
+      let images: ImageInput[];
+      try {
+        images = await Promise.all(attachments.map(attachmentToInput));
+      } catch (error) {
+        setNotice(error instanceof Error ? error.message : "图片处理失败");
+        return;
+      }
+      if (onSend(text, images) === false) {
+        setNotice("未连接，消息未发送");
+        return;
+      }
+      finishSend();
       return;
     }
 
@@ -345,7 +445,11 @@ export function Composer({
 
   return (
     <div ref={composerRef} data-testid="composer" className="flex min-h-0 flex-col py-3">
-      <div className="relative flex min-h-0 flex-col rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)] transition focus-within:border-[var(--mpi-focus)]">
+      <div
+        className="relative flex min-h-0 flex-col rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)] transition focus-within:border-[var(--mpi-focus)]"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={onDrop}
+      >
         {paletteOpen && !creatingSession ? (
           <CommandPalette
             commands={commands}
@@ -354,6 +458,28 @@ export function Composer({
             onClose={closePalette}
           />
         ) : null}
+        {attachments.length === 0 ? null : (
+          <ul data-testid="composer-attachments" className="flex flex-wrap gap-2 px-2 pt-2">
+            {attachments.map((attachment) => (
+              <li key={attachment.id} className="relative">
+                <img
+                  src={attachment.previewUrl}
+                  alt="已添加的图片"
+                  className="size-16 rounded object-cover"
+                />
+                <button
+                  type="button"
+                  aria-label="移除图片"
+                  title="移除图片"
+                  onClick={() => removeAttachment(attachment.id)}
+                  className="absolute right-0 top-0 inline-flex size-5 items-center justify-center rounded-full bg-black/70 text-xs leading-none text-white transition hover:bg-black/90"
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
         <textarea
           ref={textareaRef}
           value={text}
@@ -361,6 +487,7 @@ export function Composer({
           readOnly={running || stopping}
           aria-label="输入消息"
           placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"
+          onPaste={onPaste}
           onChange={(event) => {
             const value = event.target.value;
             updateText(value);
@@ -398,6 +525,16 @@ export function Composer({
           <span className="truncate text-xs text-[var(--mpi-muted)]">Enter 发送 · Shift+Enter 换行</span>
           <div className="flex shrink-0 items-center gap-2">
             <ContextRing {...(contextUsage === undefined ? {} : { usage: contextUsage })} />
+            <button
+              type="button"
+              aria-label="添加图片"
+              title={modelSupportsImages ? "添加图片" : "当前模型不支持图片"}
+              disabled={!modelSupportsImages}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex size-8 items-center justify-center rounded-md text-neutral-500 transition hover:text-neutral-200 disabled:cursor-not-allowed disabled:text-[var(--mpi-muted)]"
+            >
+              <PaperclipIcon />
+            </button>
             {modelText === "" ? null : (
               <button
                 ref={chipRef}
@@ -408,7 +545,7 @@ export function Composer({
                 onClick={() => onOpenModel?.(anchorRect())}
                 disabled={onOpenModel === undefined}
                 title={modelUnavailable ? "当前模型不可用" : "模型与思考级别"}
-                className={`max-w-52 truncate rounded px-1 text-xs transition disabled:cursor-default disabled:hover:text-neutral-500 ${
+                className={`max-w-40 truncate rounded px-1 text-xs transition disabled:cursor-default disabled:hover:text-neutral-500 ${
                   modelUnavailable
                     ? "text-amber-400 hover:text-amber-300"
                     : "text-neutral-500 hover:text-neutral-200"
@@ -447,7 +584,7 @@ export function Composer({
                 aria-label="发送"
                 title="发送"
                 onClick={send}
-                disabled={text.trim() === "" || !connected || creatingSession}
+                disabled={(text.trim() === "" && attachments.length === 0) || !connected || creatingSession}
                 className="inline-flex size-8 items-center justify-center rounded-md bg-[var(--mpi-action)] text-white transition hover:bg-[#3c68bf] disabled:cursor-not-allowed disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
                 <SendIcon />
@@ -455,6 +592,19 @@ export function Composer({
             )}
           </div>
         </div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          className="hidden"
+          aria-hidden="true"
+          tabIndex={-1}
+          onChange={(event) => {
+            void addFiles(imageFilesFrom(event.target.files ?? []));
+            event.target.value = "";
+          }}
+        />
       </div>
     </div>
   );

@@ -4,6 +4,7 @@ import type {
   ChatEntry,
   CommandInfo,
   ExtensionRequest,
+  ImageInput,
   ModelState,
   SessionSnapshot,
   SessionState,
@@ -58,7 +59,7 @@ export interface SessionStore {
   /** 把一个会话加入热集合（LRU，最多 5 个），并向服务端同步 watch。 */
   touchHot(sessionId: string): void;
   /** 返回 false 表示连接未打开或会话运行中，消息没有发出。 */
-  sendMessage(text: string): boolean;
+  sendMessage(text: string, images?: ImageInput[]): boolean;
   /** 返回 false 表示没有发送：未连接、视图未同步或已有待确认的停止。 */
   abort(): boolean;
   /** 返回 false 表示连接未打开，回答没有发出。 */
@@ -687,7 +688,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         sendWatch();
       },
 
-      sendMessage(text) {
+      sendMessage(text, images) {
         const sessionId = get().visibleId;
         if (sessionId === null || get().connection !== "open" || useAppStore.getState().creatingSession) return false;
         const view = get().views.get(sessionId);
@@ -703,6 +704,7 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           sessionId,
           text,
           clientMessageId: newClientMessageId(),
+          ...(images === undefined || images.length === 0 ? {} : { images }),
         });
         return true;
       },
