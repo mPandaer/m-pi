@@ -7,14 +7,10 @@ import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import { HttpError, sendError } from "./http-errors.js";
 import { magpiePublicOrigin, magpieRequestHostname, type MagpieRuntime } from "./magpie/status.js";
-import { loadPiCatalog } from "./providers/pi-catalog.js";
-import { createModelProbe } from "./providers/probe.js";
-import { createProviderService, type ProviderService } from "./providers/service.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerFsRoutes } from "./routes/fs.js";
 import { registerMagpieRoutes } from "./routes/magpie.js";
 import { registerProjectRoutes } from "./routes/projects.js";
-import { registerProviderRoutes } from "./routes/providers.js";
 import { registerSessionRoutes } from "./routes/sessions.js";
 import { registerSettingsRoutes } from "./routes/settings.js";
 import type { SessionManager } from "./sessions/manager.js";
@@ -30,8 +26,6 @@ export interface AppDeps {
   magpieRuntime?: MagpieRuntime;
   /** 仅供测试注入出站队列参数。 */
   outboundOptions?: OutboundOptions;
-  /** 仅供测试注入替身；缺省时由 `buildApp` 创建真实服务。 */
-  providerService?: ProviderService;
   /** 设置接口写回的文件；默认 `defaultConfigPath()`。 */
   configPath?: string;
 }
@@ -132,19 +126,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerFsRoutes(app, deps);
   registerMagpieRoutes(app, deps);
   registerProjectRoutes(app, deps);
-  const builtinCatalog = () => loadPiCatalog({
-    piAgentDir: deps.config.piAgentDir,
-    piInstallDir: deps.config.piInstallDir,
-    piPath: deps.config.piPath,
-  });
-  const providerService = deps.providerService ?? createProviderService({
-    config: deps.config,
-    manager: deps.manager,
-    probe: createModelProbe(deps.config),
-    builtinCatalog,
-  });
   registerSessionRoutes(app, { config: deps.config, db: deps.db, manager: deps.manager });
-  registerProviderRoutes(app, { ...deps, providerService, loadBuiltinCatalog: builtinCatalog });
   registerSettingsRoutes(app, deps);
   registerWsRoutes(app, deps);
 

@@ -19,7 +19,7 @@ export interface MagpieConfig {
 export interface ConfigFile {
   host: string; port: number; password?: PasswordRecord; cookieSecret: string;
   piPath: string; dbPath: string; logDir: string; secureCookie: boolean;
-  piAgentDir: string; piInstallDir?: string; newSessionDefaults?: NewSessionDefaults | null;
+  piAgentDir: string; newSessionDefaults?: NewSessionDefaults | null;
   protectBackgroundWork?: boolean;
   magpie?: MagpieConfig | null;
   // 磁盘原值；回写配置时保留未声明的字段与未显式设置的默认值。
@@ -252,9 +252,6 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
     piAgentDir = expandHome(stringField(parsed, "piAgentDir", "", path), env);
   }
   if (!isAbsolute(piAgentDir)) throw invalid(path, "piAgentDir 必须是绝对路径或以 ~/ 开头");
-  const piInstallDir = parsed.piInstallDir === undefined
-    ? undefined
-    : expandHome(stringField(parsed, "piInstallDir", "", path), env);
 
   const newSessionDefaults = validateNewSessionDefaults(parsed.newSessionDefaults, path);
 
@@ -271,12 +268,13 @@ export function loadConfig(configPath?: string, options: LoadConfigOptions = {})
   const cookieSecret = validSecret ?? defaults.cookieSecret;
   const missingSecret = validSecret === undefined;
 
+  // 忽略旧版供应商目录配置，避免将其带入运行时配置。
+  delete parsed.piInstallDir;
   const config: ConfigFile = {
     ...defaults,
     ...(parsed as Partial<ConfigFile>),
     host, port, dbPath, logDir, piPath, secureCookie, cookieSecret, piAgentDir, protectBackgroundWork,
     magpie, magpieRaw: parsed.magpie,
-    ...(piInstallDir === undefined ? {} : { piInstallDir }),
     ...(newSessionDefaults === undefined ? {} : { newSessionDefaults }),
     ...(password ? { password } : {}),
   };
