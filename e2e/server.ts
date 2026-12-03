@@ -74,7 +74,7 @@ const scenario = {
     sessionFile: join(tempDir, "m-pi-e2e-session.jsonl"),
     leafId: null,
     sessionId: "e2e-session",
-    model: { id: "claude-sonnet-4", provider: "anthropic", name: "Claude Sonnet 4" },
+    model: { id: "claude-sonnet-4", provider: "anthropic", name: "Claude Sonnet 4", input: ["text", "image"] },
     thinkingLevel: "low",
     isStreaming: false,
     isCompacting: false,
@@ -96,9 +96,9 @@ const scenario = {
       repeat: true,
       response: {
         models: [
-          { provider: "anthropic", id: "claude-sonnet-4", name: "Claude Sonnet 4" },
-          { provider: "openai", id: "gpt-5", name: "GPT-5" },
-          { provider: "e2e-relay", id: "e2e-model", name: "E2E Model" },
+          { provider: "anthropic", id: "claude-sonnet-4", name: "Claude Sonnet 4", input: ["text", "image"] },
+          { provider: "openai", id: "gpt-5", name: "GPT-5", input: ["text", "image"] },
+          { provider: "e2e-relay", id: "e2e-model", name: "E2E Model", input: ["text", "image"] },
         ],
       },
     },
@@ -400,6 +400,47 @@ const scenario = {
       ],
     })),
     {
+      // 运行中排队用例的主任务：agent_start 后保持运行，收尾由文件屏障放行。
+      match: "prompt",
+      matchMessage: "排队主任务",
+      response: { disposition: "accepted" },
+      abortSettles: true,
+      releaseEvents: "queue-settle",
+      events: [
+        { type: "agent_start" },
+        { type: "message_start", message: { role: "assistant", content: [] } },
+        { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "主任务" } },
+      ],
+      delayedEvents: [
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "主任务运行中" }] } },
+        { type: "agent_settled" },
+      ],
+    },
+    {
+      // 排队消息出队后的应答；同一会话可重复出队。
+      match: "prompt",
+      matchMessage: "排队消息",
+      repeat: true,
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "排队消息已发送" }] } },
+        { type: "agent_settled" },
+      ],
+    },
+    {
+      match: "prompt",
+      requiresImages: true,
+      responseFirst: true,
+      response: { disposition: "started" },
+      events: [{ type: "agent_start" }],
+      releaseEvents: "image-settle",
+      delayedEvents: [
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "已收到图片" }] } },
+        { type: "agent_settled" },
+      ],
+    },
+    {
       match: "prompt",
       response: { disposition: "accepted" },
       events: [
@@ -539,7 +580,7 @@ app.get("/api/_e2e/drop-sockets", async () => {
 
 app.post<{ Params: { id: string; gate: string } }>("/api/_e2e/release/:id/:gate", async (request, reply) => {
   const { id, gate } = request.params;
-  if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume", "reconnect", "reconnect-final", "threshold", "threshold-next"].includes(gate)) return reply.code(400).send();
+  if (!/^[a-f0-9-]{36}$/.test(id) || !["scroll", "resume", "reconnect", "reconnect-final", "threshold", "threshold-next", "queue-settle", "image-settle"].includes(gate)) return reply.code(400).send();
   writeFileSync(join(fakeSessionDir, `${id}.jsonl.${gate}.release`), "");
   return { released: true };
 });

@@ -9,7 +9,7 @@ import {
   type TurnState,
 } from "../../shared/session.js";
 import type { PiLine } from "../rpc/client.js";
-import { readAssistantContent, readAssistantEnd } from "./content.js";
+import { readAssistantContent, readAssistantEnd, readImageBlocks } from "./content.js";
 import { findToolEntry, warnToolConflict } from "./tools.js";
 
 /** 活动 assistant 消息里的一个内容块，按 pi 的 contentIndex 存放。 */
@@ -54,6 +54,8 @@ interface StopRequest {
 interface TurnCandidate {
   userEntryId: string;
   text: string;
+  /** 这次 prompt 带的图片数；空文字时用于图片-only 归属匹配。 */
+  imageCount: number;
   /** 写出过同样用户文字的运行；多于一条时同样无法唯一归属。 */
   matchedTurnIds: string[];
   /** pi 已用 `started` 响应确认这次 prompt 启动了一轮运行。 */
@@ -191,6 +193,7 @@ export function beginTurnCandidate(state: SessionViewState, userEntry: ChatEntry
   state.turnCandidate = {
     userEntryId: userEntry.id,
     text: userEntry.text,
+    imageCount: userEntry.images?.length ?? 0,
     matchedTurnIds: [],
     started: false,
   };
@@ -319,13 +322,17 @@ function confirmStartedPrompt(state: SessionViewState): PatchOp[] {
 
 /**
  * pi 把用户消息写进对话：文本一致是证据之一，但 `handled` 的扩展命令也会写出同样文字，
- * 所以先暂存，等 prompt 结果到达再决定是否回填。
+ * 所以先暂存，等 prompt 结果到达再决定是否回填。图片-only 消息按「两边都只有图片」匹配。
  */
 function confirmUserMessage(state: SessionViewState, message: UnknownRecord): PatchOp[] {
   const candidate = state.turnCandidate;
   if (candidate === null) return [];
-  const incoming = text(message.content ?? message.text).trim();
-  if (incoming === "" || incoming !== candidate.text.trim()) return [];
+  const content = message.content ?? message.text;
+  const incoming = text(content).trim();
+  const incomingImages = readImageBlocks(content).length;
+  const textMatches = incoming !== "" && incoming === candidate.text.trim();
+  const imageOnlyMatches = incoming === "" && candidate.text.trim() === "" && candidate.imageCount > 0 && incomingImages > 0;
+  if (!textMatches && !imageOnlyMatches) return [];
   const turnId = state.currentTurnId;
   // 只统计本次 prompt 之后启动的运行：之前的运行即使写出同样文字也不参与归属。
   if (turnId === null || !state.candidateTurnIds.includes(turnId)) return [];
@@ -618,6 +625,8 @@ function reduceEvent(state: SessionViewState, name: string, data: UnknownRecord,
     case "entry_appended": {
       const appended = record(data.entry);
       if (appended === null || typeof appended.id !== "string") return [];
+      // 标准消息由 message_* 投影；附带持久 id 的通知不再生成重复气泡。
+      if (appended.type === "message" && record(appended.message)?.role === "user") return [];
       const role = typeof record(appended.message)?.role === "string"
         ? record(appended.message)!.role as string
         : typeof appended.role === "string" ? appended.role : "";

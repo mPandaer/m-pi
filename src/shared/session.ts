@@ -19,6 +19,21 @@ export type AssistantEnd = "tool" | "final" | "aborted" | "error";
 /** 工具调用生命周期；`unknown` 表示无法确认结果。 */
 export type ToolPhase = "declared" | "running" | "finished" | "unknown";
 
+/** 输入区支持的图片类型白名单，服务端与浏览器压缩共用。 */
+export type ImageMimeType = "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+
+/** 随 `prompt` 上行的图片：base64 编码，不含 `data:` 前缀。 */
+export interface ImageInput {
+  mimeType: ImageMimeType;
+  data: string;
+}
+
+/** 会话视图里的图片元数据：只带类型与解码后字节数，字节按需从 HTTP 路由取。 */
+export interface ChatEntryImage {
+  mimeType: ImageMimeType;
+  bytes: number;
+}
+
 export interface ChatEntry {
   id: string;
   type: ChatEntryType;
@@ -43,6 +58,12 @@ export interface ChatEntry {
   turnId?: string;
   /** 仅 `turn` 条目：本轮运行状态。 */
   turnState?: TurnState;
+  /** 已排队、尚未发送；由服务端队列投影，不是 pi 会话文件内容。 */
+  queued?: boolean;
+  /** 本条消息附带的图片元数据。 */
+  images?: ChatEntryImage[];
+  /** pi 会话文件里承载图片的条目 id；按需取图片字节时使用。 */
+  imageRef?: string;
 }
 
 export interface ExtensionRequest {
@@ -144,7 +165,7 @@ export type PatchOp =
   | { op: "entry.append"; id: string; field: "text" | "thinking"; offset: number; text: string }
   | { op: "entry.replace"; entry: ChatEntry }
   | { op: "entry.finalize"; entry: ChatEntry }
-  | { op: "entry.upsert"; entry: ChatEntry }
+  | { op: "entry.upsert"; entry: ChatEntry; queueFront?: true }
   | { op: "entry.remove"; id: string }
   | { op: "state.patch"; state: Partial<SessionState> }
   | { op: "commands.replace"; commands: CommandInfo[] }

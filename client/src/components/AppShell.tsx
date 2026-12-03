@@ -138,13 +138,14 @@ export function AppShell() {
     state.visibleId === null ? null : state.views.get(state.visibleId) ?? null,
   );
   const protocol = useSessionStore((state) => state.protocol);
-  const pendingPromptUnknown = useSessionStore((state) => state.pendingPromptUnknown);
   const connectSession = useSessionStore((state) => state.connect);
   const subscribeSession = useSessionStore((state) => state.subscribe);
   const disconnectSession = useSessionStore((state) => state.disconnect);
   const clearSessionError = useSessionStore((state) => state.clearError);
   const sendExtensionResponse = useSessionStore((state) => state.sendExtensionResponse);
   const sendMessage = useSessionStore((state) => state.sendMessage);
+  const withdrawQueued = useSessionStore((state) => state.withdrawQueued);
+  const promoteQueued = useSessionStore((state) => state.promoteQueued);
   const abort = useSessionStore((state) => state.abort);
   const runCommand = useSessionStore((state) => state.runCommand);
   const loadModelState = useSessionStore((state) => state.loadModelState);
@@ -560,12 +561,6 @@ export function AppShell() {
           </div>
         ) : null}
 
-        {pendingPromptUnknown ? (
-          <div role="status" className="bg-amber-950/70 px-4 py-2 text-sm text-amber-200">
-            发送状态未知，重连后以快照为准
-          </div>
-        ) : null}
-
         {listError !== null ? (
           <div
             role="alert"
@@ -680,8 +675,14 @@ export function AppShell() {
               error={view.state.error}
               commands={view.commands}
               onReconnect={() => reconnectSession(selectedSession.id)}
-              onSend={sendMessage}
+              onSend={(text, images, send, blobs) => (
+                useAppStore.getState().selectedSessionId === view.sessionId
+                && useSessionStore.getState().visibleId === view.sessionId
+                && sendMessage(text, images, send, blobs)
+              )}
               onStop={abort}
+              onPromote={promoteQueued}
+              onWithdraw={withdrawQueued}
               stopStatus={stopStatus}
               connected={viewReady}
               onRunCommand={runCommand}

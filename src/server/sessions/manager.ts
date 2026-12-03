@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { normalizeModelFields } from "../../shared/model.js";
+import { imageBase64Bytes } from "../../shared/images.js";
 import {
   mergeEntries,
   statusFromEvents,
@@ -10,6 +11,7 @@ import {
   type CommandInfo,
   type ContextUsage,
   type ExtensionRequest,
+  type ImageInput,
   type ModelOption,
   type ModelState,
   type PatchOp,
@@ -17,6 +19,7 @@ import {
   type SessionState,
   type SubagentInfo,
 } from "../../shared/session.js";
+import type { PromptSendMode } from "../../shared/ws.js";
 import { DEFAULT_SESSION_TITLE, isUnread, type SessionSummary } from "../../shared/types.js";
 import type { Config, NewSessionDefaults } from "../config.js";
 import type { Db } from "../db.js";
@@ -34,6 +37,9 @@ import {
   type PiProcess,
 } from "../rpc/process.js";
 import { matchStartupMessages, readHistory, readState, rebuildHistory } from "./history.js";
+import { readAssistantContent, readImageBlocks } from "./content.js";
+import { findPersistedUserImages } from "./image-store.js";
+import { PromptQueue, type QueuedPrompt } from "./queue.js";
 import {
   compact as compactSession,
   fetchCommandTable,
@@ -102,7 +108,16 @@ export interface SessionManager {
   markRead(sessionId: string): SessionSummary | null;
   /** 关闭超过上限或空闲太久的 pi 进程；测试可直接调用。 */
   sweepIdleSessions(): Promise<void>;
-  prompt(sessionId: string, text: string, clientMessageId?: string): Promise<void>;
+  prompt(
+    sessionId: string,
+    text: string,
+    clientMessageId?: string,
+    options?: { images?: ImageInput[]; send?: PromptSendMode; onAccepted?: () => void },
+  ): Promise<void>;
+  /** 撤回一条排队消息；条目不存在时抛错，成功返回文字与图片数。 */
+  withdrawQueued(sessionId: string, entryId: string): Promise<{ text: string; imageCount: number }>;
+  /** 立即发某条排队消息：运行中先停当前轮，空闲时直接发。 */
+  promoteQueued(sessionId: string, entryId: string): Promise<void>;
   abort(sessionId: string): Promise<void>;
   rename(sessionId: string, title: string): Promise<SessionSummary>;
   respondToExtension(sessionId: string, requestId: string, response: unknown): Promise<void>;
@@ -153,7 +168,16 @@ interface RpcSession {
   dirty: boolean;
   awaitingPromptResponse: boolean;
   promptRequestId?: number;
+  imagePrompt?: { entryId: string; text: string; mimeTypes: string[]; sentAt: number };
   hasReloadHelper: boolean;
+  /** 会话运行中排队的消息；只做数据持有，视图里的排队条目是它的投影。 */
+  queue: PromptQueue;
+  /** 立即发指定条目的优先级；出队时优先取它。 */
+  promoteId?: string;
+  /** 等待或持有 prompt lock 的出队任务，同时只允许一个。 */
+  draining?: boolean;
+  /** 失败条目及其提示保留到用户恢复出队，跨 pi 进程重开。 */
+  queuePause?: { entryId: string; error: string };
   /** 最近一次成功解析的上下文占用；从未取到时不设置。 */
   contextUsage?: ContextUsage | null;
   subagents?: SubagentInfo[];
@@ -370,7 +394,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       lastActivityAt: row?.lastActivityAt ?? session.createdAt,
       lastCompletedAt: row?.lastCompletedAt ?? null,
       lastReadAt: row?.lastReadAt ?? null,
-      error: view.error,
+      error: session.queuePause?.error ?? view.error,
       needsAction: view.pendingExtensions.length > 0,
       contextUsage: session.contextUsage ?? null,
       subagents: session.subagents ?? [],
@@ -488,6 +512,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       state, commands, lastCommandsKey: JSON.stringify(commands),
       lastUsedAt: now(), activityVersion: 0,
       dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
+      queue: new PromptQueue(),
     };
     session.view.error = row.lastError;
     return session;
@@ -533,7 +558,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       sessionId: session.id,
       revision: session.revision,
       state: snapshotState(session),
-      entries: view.entries,
+      entries: [...view.entries.filter((entry) => !entry.queued), ...view.entries.filter((entry) => entry.queued)],
       pendingExtensions: view.pendingExtensions,
       commands: session.commands,
     });
@@ -545,6 +570,41 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     } catch {
       return { kind: "parse-error", raw: line };
     }
+  };
+
+  const reconcilePromptImages = (session: RpcSession, value: unknown): void => {
+    const candidate = session.imagePrompt;
+    const message = record(value);
+    if (candidate === undefined || session.view.currentTurnId === null || message?.role !== "user"
+      || typeof message.timestamp !== "number" || !Number.isFinite(message.timestamp) || message.timestamp < candidate.sentAt) return;
+    const content = message.content;
+    const metadata = readImageBlocks(content);
+    if (readAssistantContent(content).text.trim() !== candidate.text.trim()
+      || metadata.length !== candidate.mimeTypes.length
+      || metadata.some((image, index) => image.mimeType !== candidate.mimeTypes[index])) return;
+    session.imagePrompt = undefined;
+    const observed = { timestamp: message.timestamp, content };
+    const { view, proc } = session;
+    void (async () => {
+      // message_end precedes the append, and the first prompt may still be registering its file.
+      let persisted: Awaited<ReturnType<typeof findPersistedUserImages>> = null;
+      for (const delay of [0, 25, 100, 250]) {
+        if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay).unref());
+        if (sessions.get(session.id) !== session || session.view !== view || session.proc !== proc) return;
+        const file = getSession(db, session.id)?.sessionFile;
+        if (file === undefined || file === null) continue;
+        persisted ??= await findPersistedUserImages(file, observed);
+        if (persisted === null) continue;
+        if (sessions.get(session.id) !== session || session.view !== view || session.proc !== proc
+          || getSession(db, session.id)?.sessionFile !== file) return;
+        const entry = view.entries.find(({ id }) => id === candidate.entryId);
+        if (entry === undefined || entry.queued) return;
+        Object.assign(entry, persisted);
+        session.pendingOps.push({ op: "entry.upsert", entry: { ...entry } });
+        emitOps(session, true);
+        return;
+      }
+    })().catch(() => { /* 保留图片占位，历史重建仍可恢复。 */ });
   };
 
   const handleLine = (session: RpcSession, decoded: PiLine, startup?: StartupMatch): void => {
@@ -571,6 +631,9 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       return;
     }
 
+    if (startup === undefined && decoded.kind === "event" && decoded.name === "message_end") {
+      reconcilePromptImages(session, decoded.data.message);
+    }
     const { view } = session;
     const errorBefore = view.error;
     const ops = reducePiLine(view, decoded, startup);
@@ -599,6 +662,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         }
         immediate = true;
       } else if (decoded.name === "agent_settled") {
+        session.imagePrompt = undefined;
+        if (view.turnCandidate?.started) dropTurnCandidate(view);
         touch(session);
         if (getSession(db, session.id) !== null) {
           updateSession(db, session.id, { running: false, lastCompletedAt: timestamp() });
@@ -627,9 +692,11 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       emitOps(session, true);
       // 先推 view 再推列表变更，保证订阅中的前端先拿到新状态。
       if (sessionsChanged && !session.replayingStartup) emitSessionsChanged();
+      if (session.view.currentTurnId === null) scheduleQueueDrain(session);
       return;
     }
     if (ops.length > 0) session.dirty = true;
+    if (session.view.currentTurnId === null) scheduleQueueDrain(session);
   };
 
   const handleExit = (session: RpcSession, code: number | null, signal: NodeJS.Signals | null): void => {
@@ -637,6 +704,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     session.stopWait?.();
     session.stopWait = undefined;
     session.subagents = [];
+    if (session.view.turnCandidate?.started) dropTurnCandidate(session.view);
     // 进程退出时保留正在生成的半截正文。
     session.pendingOps.push(...finalizePending(session.view, true));
     stopFlusher(session);
@@ -671,6 +739,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       emitSessionsChanged();
     }
     if (session.pendingOps.length > 0) emitOps(session, true);
+    scheduleQueueDrain(session);
   };
 
   const closeReasons = new WeakMap<PiProcess, CloseReason>();
@@ -710,7 +779,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       },
       onRequest: (id, type) => {
         if (!titleOnly) touch(session);
-        if (type === "prompt") session.promptRequestId = id;
+        if (type === "prompt" && session.awaitingPromptResponse) session.promptRequestId = id;
       },
       onExit: (code, signal) => {
         if (session.proc !== proc) return;
@@ -858,6 +927,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           session.replayingStartup = false;
         }
         applyCommandTable(session, commandTable);
+        // 排队条目不在 pi 历史里：重建后把它们重新投影回视图，否则排队气泡会在重开进程后消失。
+        for (const item of session.queue.list()) {
+          upsertViewEntry(session, queuedViewEntry(item));
+        }
         commitRebuild(session);
         emit({ type: "view-rebuilt", sessionId: id });
         if (staged.length > 0) emitSessionsChanged();
@@ -1037,12 +1110,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
   const finishClose = (session: RpcSession, proc: PiProcess | undefined): void => {
     if (session.proc !== proc || (proc !== undefined && !proc.exited)) return;
     session.proc = undefined;
+    session.imagePrompt = undefined;
     session.closing = false;
     session.closeAbandoned = false;
     session.subagents = [];
     stopFlusher(session);
     if (proc !== undefined && closeReasons.get(proc) === "rename_finished") return;
     // 关闭窗口里扩展仍可能启动一轮运行。只有实际退出后才发布轮次终态。
+    dropTurnCandidate(session.view);
     settleRunningState(session);
     session.pendingOps.push(
       ...finalizePending(session.view, true),
@@ -1056,6 +1131,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       emitOps(session, true);
     }
     session.evictOnExit = false;
+    // 退出事件可能在 closing 期间到达；清理完毕后重新检查出队条件。
+    scheduleQueueDrain(session);
   };
 
   const closeProcess = (session: RpcSession, request: CloseRequest): Promise<void> => {
@@ -1116,6 +1193,254 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     if (session.proc !== undefined) await closeProcess(session, request);
   };
 
+  /** 排队消息在视图里的投影：只带图片元数据，不带 base64 字节。 */
+  const queuedViewEntry = (item: QueuedPrompt): ChatEntry => {
+    const viewImages = item.images === undefined ? undefined
+      : item.images.map(({ mimeType, data }) => ({ mimeType, bytes: imageBase64Bytes(data) }));
+    return {
+      id: item.entryId,
+      type: "user",
+      text: item.text,
+      queued: true,
+      ...(viewImages === undefined || viewImages.length === 0 ? {} : { images: viewImages }),
+    };
+  };
+
+  const upsertViewEntry = (session: RpcSession, entry: ChatEntry): void => {
+    const index = session.view.entries.findIndex((existing) => existing.id === entry.id);
+    if (index === -1) session.view.entries.push(entry);
+    else session.view.entries[index] = entry;
+  };
+
+  /** 把运行中收到的消息写进队列，并把带 `queued: true` 的条目投影进视图。 */
+  const enqueuePrompt = (
+    session: RpcSession,
+    text: string,
+    clientMessageId: string | undefined,
+    images: ImageInput[] | undefined,
+  ): string => {
+    if (text.trim() === "" && (images === undefined || images.length === 0)) {
+      throw new Error("消息为空");
+    }
+    const entryId = clientMessageId !== undefined ? `user-${clientMessageId}` : `user-${randomUUID()}`;
+    const item: QueuedPrompt = { entryId, text, images };
+    const result = session.queue.enqueue(item);
+    if (!result.ok) {
+      throw new Error(result.reason === "full" ? "本轮已排 5 条，等一条发完再加" : "这条消息已在队列里");
+    }
+    const entry = queuedViewEntry(item);
+    upsertViewEntry(session, entry);
+    session.pendingOps.push({ op: "entry.upsert", entry: { ...entry } });
+    emitOps(session, true);
+    return entryId;
+  };
+
+  const checkImageCapability = async (session: RpcSession, images: ImageInput[] | undefined): Promise<void> => {
+    if (!images?.length) return;
+    const proc = session.proc;
+    if (proc === undefined || proc.exited || session.closing) throw new RpcClientClosedError();
+    const state = record(await proc.client.send<unknown>("get_state"));
+    if (session.proc !== proc || proc.exited || session.closing) throw new RpcClientClosedError();
+    const input = record(state?.model)?.input;
+    if (Array.isArray(input) && !input.includes("image")) throw new Error("当前模型不支持图片");
+  };
+
+  /** pi 的成功回执是出队提交点。标题和元数据单独更新。 */
+  const dispatchPrompt = async (
+    session: RpcSession,
+    entryId: string,
+    text: string,
+    images: ImageInput[] | undefined,
+  ): Promise<PiProcess> => {
+    const proc = session.proc;
+    if (proc === undefined || proc.exited || session.closing) {
+      throw new RpcClientClosedError();
+    }
+    const entry = session.view.entries.find((item) => item.id === entryId);
+    if (entry === undefined) throw new Error("排队消息不存在");
+    session.awaitingPromptResponse = true;
+    session.view.sawAssistantDelta = false;
+    beginTurnCandidate(session.view, entry);
+    try {
+      emitOps(session, true);
+      session.imagePrompt = images?.length ? {
+        entryId, text, mimeTypes: images.map(({ mimeType }) => mimeType), sentAt: Date.now(),
+      } : undefined;
+      await proc.client.send("prompt", {
+        message: text,
+        ...(images === undefined ? {} : {
+          images: images.map(({ mimeType, data }) => ({ type: "image", data, mimeType })),
+        }),
+      });
+    } catch (error) {
+      session.imagePrompt = undefined;
+      dropTurnCandidate(session.view);
+      throw error;
+    } finally {
+      session.awaitingPromptResponse = false;
+      session.promptRequestId = undefined;
+    }
+    return proc;
+  };
+
+  const persistAcceptedPrompt = async (session: RpcSession, proc: PiProcess, text: string): Promise<void> => {
+    // 会话删除或替换后，迟到的 prompt 回复不能重新写入元数据。
+    if (sessions.get(session.id) !== session || removingSessions.has(session.id)
+      || removingProjects.has(session.projectPath)) return;
+
+    const title = truncateTitle(
+      session.title === DEFAULT_SESSION_TITLE
+        ? (text.trim() === "" ? "图片消息" : text)
+        : session.title,
+    );
+
+    const at = timestamp();
+    if (getSession(db, session.id) === null) {
+      // create 时 get_state 可能还没有 sessionFile；接受首条消息后再取一次。
+      let sessionFile = session.sessionFile;
+      if (sessionFile === null) {
+        sessionFile = (await readState(proc.client)).sessionFile;
+        session.sessionFile = sessionFile;
+      }
+      if (sessionFile === null) throw new Error(`会话缺少 pi 会话文件：${session.id}`);
+      insertSession(db, {
+        id: session.id, sessionFile, projectPath: session.projectPath,
+        title, createdAt: session.createdAt, lastActivityAt: at,
+        running: session.view.sawAgentStart && !session.view.sawAgentSettled,
+        // 首条 prompt 可能在落库前就失败；把 view 上的错误一并写入。
+        lastError: session.view.error,
+      });
+      emitSessionsChanged();
+      try {
+        await proc.client.send("set_session_name", { name: title });
+        updateSession(db, session.id, { titleSyncPending: false });
+      } catch {
+        updateSession(db, session.id, { titleSyncPending: true });
+      }
+    } else {
+      updateSession(db, session.id, { lastActivityAt: at });
+    }
+    // 标题/落库变化需要同步到视图；下一轮对话的 state 以此为准。
+    emitOps(session, true);
+  };
+
+  // `started` 先于 `agent_start` 到达时，候选条目仍在等待归属，视图上的轮次尚未建立。
+  const hasActiveTurn = (session: RpcSession): boolean =>
+    session.view.currentTurnId !== null || session.view.turnCandidate?.started === true;
+
+  const canDrain = (session: RpcSession): boolean =>
+    session.queue.size > 0 && session.queuePause === undefined && !hasActiveTurn(session)
+    && !session.closing && !session.replayingStartup && !shuttingDown && sessions.get(session.id) === session
+    && !removingSessions.has(session.id) && !removingProjects.has(session.projectPath);
+
+  /** 本轮收尾后取队首（或定向条目）发出。 */
+  const drainQueue = async (session: RpcSession): Promise<void> => {
+    await withPromptLock(session.id, async () => {
+      if (!canDrain(session)) return;
+      const selected = (session.promoteId === undefined ? undefined : session.queue.get(session.promoteId))
+        ?? session.queue.list()[0];
+      if (selected === undefined) return;
+      try {
+        // 重开会重建视图，此时条目仍在队列里，会被重新投影回视图。
+        await ensureRunning(session.id);
+      } catch (error) {
+        session.queuePause = { entryId: selected.entryId, error: errorMessage(error) };
+        emitOps(session, true);
+        return;
+      }
+      // 重建会回放启动事件。只有重开后仍空闲才允许发送。
+      const checkedProc = session.proc;
+      if (!canDrain(session) || checkedProc === undefined || checkedProc.exited) return;
+      try {
+        await checkImageCapability(session, selected.images);
+      } catch (error) {
+        // 尚未投递 prompt。进程更替后可安全重试，仍存活的进程若 RPC 已关闭则暂停。
+        if (session.closing || session.proc !== checkedProc || checkedProc.exited) return;
+        session.queuePause = { entryId: selected.entryId, error: errorMessage(error) };
+        emitOps(session, true);
+        return;
+      }
+      if (!canDrain(session) || session.proc !== checkedProc || checkedProc.exited) return;
+      const item = session.queue.take(selected.entryId);
+      if (item === undefined) return;
+      session.promoteId = undefined;
+      const entry = session.view.entries.find((candidate) => candidate.id === item.entryId);
+      if (entry !== undefined) {
+        session.view.entries = session.view.entries.filter(({ id }) => id !== entry.id);
+        delete entry.queued;
+        session.view.entries.push(entry);
+        session.pendingOps.push({ op: "entry.upsert", entry: { ...entry } });
+      }
+
+      let proc: PiProcess;
+      try {
+        proc = await dispatchPrompt(session, item.entryId, item.text, item.images);
+      } catch (error) {
+        session.queuePause = {
+          entryId: item.entryId,
+          error: error instanceof RpcClientClosedError ? "排队消息发送状态未知" : errorMessage(error),
+        };
+        session.queue.requeueFront(item);
+        const waiting = session.queue.list().map(queuedViewEntry);
+        session.view.entries = session.view.entries.filter((entry) => entry.id !== item.entryId && !entry.queued);
+        session.view.entries.push(...waiting);
+        session.pendingOps.push({ op: "entry.upsert", entry: { ...waiting[0]! }, queueFront: true });
+        emitOps(session, true);
+        return;
+      }
+      try {
+        await persistAcceptedPrompt(session, proc, item.text);
+      } catch (error) {
+        session.view.error = errorMessage(error);
+        emitOps(session, true);
+      }
+    });
+  };
+
+  /** 出队必须排到下一拍：不能与正在收尾的事件流互相等待，也不能在 reducer 里同步调用。 */
+  const scheduleQueueDrain = (session: RpcSession): void => {
+    if (session.draining || !canDrain(session)) return;
+    session.draining = true;
+    setTimeout(() => {
+      void drainQueue(session).catch((error: unknown) => {
+        console.error("pi 会话排队出队失败", error);
+      }).finally(() => {
+        session.draining = false;
+        // handled 或很快结束的轮次可能在持锁时已空闲，补一次检查。canDrain 会拦住已暂停的队列。
+        scheduleQueueDrain(session);
+      });
+    }, 0);
+  };
+
+  const withdrawQueued = async (sessionId: string, entryId: string): Promise<{ text: string; imageCount: number }> =>
+    withPromptLock(sessionId, async () => {
+      const session = requireSession(sessionId);
+      const item = session.queue.remove(entryId);
+      if (item === undefined) throw new Error("排队消息不存在");
+      if (session.promoteId === entryId) session.promoteId = undefined;
+      const resumesDrain = session.queuePause?.entryId === entryId;
+      if (resumesDrain) session.queuePause = undefined;
+      session.view.entries = session.view.entries.filter((entry) => entry.id !== entryId);
+      session.pendingOps.push({ op: "entry.remove", id: entryId });
+      emitOps(session, true);
+      if (resumesDrain) scheduleQueueDrain(session);
+      return { text: item.text, imageCount: item.images?.length ?? 0 };
+    });
+
+  const promoteQueued = async (sessionId: string, entryId: string): Promise<void> =>
+    withPromptLock(sessionId, async () => {
+      const session = requireSession(sessionId);
+      if (session.queue.get(entryId) === undefined) throw new Error("排队消息不存在");
+      session.promoteId = entryId;
+      session.queuePause = undefined;
+      if (hasActiveTurn(session)) {
+        // 运行中：先停掉当前轮，收尾后优先发这一条。
+        await closeAfterOpening(session, { reason: "user_stop" });
+      } else {
+        scheduleQueueDrain(session);
+      }
+    });
+
   const stopSettleMs = options.stopSettleMs ?? EXIT_GRACE_MS;
   const exitGraceMs = options.exitGraceMs ?? EXIT_GRACE_MS;
   const maxOpenProcesses = options.maxOpenProcesses ?? 8;
@@ -1129,6 +1454,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       && !session.closing && !session.closingProcess && !session.opening
       && !(session.view.sawAgentStart && !session.view.sawAgentSettled)
       && !session.view.pendingExtensions.length && !promptTail.has(session.id) && !proc.client.hasPendingCommands
+      && session.queue.size === 0
       && !removingSessions.has(session.id) && !removingProjects.has(session.projectPath) && !shuttingDown;
     const countOpen = () => [...sessions.values()].filter((session) => session.proc && !session.proc.exited).length;
     const idleStart = (session: RpcSession, proc: PiProcess) =>
@@ -1195,6 +1521,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         state, commands, lastCommandsKey: JSON.stringify(commands),
         lastUsedAt: now(), activityVersion: 0,
         dirty: false, pendingOps: [], awaitingPromptResponse: false, hasReloadHelper: false,
+        queue: new PromptQueue(),
       };
       assertAvailable(id, input.projectPath);
       sessions.set(id, session);
@@ -1278,76 +1605,106 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       return updated;
     },
 
-    async prompt(sessionId, text, clientMessageId) {
-      // 同一会话串行发送并落库，避免两个并发 prompt 同时插入元数据。
+    async prompt(sessionId, text, clientMessageId, options) {
+      // 同一会话串行发送/入队并落库，避免并发操作交叉写元数据。
       return withPromptLock(sessionId, async () => {
         const session = await ensureRunning(sessionId);
+        const trimmed = text.trimStart();
+        const token = /^\S+/.exec(trimmed)?.[0];
+        const command = token?.startsWith("/") ? session.commands.find((item) =>
+          item.name === token || item.aliases?.includes(token)) : undefined;
+        if (command?.disabledReason !== undefined) throw new Error(command.disabledReason);
+        const extension = command?.source === "extension" ? command : undefined;
+        const images = extension === undefined ? options?.images : undefined;
+        const send = options?.send ?? "auto";
+        await checkImageCapability(session, images);
+        const running = hasActiveTurn(session);
+
+        // 运行中默认排队；direct 才是「停掉当前轮立刻发这一条」。
+        if (extension === undefined && (running || canDrain(session))) {
+          const entryId = enqueuePrompt(session, text, clientMessageId, images);
+          options?.onAccepted?.();
+          if (send !== "direct") {
+            scheduleQueueDrain(session);
+            return;
+          }
+          session.promoteId = entryId;
+          session.queuePause = undefined;
+          if (!running) {
+            scheduleQueueDrain(session);
+            return;
+          }
+          try {
+            await closeAfterOpening(session, { reason: "user_stop" });
+          } catch (error) {
+            // 消息已经入队。停止失败只写入会话视图，不撤销接受回执。
+            session.view.error = errorMessage(error);
+            emitOps(session, true);
+            throw error;
+          }
+          return;
+        }
+
+        // 空闲路径：立即发（含 send === "direct"/"queue" 空闲时等价于立即发）。
         const proc = session.proc;
         if (proc === undefined || proc.exited || session.closing) {
           throw new Error(`会话无法发送消息：${sessionId}`);
         }
-        session.awaitingPromptResponse = true;
-        session.view.sawAssistantDelta = false;
+        const viewImages = images === undefined ? undefined
+          : images.map(({ mimeType, data }) => ({ mimeType, bytes: imageBase64Bytes(data) }));
         // 用户消息必须在发送给 pi 之前进入视图：否则 assistant 事件先到会把回复排到用户消息前面。
+        const entryId = clientMessageId !== undefined ? `user-${clientMessageId}` : `user-${randomUUID()}`;
         const userEntry: ChatEntry = {
-          id: clientMessageId !== undefined ? `user-${clientMessageId}` : `user-${randomUUID()}`,
+          id: entryId,
           type: "user",
           text,
+          ...(viewImages === undefined || viewImages.length === 0 ? {} : { images: viewImages }),
         };
         session.view.entries = mergeEntries(session.view.entries, [userEntry]);
         session.pendingOps.push({ op: "entry.upsert", entry: { ...userEntry } });
-        beginTurnCandidate(session.view, userEntry);
-        emitOps(session, true);
+        let acceptedBy: PiProcess;
         try {
-          await proc.client.send("prompt", { message: text });
+          if (extension === undefined) {
+            acceptedBy = await dispatchPrompt(session, entryId, text, images);
+          } else {
+            // 此 RPC 的成功或失败都不参与普通 prompt 的轮次归属。
+            emitOps(session, true);
+            const result = await proc.client.send<{ disposition?: string }>("prompt", {
+              message: `${extension.name}${trimmed.slice(token!.length)}`,
+            });
+            if (result?.disposition === "handled" && session.proc === proc) {
+              const entry: ChatEntry = { id: `system-${randomUUID()}`, type: "system", text: "命令已处理" };
+              upsertViewEntry(session, entry);
+              session.pendingOps.push({ op: "entry.upsert", entry });
+              emitOps(session, true);
+            }
+            acceptedBy = proc;
+          }
         } catch (error) {
-          session.awaitingPromptResponse = false;
-          session.promptRequestId = undefined;
-          // 这次 prompt 没有启动运行：乐观气泡不归属任何轮次。
-          dropTurnCandidate(session.view);
-          // 主动 abort/关闭会关掉 RPC 客户端；这次拒绝不是 pi 返回的错误。
+          // 主动关闭且 pi 未回执时，保留原调用语义，不确认发送。
           if (session.closing && error instanceof RpcClientClosedError) return;
           session.view.error = errorMessage(error);
           emitOps(session, true);
           throw error;
         }
-        session.awaitingPromptResponse = false;
-        session.promptRequestId = undefined;
-        // 会话删除或替换后，迟到的 prompt 回复不能重新写入元数据。
-        if (sessions.get(sessionId) !== session || removingSessions.has(sessionId)
-          || removingProjects.has(session.projectPath)) return;
-
-        const title = truncateTitle(session.title === DEFAULT_SESSION_TITLE ? text : session.title);
-
-        const at = timestamp();
-        if (getSession(db, sessionId) === null) {
-          // create 时 get_state 可能还没有 sessionFile；接受首条消息后再取一次。
-          let sessionFile = session.sessionFile;
-          if (sessionFile === null) {
-            sessionFile = (await readState(proc.client)).sessionFile;
-            session.sessionFile = sessionFile;
-          }
-          if (sessionFile === null) throw new Error(`会话缺少 pi 会话文件：${sessionId}`);
-          insertSession(db, {
-            id: sessionId, sessionFile, projectPath: session.projectPath,
-            title, createdAt: session.createdAt, lastActivityAt: at,
-            running: session.view.sawAgentStart && !session.view.sawAgentSettled,
-            // 首条 prompt 可能在落库前就失败；把 view 上的错误一并写入。
-            lastError: session.view.error,
-          });
-          emitSessionsChanged();
-          try {
-            await proc.client.send("set_session_name", { name: title });
-            updateSession(db, sessionId, { titleSyncPending: false });
-          } catch {
-            updateSession(db, sessionId, { titleSyncPending: true });
-          }
-        } else {
-          updateSession(db, sessionId, { lastActivityAt: at });
+        options?.onAccepted?.();
+        try {
+          await persistAcceptedPrompt(session, acceptedBy, text);
+        } catch (error) {
+          // pi 已接受，不撤销确认；元数据错误仍需在会话视图里可见。
+          session.view.error = errorMessage(error);
+          emitOps(session, true);
+          throw error;
         }
-        // 标题/落库变化需要同步到视图；下一轮对话的 state 以此为准。
-        emitOps(session, true);
       });
+    },
+
+    async withdrawQueued(sessionId, entryId) {
+      return withdrawQueued(sessionId, entryId);
+    },
+
+    async promoteQueued(sessionId, entryId) {
+      return promoteQueued(sessionId, entryId);
     },
 
     async abort(sessionId) {
@@ -1522,12 +1879,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     },
 
     async setModel(sessionId, provider, modelId) {
-      const session = await ensureRunning(sessionId);
-      const proc = session.proc;
-      if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
-      await requestSetModel(proc.client, provider, modelId);
-      emitOps(session, true);
-      void refreshContextUsage(session);
+      await withPromptLock(sessionId, async () => {
+        const session = await ensureRunning(sessionId);
+        const proc = session.proc;
+        if (proc === undefined || proc.exited) throw new Error(`会话未运行：${sessionId}`);
+        await requestSetModel(proc.client, provider, modelId);
+        emitOps(session, true);
+        void refreshContextUsage(session);
+      });
     },
 
     async setThinkingLevel(sessionId, level) {

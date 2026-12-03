@@ -508,3 +508,55 @@ it("历史重建按轮次隔离同 ID 工具，各自保留参数、结果与行
   })));
   expect(new Set(tools.map(({ id }) => id)).size).toBe(2);
 });
+
+it("用户消息里的图片块抽成元数据，文字只保留文本块", () => {
+  const chat = entriesToChat([
+    {
+      id: "u1",
+      parentId: null,
+      type: "message",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "看下这个报错" },
+          { type: "image", mimeType: "image/png", data: "AAAA" },
+        ],
+      },
+    },
+  ]);
+  expect(chat[0]).toMatchObject({
+    id: "u1",
+    type: "user",
+    text: "看下这个报错",
+    images: [{ mimeType: "image/png", bytes: 3 }],
+    imageRef: "u1",
+  });
+  expect(chat[0]?.imageRef).toBe("u1");
+});
+
+it("只有图片的用户消息 text 为空字符串", () => {
+  const chat = entriesToChat([
+    {
+      id: "u2",
+      parentId: null,
+      type: "message",
+      message: { role: "user", content: [{ type: "image", mimeType: "image/jpeg", data: "AAAA" }] },
+    },
+  ]);
+  expect(chat[0]?.text).toBe("");
+  expect(chat[0]?.images).toEqual([{ mimeType: "image/jpeg", bytes: 3 }]);
+});
+
+it("custom_message 的图片块同样抽出，但 edit 类工具结果不受影响", () => {
+  const chat = entriesToChat([
+    {
+      id: "c1",
+      parentId: null,
+      type: "custom_message",
+      customType: "m-pi:note",
+      display: true,
+      content: [{ type: "text", text: "hi" }, { type: "image", mimeType: "image/webp", data: "AAAA" }],
+    },
+  ]);
+  expect(chat[0]?.images).toEqual([{ mimeType: "image/webp", bytes: 3 }]);
+});

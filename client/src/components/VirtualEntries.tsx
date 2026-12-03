@@ -2,7 +2,7 @@ import { elementScroll, useVirtualizer, type VirtualItem } from "@tanstack/react
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { RefObject } from "react";
 import type { ChatRow } from "../lib/chat-rows.js";
-import { ChatRowView } from "./ChatEntryView.js";
+import { ChatRowView, type ChatRowViewProps } from "./ChatEntryView.js";
 
 /** 超过该条数启用虚拟滚动；门槛按原始条目规模判断，不随折叠变化。 */
 export const VIRTUAL_THRESHOLD = 200;
@@ -18,6 +18,7 @@ export interface VirtualEntriesController {
 export interface VirtualEntriesProps {
   /** 与普通列表相同的投影行。 */
   rows: ChatRow[];
+  sessionId: string;
   expanded: ReadonlySet<string>;
   onToggle(id: string, open: boolean): void;
   /** ChatView 的滚动容器，虚拟列表与自动贴底共用。 */
@@ -28,14 +29,20 @@ export interface VirtualEntriesProps {
   /** 外层按行 id 请求挂载时使用。 */
   controllerRef?: RefObject<VirtualEntriesController | null>;
   onOpenPath?: (path: string) => void;
+  onOpenImage?: ChatRowViewProps["onOpenImage"];
   /** 实测行高、位置或行结构变化时通知调用方校正。 */
   onContentResize?: () => void;
   /** 仅窗口成员变化，用于完成待挂载锚点。 */
   onWindowChange?: () => void;
+  /** 立即发送一条排队消息。 */
+  onPromote?: (entryId: string) => void;
+  /** 撤回一条排队消息。 */
+  onWithdraw?: (entryId: string) => void;
 }
 
 export function VirtualEntries({
   rows,
+  sessionId,
   expanded,
   onToggle,
   scrollRef,
@@ -43,8 +50,11 @@ export function VirtualEntries({
   isTouchScrolling,
   controllerRef,
   onOpenPath,
+  onOpenImage,
   onContentResize,
   onWindowChange,
+  onPromote,
+  onWithdraw,
 }: VirtualEntriesProps) {
   const seeded = useRef(initialMeasurements !== undefined);
   const virtualizer = useVirtualizer({
@@ -141,9 +151,13 @@ export function VirtualEntries({
           >
             <ChatRowView
               row={row}
+              sessionId={sessionId}
               expanded={expanded}
               onToggle={onToggle}
               {...(onOpenPath === undefined ? {} : { onOpenPath })}
+              {...(onOpenImage === undefined ? {} : { onOpenImage })}
+              {...(onPromote === undefined ? {} : { onPromote })}
+              {...(onWithdraw === undefined ? {} : { onWithdraw })}
             />
           </div>
         );

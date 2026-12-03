@@ -47,8 +47,17 @@ function entryIdOf(op: PatchOp): string | null {
   }
 }
 
+/** 投影 pi 图片块，保留其位置和 MIME，不发送数据。 */
+export function stripImageBytes(_key: string, value: unknown): unknown {
+  const block = record(value);
+  if (block?.type === "image" && typeof block.data === "string") {
+    return { type: "image", mimeType: block.mimeType };
+  }
+  return value;
+}
+
 function measure(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value), "utf8");
+  return Buffer.byteLength(JSON.stringify(value, stripImageBytes), "utf8");
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -246,7 +255,14 @@ export class OutboundQueue {
         const index = pending.ops.findIndex(
           (item) => item.op !== "entry.append" && entryIdOf(item) === id,
         );
-        if (index >= 0) pending.ops[index] = normalized;
+        const prior = pending.ops[index];
+        // 派发和回滚都会改变位置，合并时按移动发生的顺序发布。
+        const moved = (op.op === "entry.upsert" && op.queueFront)
+          || (prior !== undefined && "entry" in prior && prior.entry.queued && !entry.queued);
+        if (index >= 0 && moved) {
+          pending.ops.splice(index, 1);
+          pending.ops.push(normalized);
+        } else if (index >= 0) pending.ops[index] = normalized;
         else pending.ops.push(normalized);
         return;
       }

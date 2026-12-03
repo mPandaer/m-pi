@@ -11,6 +11,7 @@ import { registerAuthRoutes } from "./routes/auth.js";
 import { registerFsRoutes } from "./routes/fs.js";
 import { registerMagpieRoutes } from "./routes/magpie.js";
 import { registerProjectRoutes } from "./routes/projects.js";
+import { registerSessionImageRoutes } from "./routes/session-images.js";
 import { registerSessionRoutes } from "./routes/sessions.js";
 import { registerSettingsRoutes } from "./routes/settings.js";
 import type { SessionManager } from "./sessions/manager.js";
@@ -34,7 +35,7 @@ const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data:",
+  "img-src 'self' data: blob:",
   "connect-src 'self'",
   "base-uri 'none'",
   "form-action 'self'",
@@ -119,6 +120,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerMagpieRoutes(app, deps);
   registerProjectRoutes(app, deps);
   registerSessionRoutes(app, { config: deps.config, db: deps.db, manager: deps.manager });
+  registerSessionImageRoutes(app, { db: deps.db });
   registerSettingsRoutes(app, deps);
   registerWsRoutes(app, deps);
 

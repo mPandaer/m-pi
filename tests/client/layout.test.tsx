@@ -112,7 +112,6 @@ beforeEach(() => {
     connection: "connecting",
     protocol: "connecting",
     error: null,
-    pendingPromptUnknown: false,
     commandResult: null,
   });
   loadLists = vi.spyOn(useAppStore.getState(), "loadLists").mockResolvedValue(undefined);
@@ -194,7 +193,7 @@ it("标签页被接管时不再播报子代理，仍保留对话", async () => {
   const socket = FakeWebSocket.instances[0]!;
   act(() => {
     socket.onopen?.();
-    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", protocolVersion: 2, ...snapshot }) });
+    socket.onmessage?.({ data: JSON.stringify({ type: "snapshot", protocolVersion: 3, ...snapshot }) });
   });
   const announcement = () => screen.queryByRole("status", { name: "1 个子代理运行中：explorer" });
   await waitFor(() => expect(announcement()).toBeInTheDocument());

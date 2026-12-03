@@ -3,17 +3,19 @@ import type WebSocket from "ws";
 import type { RawData } from "ws";
 import type {
   AppCommandAction,
+  ImageInput,
   PatchOp,
   SessionSnapshot,
   SessionState,
 } from "../../shared/session.js";
-import { PROTOCOL_VERSION, type ServerMessage } from "../../shared/ws.js";
+import { validateImageInputs } from "../../shared/images.js";
+import { PROTOCOL_VERSION, type PromptSendMode, type ServerMessage } from "../../shared/ws.js";
 import type { AppDeps } from "../app.js";
 import { SESSION_COOKIE, verifySessionToken } from "../auth.js";
 import { HttpError } from "../http-errors.js";
 import type { ManagerEvent } from "../sessions/manager.js";
 import { APP_COMMANDS, isTuiOnly } from "./app-commands.js";
-import { OutboundQueue, type OutboundOptions } from "./outbound.js";
+import { OutboundQueue, stripImageBytes, type OutboundOptions } from "./outbound.js";
 
 export interface WsHub {
   connect(socket: WebSocket, request: FastifyRequest): void;
@@ -22,6 +24,9 @@ export interface WsHub {
 
 const MAX_HOT = 5;
 const MAX_TRACKED_INVALIDATIONS = 64;
+const MAX_WITHDRAW_RESULTS = 128;
+const WITHDRAW_RESULT_TTL_MS = 5 * 60_000;
+type WithdrawResult = { ok: true; data: { text: string; imageCount: number } } | { ok: false; error: string };
 
 interface Invalidation {
   sessionId: string;
@@ -62,11 +67,12 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
   const manager = deps.manager;
   let active: ConnectionState | null = null;
   const compacting = new Set<string>();
+  const withdrawals = new Map<string, { result: Promise<WithdrawResult>; expiresAt: number }>();
 
   function send(state: ConnectionState, message: ServerMessage): void {
     if (state.socket.readyState !== state.socket.OPEN) return;
     try {
-      state.socket.send(JSON.stringify(message));
+      state.socket.send(JSON.stringify(message, stripImageBytes));
     } catch {
       // 连接在写入前关闭：忽略，由 close 事件清理状态。
     }
@@ -219,12 +225,12 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     }
   }
 
-  function invalidateClosedProcess(state: ConnectionState, sessionId: string): void {
+  function invalidateClosedProcess(state: ConnectionState, sessionId: string, preserveVisible = false): void {
     state.hot.delete(sessionId);
     state.needsSnapshot.delete(sessionId);
     state.pendingSnapshots.delete(sessionId);
     state.outbound.drop(sessionId);
-    if (state.subscribedId === sessionId) {
+    if (!preserveVisible && state.subscribedId === sessionId) {
       state.subscribedId = null;
       state.outbound.setVisible(null);
     }
@@ -261,31 +267,118 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state.outbound.flush();
   }
 
-  function sendInvalid(state: ConnectionState): void {
-    send(state, { type: "error", code: "invalid-message", message: "无法识别的消息" });
+  function sendInvalid(state: ConnectionState, message = "无法识别的消息"): void {
+    send(state, { type: "error", code: "invalid-message", message });
   }
 
   async function handlePrompt(
     state: ConnectionState,
     sessionId: string,
     text: string,
-    clientMessageId?: string,
+    clientMessageId: string | undefined,
+    images: ImageInput[],
+    sendMode: PromptSendMode | undefined,
   ): Promise<void> {
+    const request = clientMessageId === undefined ? {} : { requestId: clientMessageId };
     // TUI 独有命令在 RPC 下没有实现，必须拦在 manager.prompt 之前，绝不发给模型。
     if (isTuiOnly(firstToken(text))) {
       send(state, {
         type: "error",
         sessionId,
+        ...request,
         code: "unsupported-command",
         message: "Web 端暂不支持",
       });
       return;
     }
+    // 命令被当前会话状态禁用（运行中无法重载/压缩等）时直接提示，不排队也不发给模型。
+    if (text.trimStart().startsWith("/")) {
+      const commandName = firstToken(text);
+      const command = manager.getSnapshot(sessionId)?.commands.find((item) => item.name === commandName || item.aliases?.includes(commandName));
+      if (command?.disabledReason !== undefined) {
+        send(state, {
+          type: "error",
+          sessionId,
+          ...request,
+          code: "unsupported-command",
+          message: command.disabledReason,
+        });
+        return;
+      }
+    }
+    let accepted = false;
     try {
-      await manager.prompt(sessionId, text, clientMessageId);
+      await manager.prompt(sessionId, text, clientMessageId, {
+        ...(images.length > 0 ? { images } : {}),
+        ...(sendMode === undefined ? {} : { send: sendMode }),
+        onAccepted: () => {
+          accepted = true;
+          if (active === state && clientMessageId !== undefined) {
+            send(state, { type: "commandResult", sessionId, requestId: clientMessageId, ok: true });
+          }
+        },
+      });
     } catch (error) {
       if (active !== state) return;
-      send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
+      // 已接受的消息不能因后续落库或停止失败被当成发送拒绝。
+      if (accepted && clientMessageId !== undefined) return;
+      send(state, { type: "error", sessionId, ...request, code: "internal", message: errorMessage(error) });
+    }
+  }
+
+  async function handleWithdrawQueued(
+    state: ConnectionState,
+    sessionId: string,
+    entryId: string,
+    requestId: string,
+    recoverOnly: boolean,
+  ): Promise<void> {
+    const now = Date.now();
+    for (const [key, receipt] of withdrawals) {
+      if (receipt.expiresAt <= now) withdrawals.delete(key);
+    }
+    const key = JSON.stringify([sessionId, entryId, requestId]);
+    let receipt = withdrawals.get(key);
+    if (receipt === undefined) {
+      if (recoverOnly) {
+        send(state, { type: "commandResult", sessionId, requestId, ok: false, error: "撤回结果未知或已过期" });
+        return;
+      }
+      if (withdrawals.size >= MAX_WITHDRAW_RESULTS) {
+        const completed = [...withdrawals].find(([, value]) => Number.isFinite(value.expiresAt));
+        if (completed === undefined) {
+          send(state, { type: "commandResult", sessionId, requestId, ok: false, error: "待处理撤回请求过多" });
+          return;
+        }
+        withdrawals.delete(completed[0]);
+      }
+      const pending = {
+        expiresAt: Infinity,
+        result: manager.withdrawQueued(sessionId, entryId).then<WithdrawResult, WithdrawResult>(
+          (data) => ({ ok: true, data }),
+          (error: unknown) => ({ ok: false, error: errorMessage(error) }),
+        ).finally(() => { pending.expiresAt = Date.now() + WITHDRAW_RESULT_TTL_MS; }),
+      };
+      withdrawals.set(key, pending);
+      receipt = pending;
+    }
+    const result = await receipt.result;
+    if (active === state) send(state, { type: "commandResult", sessionId, requestId, ...result });
+  }
+
+  async function handlePromoteQueued(
+    state: ConnectionState,
+    sessionId: string,
+    entryId: string,
+    requestId: string,
+  ): Promise<void> {
+    try {
+      await manager.promoteQueued(sessionId, entryId);
+      if (active !== state) return;
+      send(state, { type: "commandResult", sessionId, requestId, ok: true });
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "commandResult", sessionId, requestId, ok: false, error: errorMessage(error) });
     }
   }
 
@@ -484,7 +577,8 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       return;
     }
     if (active !== state) return;
-    invalidateClosedProcess(state, sessionId);
+    // 显式关闭只结束进程。可见会话仍订阅自动重开后的视图和补丁。
+    invalidateClosedProcess(state, sessionId, true);
     send(state, { type: "sessionsChanged" });
   }
 
@@ -758,8 +852,51 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
             sendInvalid(state);
             return;
           }
+          const { sessionId } = message;
           const clientMessageId = typeof message.clientMessageId === "string" ? message.clientMessageId : undefined;
-          void handlePrompt(state, message.sessionId, message.text, clientMessageId);
+          const rejectPrompt = (reason: string) => send(state, {
+            type: "error", code: "invalid-message", sessionId,
+            ...(clientMessageId === undefined ? {} : { requestId: clientMessageId }), message: reason,
+          });
+          const sendMode = message.send;
+          if (sendMode !== undefined && sendMode !== "auto" && sendMode !== "queue" && sendMode !== "direct") {
+            rejectPrompt("发送方式不合法");
+            return;
+          }
+          const validated = validateImageInputs(message.images);
+          if (!validated.ok) {
+            rejectPrompt(validated.reason);
+            return;
+          }
+          if (message.text === "" && validated.images.length === 0) {
+            rejectPrompt("消息为空");
+            return;
+          }
+          void handlePrompt(state, sessionId, message.text, clientMessageId, validated.images, sendMode);
+          return;
+        }
+        case "queue.withdraw": {
+          if (
+            typeof message.sessionId !== "string"
+            || typeof message.entryId !== "string"
+            || typeof message.requestId !== "string"
+          ) {
+            sendInvalid(state);
+            return;
+          }
+          void handleWithdrawQueued(state, message.sessionId, message.entryId, message.requestId, message.recoverOnly === true);
+          return;
+        }
+        case "queue.promote": {
+          if (
+            typeof message.sessionId !== "string"
+            || typeof message.entryId !== "string"
+            || typeof message.requestId !== "string"
+          ) {
+            sendInvalid(state);
+            return;
+          }
+          void handlePromoteQueued(state, message.sessionId, message.entryId, message.requestId);
           return;
         }
         case "abort": {

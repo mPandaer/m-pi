@@ -48,7 +48,6 @@ beforeEach(() => {
     connection: "connecting",
     protocol: "connecting",
     error: null,
-    pendingPromptUnknown: false,
     commandResult: null,
   });
 });

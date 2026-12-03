@@ -28,7 +28,7 @@ function snapshot(overrides: Partial<SessionSnapshot> = {}): SessionSnapshot {
 }
 
 function patch(baseRevision: number, revision: number, ops: PatchFrame["ops"]): PatchFrame {
-  return { type: "patch", protocolVersion: 2, sessionId: "s1", baseRevision, revision, ops };
+  return { type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision, revision, ops };
 }
 
 it("按 baseRevision 应用 begin/append/finalize，不改动其它条目", () => {

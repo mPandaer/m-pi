@@ -37,6 +37,10 @@ function toCommand(value: unknown): CommandInfo | null {
     name: item.name.startsWith("/") ? item.name : `/${item.name}`,
     source,
   };
+  if (Array.isArray(item.aliases)) {
+    command.aliases = item.aliases.filter((alias): alias is string => typeof alias === "string" && alias !== "")
+      .map((alias) => alias.startsWith("/") ? alias : `/${alias}`);
+  }
   if (typeof item.description === "string") command.description = escapeDescription(item.description);
   if (typeof item.argumentHint === "string") command.argumentHint = item.argumentHint;
   if (typeof item.disabledReason === "string") command.disabledReason = item.disabledReason;

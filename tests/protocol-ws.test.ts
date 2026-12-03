@@ -40,7 +40,7 @@ async function setup(options: { scenario?: unknown; outboundOptions?: Record<str
   const server = await listenForWs(ctx);
   const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
   await nextMessage(socket); // sessionsChanged
-  socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
   await nextOfType(socket, "hello");
   return { ctx, server, socket, session, cookie };
 }
@@ -176,7 +176,7 @@ it("hello 后订阅拿到 snapshot，prompt 后只收 revision 连续的 patch",
   const snapshot = await nextOfType(socket, "snapshot");
   expect(snapshot).toMatchObject({
     type: "snapshot",
-    protocolVersion: 2,
+    protocolVersion: 3,
     sessionId: session.id,
     revision: expect.any(Number),
   });
@@ -237,7 +237,7 @@ it("高水位暂停后，链路恢复时定时器补发排队补丁", async () =
   const server = await listenForWs(ctx);
   const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
   await nextMessage(socket); // sessionsChanged
-  socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
   await nextOfType(socket, "hello");
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
   await nextOfType(socket, "snapshot");
@@ -309,7 +309,7 @@ it("队列溢出时发 invalidate，resync 后重新拿到 snapshot", async () =
   const server = await listenForWs(ctx);
   const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
   await nextMessage(socket); // sessionsChanged
-  socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
   await nextOfType(socket, "hello");
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
   await nextOfType(socket, "snapshot");
@@ -660,7 +660,7 @@ it("同一进程内断线重连只恢复一次视图", async () => {
 
   const again = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
   await nextMessage(again); // sessionsChanged
-  again.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  again.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
   await nextOfType(again, "hello");
   again.send(JSON.stringify({
     type: "subscribe", sessionId: session.id, knownRevision: first.revision,
@@ -714,7 +714,7 @@ it.each(["reply", "entry.sync"])("背压中重新订阅的重建快照先于 %s�
       await ctx.manager.prompt(session.id, "第二问", "blocked");
     } else {
       socket.send(JSON.stringify({ type: "entry.sync", sessionId: session.id, id: "p2" }));
-      socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+      socket.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
       await nextOfType(socket, "hello");
     }
     const authoritative = ctx.manager.getSnapshot(session.id)!;
@@ -752,7 +752,7 @@ it("背压中的普通 resync 不会被同 revision 的 watch 取消", async () 
     socket.send(JSON.stringify({ type: "resync", sessionId: session.id }));
     socket.send(JSON.stringify({ type: "unsubscribe" }));
     socket.send(JSON.stringify({ type: "watch", sessions: [{ sessionId: session.id, revision: before.revision }] }));
-    socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+    socket.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
     await nextOfType(socket, "hello");
     await ctx.manager.prompt(session.id, "第二问", "recovery");
     const authoritative = ctx.manager.getSnapshot(session.id)!;
@@ -770,6 +770,53 @@ it("背压中的普通 resync 不会被同 revision 的 watch 取消", async () 
     await patchesUntil(socket, (frame) => frame.ops.some(
       (op: any) => op.entry?.id === "user-after-recovery",
     ), authoritative.revision);
+  } finally {
+    await server.close();
+    await ctx.close();
+  }
+});
+
+it("工具图片字节不进入实时补丁、快照或 entry.sync", async () => {
+  const image = { type: "image", mimeType: "image/png", data: "ZXhhY3QtaW1hZ2UtYnl0ZXM=" };
+  const content = [{ type: "text", text: "工具仍显示文字" }, image];
+  const { ctx, server, socket, session } = await setup({ scenario: {
+    ...scenario("/tmp"),
+    entries: [
+      { id: "saved-user", type: "message", message: { role: "user", content: "先读图片" } },
+      { id: "saved-call", type: "message", message: { role: "assistant", content: [
+        { type: "toolCall", id: "saved", name: "read", arguments: {} },
+      ] } },
+      { id: "saved-tool", type: "message", message: { role: "toolResult", toolCallId: "saved", toolName: "read", content } },
+    ],
+    steps: [{ match: "prompt", response: { disposition: "started" }, events: [
+      { type: "agent_start" },
+      { type: "tool_execution_end", toolCallId: "live", toolName: "read", result: { content, details: { nested: image } } },
+      { type: "agent_settled" },
+    ] }],
+  } });
+  try {
+    await ctx.manager.prompt(session.id, "先落库", "init");
+    await ctx.manager.closeSession(session.id);
+    const send = (message: object) => socket.send(JSON.stringify({ ...message, sessionId: session.id }));
+    send({ type: "subscribe" });
+    const snapshot = await nextOfType(socket, "snapshot");
+    const saved = snapshot.entries.find((entry: any) => entry.toolCallId === "saved");
+    expect(saved).toBeDefined();
+    const check = (frame: unknown) => {
+      const wire = JSON.stringify(frame);
+      expect(wire).toContain("工具仍显示文字");
+      expect(wire).not.toContain(image.data);
+    };
+    check(snapshot);
+    send({ type: "entry.sync", id: saved.id });
+    check(await nextOfType(socket, "patch"));
+    await ctx.manager.prompt(session.id, "实时读图片", "live");
+    for (;;) {
+      const patch = await nextOfType(socket, "patch");
+      if (!patch.ops.some((op: any) => op.entry?.toolCallId === "live")) continue;
+      check(patch);
+      break;
+    }
   } finally {
     await server.close();
     await ctx.close();

@@ -45,9 +45,9 @@ it("配置同主机 publicOrigin 时 CSP 只允许 iframe 实际使用的源", a
   expect(frameSrc(csp)).toEqual(["frame-src http://[::1]:18788"]);
 });
 
-it("未配置 magpie 时 CSP 保持原样", async () => {
+it("HTML CSP 允许 blob 图片预览，未配置 magpie 时不放开 frame-src", async () => {
   await expect(htmlCsp(null, 8788)).resolves.toBe(
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
     "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   );
 });

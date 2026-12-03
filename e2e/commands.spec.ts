@@ -112,13 +112,15 @@ test("150px 高的模型面板可滚动切换模型和思考强度", async ({ pa
   await expect(current).toBeInViewport({ ratio: 0.5 });
   const next = dialog.getByRole("option", { name: /openai\/gpt-5/ });
   await next.click();
-  await expect(trigger).toContainText("openai/gpt-5");
+  // 模型 chip 只显示模型名，不再带 provider 前缀。
+  await expect(trigger).toHaveText("gpt-5");
   await expect(dialog.getByRole("button", { name: "模型 openai/gpt-5" })).toBeInViewport();
   await expect(dialog.getByRole("listbox", { name: "模型" })).toBeHidden();
 
   await dialog.getByRole("button", { name: /^思考强度 / }).click();
   await dialog.getByRole("option", { name: "high", exact: true }).click();
-  await expect(trigger).toContainText("high");
+  // 思考强度只在选择器里看，不进 chip。
+  await expect(trigger).toHaveText("gpt-5");
 });
 
 test("桌面模型菜单先显示两行，并用键盘选择思考强度", async ({ page }) => {
@@ -152,9 +154,9 @@ test("桌面模型菜单先显示两行，并用键盘选择思考强度", async
   await expect(selected).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(levels.getByRole("option", { name: "medium" })).toBeFocused();
-  await expect(trigger).toContainText("low");
   await page.keyboard.press("Enter");
-  await expect(trigger).toContainText("medium");
+  // 思考强度只在选择器里看，chip 仍只显示模型名。
+  await expect(trigger).toHaveText("Claude Sonnet 4");
   await expect(levels).toBeHidden();
   await expect(levelRow).toBeFocused();
   await page.keyboard.press("Escape");

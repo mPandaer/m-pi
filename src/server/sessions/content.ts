@@ -1,4 +1,6 @@
 import type { AssistantEnd } from "../../shared/session.js";
+import type { ChatEntryImage, ImageMimeType } from "../../shared/session.js";
+import { imageBase64Bytes, IMAGE_MIME_TYPES } from "../../shared/images.js";
 
 /** 助手消息里的工具调用块（pi `ToolCall` 的展示子集）。 */
 export interface AssistantToolCall {
@@ -48,6 +50,22 @@ export function readAssistantContent(content: unknown): AssistantContent {
     }
   }
   return { text, thinking, tools };
+}
+
+/** 从 content 块里抽出图片元数据；不认识或不合法的块直接跳过。 */
+export function readImageBlocks(content: unknown): ChatEntryImage[] {
+  if (!Array.isArray(content)) return [];
+  const images: ChatEntryImage[] = [];
+  for (const part of content) {
+    const block = record(part);
+    if (block === null || block.type !== "image") continue;
+    const mimeType = block.mimeType;
+    const data = block.data;
+    if (typeof mimeType !== "string" || typeof data !== "string") continue;
+    if (!IMAGE_MIME_TYPES.includes(mimeType as ImageMimeType)) continue;
+    images.push({ mimeType: mimeType as ImageMimeType, bytes: imageBase64Bytes(data) });
+  }
+  return images;
 }
 
 /**

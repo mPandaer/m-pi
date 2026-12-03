@@ -41,6 +41,24 @@ function recordCall(command) {
   appendFileSync(callsFile, `${JSON.stringify({ method: type, params })}\n`);
 }
 
+// 场景提供 promptsFile 时，把每条收到的 prompt 的 message 追加成一行。
+// 供排队测试按进程记录已发出的 prompt，用 waitForPrompt(n) 等它到达。
+const promptsFile = typeof scenario.promptsFile === "string" && scenario.promptsFile !== ""
+  ? (isAbsolute(scenario.promptsFile)
+    ? scenario.promptsFile
+    : resolve(
+      scenarioPath !== undefined && !scenarioPath.startsWith("--")
+        ? dirname(scenarioPath)
+        : process.cwd(),
+      scenario.promptsFile,
+    ))
+  : null;
+
+function recordPrompt(command) {
+  if (promptsFile === null || command.type !== "prompt") return;
+  appendFileSync(promptsFile, `${JSON.stringify({ message: command.message })}\n`);
+}
+
 const version = typeof scenario.version === "string" ? scenario.version : "1.6.0";
 if (args.includes("--version")) {
   process.stdout.write(`${version}\n`);
@@ -89,6 +107,11 @@ function appendHistory(entry) {
   if (historyFile === null) return;
   entries.push(entry);
   appendFileSync(historyFile, `${JSON.stringify(entry)}\n`);
+  // 图片 HTTP 接口按 get_state 报告的会话文件路径读字节；把同一份条目镜像到那里，
+  // 否则报告路径（sessionFilePath）里没有历史，按需取图会 404。
+  if (sessionFilePath !== undefined && sessionFilePath !== historyFile) {
+    appendFileSync(sessionFilePath, `${JSON.stringify(entry)}\n`);
+  }
 }
 
 // 同源场景提供完整的一轮 pi 条目，接到已有历史后重编号，保持会话内 id 唯一。
@@ -245,6 +268,7 @@ function responseLine(command, step) {
 
 function matchesStep(step, command) {
   if (step.consumed || step.match !== command.type) return false;
+  if (step.requiresImages === true && !(command.images?.length > 0)) return false;
   if (step.matchMessage === undefined) return true;
   const message = command.message;
   return typeof message === "string" && message.includes(step.matchMessage);
@@ -255,6 +279,7 @@ let activePromptStep = null;
 
 function handleCommand(command) {
   recordCall(command);
+  recordPrompt(command);
   if (command.type === "abort" && activePromptStep?.abortSettles === true) {
     writeLine({ type: "agent_settled", aborted: true });
     activePromptStep = null;
@@ -262,7 +287,10 @@ function handleCommand(command) {
   const step = steps.find((candidate) => matchesStep(candidate, command));
   if (step !== undefined && step.repeat !== true) step.consumed = true;
   if (scenario.mutableModelState === true && step?.error === undefined) {
-    if (command.type === "set_model") state.model = { provider: command.provider, id: command.modelId };
+    if (command.type === "set_model") {
+      state.model = scenario.models?.find(({ provider, id }) => provider === command.provider && id === command.modelId)
+        ?? { provider: command.provider, id: command.modelId };
+    }
     if (command.type === "set_thinking_level") state.thinkingLevel = command.level;
   }
   if (command.type === "prompt") activePromptStep = step ?? null;
@@ -276,32 +304,64 @@ function handleCommand(command) {
     ? step.events.map((event) => uniqueToolIds(event, runTag))
     : step?.events ?? [];
   const fixtureHistory = step?.historyEntries;
+  const promptImages = Array.isArray(command.images) ? command.images : [];
+  const userContent = command.type === "prompt" && typeof command.message === "string"
+    ? [
+        { type: "text", text: command.message },
+        ...promptImages.map((image) => ({ type: "image", mimeType: image.mimeType, data: image.data })),
+      ]
+    : undefined;
+  let userEntry;
   if (fixtureHistory !== undefined) {
     appendFixtureHistory(fixtureHistory, runTag, step?.uniqueToolIds === true);
-  } else if (command.type === "prompt" && typeof command.message === "string" && command.message !== ""
-    && disposition === "accepted" && runsAgent) {
-    appendHistory({
+  } else if (command.type === "prompt" && typeof command.message === "string"
+    && (command.message !== "" || promptImages.length > 0)
+    && (disposition === "started" || disposition === "accepted") && runsAgent) {
+    userEntry = {
       id: `history-${entries.length + 1}`,
       type: "message",
-      message: { role: "user", content: [{ type: "text", text: command.message }] },
-    });
+      message: { role: "user", content: userContent, timestamp: Date.now() },
+    };
+    if (promptImages.length === 0) appendHistory(userEntry);
   }
   // 真实 pi 的 prompt 在事件之前就返回 disposition；默认仍按「事件先、响应后」输出。
   const responseFirst = step?.responseFirst === true;
   const response = responseLine(command, step);
-  // `responseDelayMs` 把响应推迟写回，用来观察「重建进行中」这类窗口。
+  // 无 persistHistory 时仍可用 state.sessionFile 作响应与事件的放行文件基址。
+  const gateBasePath = sessionFilePath ?? (typeof state.sessionFile === "string" ? state.sessionFile : undefined);
   const responseDelayMs = typeof step?.responseDelayMs === "number" ? step.responseDelayMs : 0;
-  const deferredResponse = responseDelayMs > 0 && response !== null;
+  const responseGate = typeof step?.responseGate === "string" && gateBasePath !== undefined
+    ? `${gateBasePath}.${step.responseGate}.release`
+    : undefined;
+  const deferredResponse = response !== null && (responseDelayMs > 0 || responseGate !== undefined);
   const lines = [];
   if (!deferredResponse && responseFirst && response !== null) lines.push(response);
   for (const raw of step?.rawLines ?? []) lines.push(raw);
   for (const event of promptEvents) {
     lines.push(JSON.stringify(event));
     if (fixtureHistory === undefined) recordEvent(event);
+    if (userEntry !== undefined && promptImages.length > 0 && event.type === "agent_start") {
+      lines.push(JSON.stringify({ type: "message_start", message: userEntry.message }));
+      lines.push(JSON.stringify({ type: "message_end", message: userEntry.message }));
+      if (step?.oneChunk !== true) {
+        process.stdout.write(`${lines.splice(0).join("\n")}\n`);
+      }
+      appendHistory(userEntry);
+      if (step?.emitUserEntryAppended === true) {
+        lines.push(JSON.stringify({ type: "entry_appended", entry: userEntry }));
+      }
+      userEntry = undefined;
+    }
   }
+
   if (!deferredResponse && !responseFirst && response !== null) lines.push(response);
   if (deferredResponse) {
-    setTimeout(() => { process.stdout.write(`${response}\n`); }, responseDelayMs);
+    const reply = () => { process.stdout.write(`${response}\n`); };
+    if (responseGate !== undefined) {
+      whenReleased(responseGate, reply);
+    } else {
+      setTimeout(reply, responseDelayMs);
+    }
   }
   // `oneChunk` 把响应与事件写进同一次 write，模拟它们落在同一个 stdout 数据块里。
   if (step?.oneChunk === true) {
@@ -357,19 +417,22 @@ function handleCommand(command) {
   const stages = step?.eventStages ?? [{ gate: step?.releaseEvents, events: step?.delayedEvents ?? [] }];
   for (const { gate, events } of stages) {
     if (events.length === 0) continue;
-    if (typeof gate === "string" && sessionFilePath !== undefined) {
-      const path = `${sessionFilePath}.${gate}.release`;
-      const poll = setInterval(() => {
-        if (!existsSync(path)) return;
-        clearInterval(poll);
-        emitDelayed(events);
-      }, 10);
-      poll.unref();
+    if (typeof gate === "string" && gateBasePath !== undefined) {
+      whenReleased(`${gateBasePath}.${gate}.release`, () => emitDelayed(events));
     } else {
       const delayMs = typeof step.delayMs === "number" ? step.delayMs : 0;
       setTimeout(() => emitDelayed(events), delayMs).unref();
     }
   }
+}
+
+function whenReleased(path, run) {
+  const poll = setInterval(() => {
+    if (!existsSync(path)) return;
+    clearInterval(poll);
+    run();
+  }, 10);
+  poll.unref();
 }
 
 let pending = Buffer.alloc(0);
