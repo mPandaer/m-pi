@@ -144,7 +144,7 @@ it("收到 taken-over 后状态为 taken-over 且不再重连", () => {
 
 it("subscribe 立即发送，重连成功后自动重发 hello 与订阅", () => {
   const { socket } = createFakeSocket();
-  const hello = JSON.stringify({ type: "hello", protocolVersion: 2 });
+  const hello = JSON.stringify({ type: "hello", protocolVersion: 3 });
   const subscribe = JSON.stringify({ type: "subscribe", sessionId: "s1" });
 
   socket.connect();
@@ -160,7 +160,7 @@ it("subscribe 立即发送，重连成功后自动重发 hello 与订阅", () =>
 
 it("订阅在连接建立前设置，open 后补发 hello 与订阅；非 JSON 帧被忽略", () => {
   const { socket, messages } = createFakeSocket();
-  const hello = JSON.stringify({ type: "hello", protocolVersion: 2 });
+  const hello = JSON.stringify({ type: "hello", protocolVersion: 3 });
   const subscribe = JSON.stringify({ type: "subscribe", sessionId: "s1" });
 
   socket.connect();

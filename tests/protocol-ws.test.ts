@@ -40,7 +40,7 @@ async function setup(options: { scenario?: unknown; outboundOptions?: Record<str
   const server = await listenForWs(ctx);
   const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
   await nextMessage(socket); // sessionsChanged
-  socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
   await nextOfType(socket, "hello");
   return { ctx, server, socket, session, cookie };
 }
@@ -176,7 +176,7 @@ it("hello 后订阅拿到 snapshot，prompt 后只收 revision 连续的 patch",
   const snapshot = await nextOfType(socket, "snapshot");
   expect(snapshot).toMatchObject({
     type: "snapshot",
-    protocolVersion: 2,
+    protocolVersion: 3,
     sessionId: session.id,
     revision: expect.any(Number),
   });
@@ -237,7 +237,7 @@ it("高水位暂停后，链路恢复时定时器补发排队补丁", async () =
   const server = await listenForWs(ctx);
   const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
   await nextMessage(socket); // sessionsChanged
-  socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
   await nextOfType(socket, "hello");
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
   await nextOfType(socket, "snapshot");
@@ -309,7 +309,7 @@ it("队列溢出时发 invalidate，resync 后重新拿到 snapshot", async () =
   const server = await listenForWs(ctx);
   const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
   await nextMessage(socket); // sessionsChanged
-  socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  socket.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
   await nextOfType(socket, "hello");
   socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
   await nextOfType(socket, "snapshot");
@@ -660,7 +660,7 @@ it("同一进程内断线重连只恢复一次视图", async () => {
 
   const again = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
   await nextMessage(again); // sessionsChanged
-  again.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+  again.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
   await nextOfType(again, "hello");
   again.send(JSON.stringify({
     type: "subscribe", sessionId: session.id, knownRevision: first.revision,
@@ -714,7 +714,7 @@ it.each(["reply", "entry.sync"])("背压中重新订阅的重建快照先于 %s�
       await ctx.manager.prompt(session.id, "第二问", "blocked");
     } else {
       socket.send(JSON.stringify({ type: "entry.sync", sessionId: session.id, id: "p2" }));
-      socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+      socket.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
       await nextOfType(socket, "hello");
     }
     const authoritative = ctx.manager.getSnapshot(session.id)!;
@@ -752,7 +752,7 @@ it("背压中的普通 resync 不会被同 revision 的 watch 取消", async () 
     socket.send(JSON.stringify({ type: "resync", sessionId: session.id }));
     socket.send(JSON.stringify({ type: "unsubscribe" }));
     socket.send(JSON.stringify({ type: "watch", sessions: [{ sessionId: session.id, revision: before.revision }] }));
-    socket.send(JSON.stringify({ type: "hello", protocolVersion: 2 }));
+    socket.send(JSON.stringify({ type: "hello", protocolVersion: 3 }));
     await nextOfType(socket, "hello");
     await ctx.manager.prompt(session.id, "第二问", "recovery");
     const authoritative = ctx.manager.getSnapshot(session.id)!;

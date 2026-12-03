@@ -127,7 +127,7 @@ afterEach(() => {
 
 it("snapshot 消息建立会话视图", () => {
   const store = createStore();
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(3) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshot(3) });
 
   const view = store.getState().views.get("s1");
   expect(view?.revision).toBe(3);
@@ -139,17 +139,17 @@ it("patch 应用到对应视图；revision 不连续时请求 resync", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);
   store.setState({ connection: "open" });
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(1) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshot(1) });
 
   store.getState().handleMessage({
-    type: "patch", protocolVersion: 2, sessionId: "s1", baseRevision: 1, revision: 2,
+    type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2,
     ops: [{ op: "state.patch", state: { title: "新标题" } }],
   });
   expect(store.getState().views.get("s1")?.state.title).toBe("新标题");
   expect(store.getState().views.get("s1")?.revision).toBe(2);
 
   store.getState().handleMessage({
-    type: "patch", protocolVersion: 2, sessionId: "s1", baseRevision: 99, revision: 100,
+    type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 99, revision: 100,
     ops: [{ op: "state.patch", state: { title: "跳过" } }],
   });
   expect(store.getState().views.get("s1")?.state.title).toBe("新标题");
@@ -216,7 +216,7 @@ it("session.invalidate 标记 stale，可见会话立即 resync", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);
   store.setState({ connection: "open" });
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(1) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshot(1) });
 
   store.getState().handleMessage({
     type: "session.invalidate",
@@ -236,7 +236,7 @@ it.each(["process-closed", "view-rebuilt"] as const)("%s 失效只清掉名单�
   const snapshot = makeSnapshotWithTurn("completed");
   const agents = [{ id: "a1", agent: "explorer" }];
   snapshot.state.subagents = agents;
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...snapshot });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...snapshot });
 
   const token = reason === "view-rebuilt" ? { token: 2 } : {};
   store.getState().handleMessage({ type: "session.invalidate", sessionId: "s1", reason, ...token });
@@ -249,7 +249,7 @@ it.each(["process-closed", "view-rebuilt"] as const)("%s 失效只清掉名单�
   expect(sent).toContainEqual({ type: "resync", sessionId: "s1", ...token });
 
   store.getState().handleMessage({
-    type: "snapshot", protocolVersion: 2, ...snapshot, revision: 2,
+    type: "snapshot", protocolVersion: 3, ...snapshot, revision: 2,
   });
   expect(store.getState().views.get("s1")).toMatchObject({ status: "synced", state: { subagents: agents } });
 });
@@ -294,7 +294,7 @@ it("非可见热会话的 patch 更新其视图，不改变 visibleId", () => {
   });
 
   store.getState().handleMessage({
-    type: "patch", protocolVersion: 2, sessionId: "s2", baseRevision: 1, revision: 2,
+    type: "patch", protocolVersion: 3, sessionId: "s2", baseRevision: 1, revision: 2,
     ops: [{ op: "state.patch", state: { title: "s2 新标题" } }],
   });
 
@@ -306,7 +306,7 @@ it("失效编号随 resync 带回，回复与失效一一对应", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);
   store.setState({ connection: "open" });
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(1) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshot(1) });
 
   store.getState().handleMessage({
     type: "session.invalidate", sessionId: "s1", reason: "view-rebuilt", token: 7,
@@ -338,7 +338,7 @@ it("热会话失效只标记 stale，不立即 resync", () => {
 it("subscribe 保留已有视图，并带上 knownRevision", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(7) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshot(7) });
   store.getState().subscribe("s1");
 
   expect(store.getState().visibleId).toBe("s1");
@@ -350,7 +350,7 @@ it("运行中的会话不发送 prompt，空闲时发送", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);
   store.setState({ connection: "open" });
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshot(1) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshot(1) });
   expect(store.getState().sendMessage("运行中")).toBe(false);
   expect(sent.filter((message) => message.type === "prompt")).toEqual([]);
 
@@ -404,7 +404,7 @@ it("停止请求只发送一次，断线标记未知，同步后按同一轮证�
   const sent: ClientMessage[] = [];
   const { store, status } = createStoreWithStatus(sent);
   store.setState({ connection: "open" });
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 1) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("running", 1) });
 
   expect(store.getState().abort()).toBe(true);
   expect(store.getState().stopRequest).toEqual({
@@ -418,7 +418,7 @@ it("停止请求只发送一次，断线标记未知，同步后按同一轮证�
 
   // 服务端还没把这一轮标成 stopping：无关补丁不清掉等待中的请求。
   store.getState().handleMessage({
-    type: "patch", protocolVersion: 2, sessionId: "s1", baseRevision: 1, revision: 2,
+    type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2,
     ops: [{ op: "state.patch", state: { title: "改名" } }],
   });
   expect(store.getState().stopRequest).toMatchObject({ turnId: "turn-1", status: "requested" });
@@ -433,7 +433,7 @@ it("停止请求只发送一次，断线标记未知，同步后按同一轮证�
 
   // 快照给出同一轮的服务器状态：停止已收束，请求清空。
   store.getState().handleMessage({
-    type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("stopped", 5),
+    type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("stopped", 5),
   });
   expect(store.getState().stopRequest).toBeNull();
 });
@@ -441,7 +441,7 @@ it("停止请求只发送一次，断线标记未知，同步后按同一轮证�
 it("停止与发送都要求连接打开且视图已同步", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 1) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("running", 1) });
   // 连接未打开：停止不发送。
   expect(store.getState().abort()).toBe(false);
   expect(sent.filter((message) => message.type === "abort")).toEqual([]);
@@ -455,7 +455,7 @@ it("停止与发送都要求连接打开且视图已同步", () => {
   expect(store.getState().sendMessage("还没同步")).toBe(false);
   expect(sent.filter((message) => message.type === "prompt")).toEqual([]);
 
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 3) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("running", 3) });
   store.setState({
     views: new Map([["s1", { ...store.getState().views.get("s1")!, status: "stale" }]]),
   });
@@ -467,16 +467,16 @@ it("其他会话的快照与补丁不接管当前会话的停止请求", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);
   store.setState({ connection: "open" });
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 1) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("running", 1) });
   expect(store.getState().abort()).toBe(true);
 
   store.getState().handleMessage({
-    type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 1, "turn-2"), sessionId: "s2",
+    type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("running", 1, "turn-2"), sessionId: "s2",
   });
   expect(store.getState().stopRequest).toMatchObject({ sessionId: "s1", turnId: "turn-1" });
 
   store.getState().handleMessage({
-    type: "patch", protocolVersion: 2, sessionId: "s2", baseRevision: 1, revision: 2,
+    type: "patch", protocolVersion: 3, sessionId: "s2", baseRevision: 1, revision: 2,
     ops: [{ op: "state.patch", state: { title: "s2 标题" } }],
   });
   expect(store.getState().stopRequest).toMatchObject({ sessionId: "s1", turnId: "turn-1" });
@@ -489,7 +489,7 @@ it("连接恢复但还没确认视图时不能发送或停止", () => {
   store.getState().connect();
   const idle = makeSnapshot(1);
   store.getState().handleMessage({
-    type: "snapshot", protocolVersion: 2, ...idle, state: { ...idle.state, status: "completed-read" },
+    type: "snapshot", protocolVersion: 3, ...idle, state: { ...idle.state, status: "completed-read" },
   });
   status.current?.("reconnecting");
   status.current?.("open");
@@ -542,7 +542,7 @@ it("其他会话的权威同步不会解除等待中的停止", () => {
   const sent: ClientMessage[] = [];
   const { store, status } = createStoreWithStatus(sent);
   store.setState({ connection: "open" });
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 1) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("running", 1) });
   expect(store.getState().abort()).toBe(true);
 
   status.current?.("reconnecting");
@@ -551,20 +551,20 @@ it("其他会话的权威同步不会解除等待中的停止", () => {
 
   // s2 的快照与确认与 s1 的停止无关，不能把它当成已同步。
   store.getState().handleMessage({
-    type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("completed", 1, "turn-2", "s2"),
+    type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("completed", 1, "turn-2", "s2"),
   });
   store.getState().handleMessage({ type: "subscribed", sessionId: "s2", revision: 1 });
   expect(store.getState().stopRequest).toMatchObject({ sessionId: "s1", status: "unknown" });
 
   // s1 的普通补丁也不能把它变回“正在停止”。
   store.getState().handleMessage({
-    type: "patch", protocolVersion: 2, sessionId: "s1", baseRevision: 1, revision: 2,
+    type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2,
     ops: [{ op: "state.patch", state: { title: "改名" } }],
   });
   expect(store.getState().stopRequest).toMatchObject({ sessionId: "s1", status: "unknown" });
 
   // 只有 s1 自己的权威视图才能给出结论。
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("stopping", 3) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("stopping", 3) });
   expect(store.getState().stopRequest).toEqual({
     sessionId: "s1", turnId: "turn-1", status: "requested",
   });
@@ -605,13 +605,13 @@ it("恢复后的权威视图显示仍在运行：停止请求清空，允许手�
   const sent: ClientMessage[] = [];
   const { store, status } = createStoreWithStatus(sent);
   store.setState({ connection: "open" });
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 1) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("running", 1) });
   expect(store.getState().abort()).toBe(true);
 
   // abort 在断线时丢了：恢复后的权威视图里同一轮仍在运行。
   status.current?.("reconnecting");
   status.current?.("open");
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 4) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("running", 4) });
 
   expect(store.getState().stopRequest).toBeNull();
   expect(sent.filter((message) => message.type === "abort")).toHaveLength(1);
@@ -624,7 +624,7 @@ it("停止请求收到同会话错误时定向重同步，恢复视图允许手�
   const sent: ClientMessage[] = [];
   const { store } = createStoreWithStatus(sent);
   store.setState({ connection: "open" });
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 1) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("running", 1) });
   expect(store.getState().abort()).toBe(true);
 
   store.getState().handleMessage({
@@ -638,7 +638,7 @@ it("停止请求收到同会话错误时定向重同步，恢复视图允许手�
   expect(sent.filter((message) => message.type === "abort")).toHaveLength(1);
 
   // 重同步回来的权威视图仍显示同一轮在运行：停止没有生效，可以手动重试。
-  store.getState().handleMessage({ type: "snapshot", protocolVersion: 2, ...makeSnapshotWithTurn("running", 4) });
+  store.getState().handleMessage({ type: "snapshot", protocolVersion: 3, ...makeSnapshotWithTurn("running", 4) });
   expect(store.getState().stopRequest).toBeNull();
   expect(sent.filter((message) => message.type === "abort")).toHaveLength(1);
   expect(store.getState().abort()).toBe(true);
@@ -659,7 +659,7 @@ it.each([false, true])("权威快照使用同会话唯一调用证据迁移展�
   const entries = turn("saved", "saved-message", "saved-tool");
   if (ambiguous) entries.push(...turn("other", "other-message", "other-tool"));
   try {
-    store.getState().handleMessage({ ...old, type: "snapshot", protocolVersion: 2, revision: 2, entries });
+    store.getState().handleMessage({ ...old, type: "snapshot", protocolVersion: 3, revision: 2, entries });
     const expanded = chatDisclosureFor(old.sessionId);
     expect(expanded.has("process-saved")).toBe(!ambiguous);
     expect(expanded.has("saved-tool")).toBe(!ambiguous);

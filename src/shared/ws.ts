@@ -1,13 +1,14 @@
 import type {
   CommandInfo,
   ExtensionRequest,
+  ImageInput,
   ModelState,
   PatchOp,
   SessionSnapshot,
   SessionStatus,
 } from "./session.js";
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export type ProtocolVersion = typeof PROTOCOL_VERSION;
 
@@ -17,6 +18,9 @@ export type InvalidateReason =
   | "no-view"
   | "process-closed";
 
+/** `prompt` 的发送方式：`auto` 按会话状态决定，`queue` 只排队，`direct` 只直发。 */
+export type PromptSendMode = "auto" | "queue" | "direct";
+
 export type ClientMessage =
   | { type: "hello"; protocolVersion: number }
   | { type: "subscribe"; sessionId: string; knownRevision?: number }
@@ -24,7 +28,9 @@ export type ClientMessage =
   | { type: "watch"; sessions: Array<{ sessionId: string; revision?: number }> }
   | { type: "resync"; sessionId: string; knownRevision?: number; token?: number }
   | { type: "entry.sync"; sessionId: string; id: string }
-  | { type: "prompt"; sessionId: string; text: string; clientMessageId?: string }
+  | { type: "prompt"; sessionId: string; text: string; clientMessageId?: string; images?: ImageInput[]; send?: PromptSendMode }
+  | { type: "queue.withdraw"; sessionId: string; entryId: string; requestId: string }
+  | { type: "queue.promote"; sessionId: string; entryId: string; requestId: string }
   | { type: "abort"; sessionId: string }
   | { type: "runCommand"; sessionId: string; requestId: string; name: string; args?: string }
   | { type: "refreshCommands"; sessionId: string }
