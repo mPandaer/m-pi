@@ -1,3 +1,4 @@
+import type { MagpieStatus } from "@shared/magpie.js";
 import type {
   BackupInfo,
   BuiltinCatalogDetail,
@@ -91,6 +92,10 @@ export function setNewSessionDefault(
   defaults: NewSessionDefaults | null,
 ): Promise<NewSessionDefaults | null> {
   return api<NewSessionDefaults | null>("PUT", "/api/settings/new-session-default", defaults);
+}
+
+export function fetchMagpieStatus(): Promise<MagpieStatus> {
+  return api<MagpieStatus>("GET", "/api/magpie");
 }
 
 export function fetchProviders(): Promise<ProvidersResponse> {

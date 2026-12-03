@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ProviderSettings } from "./ProviderSettings.js";
+import { MagpieSettings } from "./MagpieSettings.js";
 
 const NARROW_BREAKPOINT = 768;
 
@@ -22,7 +22,7 @@ export function SettingsShell({ onBack }: SettingsShellProps) {
   return (
     <div
       data-testid="settings-shell"
-      className={`flex h-[var(--mpi-app-height,100dvh)] max-w-full overflow-hidden bg-neutral-950 text-neutral-100 ${narrow ? "flex-col" : ""}`}
+      className={`flex h-[var(--mpi-app-height,100dvh)] max-w-full overflow-hidden bg-[var(--mpi-canvas)] text-[var(--mpi-text)] ${narrow ? "flex-col" : ""}`}
     >
       {narrow ? (
         <header className="flex shrink-0 items-center gap-3 border-b border-[var(--mpi-border)] bg-[var(--mpi-sidebar)] px-3 text-[var(--mpi-strong)]">
@@ -38,27 +38,27 @@ export function SettingsShell({ onBack }: SettingsShellProps) {
       ) : (
         <nav
           aria-label="设置"
-          className="flex w-44 shrink-0 flex-col border-r border-neutral-800 bg-neutral-900/60"
+          className="flex w-44 shrink-0 flex-col border-r border-[var(--mpi-border)] bg-[var(--mpi-sidebar)]"
         >
           <div className="px-3 py-3">
-            <span className="text-sm font-semibold tracking-tight text-neutral-200">设置</span>
+            <span className="text-sm font-semibold tracking-tight text-[var(--mpi-strong)]">设置</span>
           </div>
 
           <div className="min-h-0 flex-1 px-2 py-2">
             <button
               type="button"
               aria-current="page"
-              className="w-full rounded-md bg-neutral-800 px-2 py-2 text-left text-sm text-neutral-100"
+              className="w-full rounded-md bg-[var(--mpi-selected)] px-2 py-2 text-left text-sm text-[var(--mpi-strong)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)]"
             >
-              供应商
+              模型与供应商
             </button>
           </div>
 
-          <div className="border-t border-neutral-800 p-2">
+          <div className="border-t border-[var(--mpi-border)] p-2">
             <button
               type="button"
               onClick={onBack}
-              className="w-full rounded-md px-2 py-2 text-left text-sm text-neutral-400 transition hover:bg-neutral-800 hover:text-neutral-100"
+              className="w-full rounded-md px-2 py-2 text-left text-sm text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] hover:text-[var(--mpi-strong)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)]"
             >
               ← 返回会话
             </button>
@@ -67,7 +67,7 @@ export function SettingsShell({ onBack }: SettingsShellProps) {
       )}
 
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <ProviderSettings narrow={narrow} />
+        <MagpieSettings narrow={narrow} />
       </main>
     </div>
   );
