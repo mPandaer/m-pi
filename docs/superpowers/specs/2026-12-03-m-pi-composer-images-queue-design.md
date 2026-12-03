@@ -1,6 +1,6 @@
 # 输入区收尾、图片消息与运行中排队设计
 
-状态：待批准。日期 2026-12-03。由头脑风暴得出：用户在 B 站原型里选定 chips 摆法 B、图片摆法 F1（缩小版）、运行中发送 G2。
+状态：已实现（2026-12-03）。日期 2026-12-03。由头脑风暴得出：用户在 B 站原型里选定 chips 摆法 B、图片摆法 F1（缩小版）、运行中发送 G2。
 
 ## 一句话
 
@@ -282,3 +282,14 @@ interface ChatEntry {
 - pi RPC 契约：`docs/rpc-commands.md`（`prompt` 的 `images` 与 `streamingBehavior`、`clear_queue`）
 - 会话文件格式：pi `docs/session-format.md`（用户消息与 `custom_message` 的 `(TextContent | ImageContent)[]`）
 - 既有设计：[V2 会话协议](2026-11-29-m-pi-session-protocol-design.md)、[输入区模型选择器与上下文占用](2026-12-01-m-pi-composer-polish-design.md)、[子代理运行提示](2026-12-02-m-pi-subagent-activity-design.md)
+
+## 实现记录（2026-12-03）
+
+四项收尾均已实现：模型 chip 只显示模型名；子代理 chips 上下留白；图片消息（浏览器压缩、`imageRef` 走 HTTP 按需读取）；运行中排队（服务端队列、立即发=停止再发送、停止后照常出队）。协议版本升到 3。
+
+与设计的偏差：
+
+- 图片元数据不含宽高。设计草稿里的 `width/height` 未实现，附件与气泡元数据只保留 `mimeType` 与 `bytes`；气泡按 CSS 限宽（最宽 180px）渲染，不按元数据宽高。
+- 队列回执字段。`queue.withdraw` / `queue.promote` 带 `requestId`，回执复用现有 `commandResult` 帧（不新增专用消息类型）；撤回回执的 `data` 为 `{ text, imageCount }`。
+
+覆盖：单测覆盖队列生命周期、图片解析/校验与 HTTP 路由；e2e 新增 `e2e/queue.spec.ts` 与 `e2e/images.spec.ts`，覆盖运行中排队、立即发、撤回、停止后出队、缩略图、图片-only 气泡与 reload 后经 HTTP 显示。
