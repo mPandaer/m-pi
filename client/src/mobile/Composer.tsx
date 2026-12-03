@@ -45,7 +45,7 @@ export interface ComposerProps {
   synced?: boolean;
   /** 执行应用命令；缺省时只提示未接入，不把命令当普通消息发送。 */
   onRunCommand?(name: string, args: string): void;
-  /** 打开模型/思考级别 sheet；Task 9 之前允许为空实现，但命令不能当成 prompt 发出。 */
+  /** 打开模型/思考级别 sheet；缺省时模型 chip 不可点，`/model`、`/thinking` 只提示未接入。 */
   onOpenModel?(): void;
   /** 壳层命令结果提示（/new、/copy、/help 等）；用户继续输入时清掉。 */
   commandNotice?: string | null;
@@ -623,13 +623,18 @@ export function Composer({
       </div>
       <div className="relative mt-1.5 flex items-center gap-1">
         {modelText === "" ? null : (
-          <span
+          <button
+            type="button"
             data-testid="composer-model"
-            title="模型与思考级别"
-            className="min-w-0 max-w-40 truncate px-1 text-xs text-[var(--mpi-muted)]"
+            aria-label={`模型 ${modelText}`}
+            aria-haspopup="dialog"
+            title="模型与思考强度"
+            onClick={onOpenModel}
+            disabled={onOpenModel === undefined}
+            className="inline-flex h-10 max-w-40 min-w-0 items-center rounded px-1 text-xs text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)] disabled:cursor-default"
           >
-            {modelText}
-          </span>
+            <span className="truncate">{modelText}</span>
+          </button>
         )}
         <ContextRing {...(contextUsage === undefined ? {} : { usage: contextUsage })} />
         <button

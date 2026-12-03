@@ -8,6 +8,7 @@ import { useSessionStore } from "../core/store/session.js";
 import { ChatFeed } from "./ChatFeed.js";
 import { Composer } from "./Composer.js";
 import { Drawer } from "./Drawer.js";
+import { ModelSheet } from "./ModelSheet.js";
 import { SessionScreen } from "./SessionScreen.js";
 import { SessionActions } from "./sheets/SessionActions.js";
 
@@ -38,6 +39,7 @@ export function MobileShell() {
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [actionsSession, setActionsSession] = useState<SessionSummary | null>(null);
+  const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const [commandNotice, setCommandNotice] = useState<string | null>(null);
   const openerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -120,6 +122,7 @@ export function MobileShell() {
               status={status}
               onSend={sendMessage}
               onRunCommand={runCommand}
+              onOpenModel={() => setModelSheetOpen(true)}
               commandNotice={commandNotice}
               onDismissCommandNotice={() => setCommandNotice(null)}
               onStop={() => { abort(); }}
@@ -141,6 +144,9 @@ export function MobileShell() {
         onCreateSessionIn={createSessionIn}
       />
       <SessionActions session={actionsSession} onClose={() => setActionsSession(null)} />
+      {modelSheetOpen && syncedView !== null ? (
+        <ModelSheet sessionId={syncedView.sessionId} onClose={() => setModelSheetOpen(false)} />
+      ) : null}
     </div>
   );
 }

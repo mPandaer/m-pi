@@ -23,7 +23,6 @@ export interface ModelPickerProps {
   onClose(): void;
 }
 
-const NARROW_BREAKPOINT = 768;
 const POPOVER_GAP = 8;
 const MENU_WIDTH = 288;
 const MODEL_LIST_WIDTH = 352;
@@ -32,13 +31,7 @@ const surface = "rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surf
 const rowClass = "flex w-full min-w-0 items-center gap-2 rounded px-2 py-2 text-left text-sm hover:bg-[var(--mpi-hover)] focus-visible:bg-[var(--mpi-hover)] aria-expanded:bg-[var(--mpi-hover)] disabled:opacity-60";
 
 function readViewport() {
-  const { innerWidth: width, innerHeight: height, visualViewport } = window;
-  return {
-    width,
-    height,
-    visualHeight: visualViewport?.height ?? null,
-    visualBottom: visualViewport ? Math.max(0, height - visualViewport.height - visualViewport.offsetTop) : 0,
-  };
+  return { width: window.innerWidth, height: window.innerHeight };
 }
 
 function errorMessage(error: unknown): string {
@@ -99,17 +92,14 @@ export function ModelPicker({ sessionId, anchor, initialSection, onClose }: Mode
   const [viewport, setViewport] = useState(readViewport);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const sheetRef = useRef<HTMLDivElement>(null);
   const modelRowRef = useRef<HTMLButtonElement>(null);
   const thinkingRowRef = useRef<HTMLButtonElement>(null);
-  const backRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const thinkingListRef = useRef<HTMLDivElement>(null);
   const lastSection = useRef(initialSection);
   const switching = useRef(false);
   const submenuId = useId();
-  const narrow = viewport.width < NARROW_BREAKPOINT;
   const hasState = state !== null;
 
   useEffect(() => {
@@ -131,15 +121,10 @@ export function ModelPicker({ sessionId, anchor, initialSection, onClose }: Mode
   }, [sessionId, loadModelState]);
 
   useEffect(() => {
-    const visualViewport = window.visualViewport;
     const updateViewport = (): void => setViewport(readViewport());
     window.addEventListener("resize", updateViewport);
-    visualViewport?.addEventListener("resize", updateViewport);
-    visualViewport?.addEventListener("scroll", updateViewport);
     return () => {
       window.removeEventListener("resize", updateViewport);
-      visualViewport?.removeEventListener("resize", updateViewport);
-      visualViewport?.removeEventListener("scroll", updateViewport);
     };
   }, []);
 
@@ -164,13 +149,13 @@ export function ModelPicker({ sessionId, anchor, initialSection, onClose }: Mode
         onClose();
       }
     }
-    if (!narrow) document.addEventListener("pointerdown", outside);
+    document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", escape);
     return () => {
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", escape);
     };
-  }, [anchor.trigger, narrow, onClose, section]);
+  }, [anchor.trigger, onClose, section]);
 
   const currentModel = state?.current ?? null;
   const currentLevel = state?.currentThinkingLevel ?? null;
@@ -191,16 +176,15 @@ export function ModelPicker({ sessionId, anchor, initialSection, onClose }: Mode
   const activeKey = highlightedModel === undefined ? null : modelIdentity(highlightedModel);
 
   useLayoutEffect(() => {
-    if (sheetRef.current !== null) sheetRef.current.scrollTop = 0;
     const row = lastSection.current === "thinking" && canChooseLevel ? thinkingRowRef : modelRowRef;
     const focusTarget = section === undefined ? row.current
-      : section === "models" && hasState && !narrow ? searchRef.current
+      : section === "models" && hasState ? searchRef.current
       : section === "thinking" && canChooseLevel
         ? thinkingListRef.current?.querySelector<HTMLButtonElement>('[tabindex="0"]')
-        : backRef.current ?? row.current;
+        : row.current;
     focusTarget?.focus({ preventScroll: true });
     focusTarget?.scrollIntoView?.({ block: "nearest" });
-  }, [canChooseLevel, hasState, narrow, section]);
+  }, [canChooseLevel, hasState, section]);
 
   async function applySelection(from: ModelPickerSection, work: () => Promise<unknown>): Promise<void> {
     if (switching.current) return;
@@ -292,14 +276,12 @@ export function ModelPicker({ sessionId, anchor, initialSection, onClose }: Mode
     ? Math.max(POPOVER_GAP, viewport.height - anchor.top + POPOVER_GAP)
     : anchor.top + anchor.height + POPOVER_GAP;
   const maxHeight = Math.max(0, viewport.height - edgeOffset - POPOVER_GAP);
-  const style: CSSProperties = narrow
-    ? { position: "fixed", left: 0, right: 0, bottom: viewport.visualBottom, maxHeight: viewport.visualHeight === null ? "85vh" : viewport.visualHeight * 0.85 }
-    : { position: "fixed", left, width: MENU_WIDTH, [edge]: edgeOffset };
+  const style: CSSProperties = { position: "fixed", left, width: MENU_WIDTH, [edge]: edgeOffset };
   const submenuWidth = section === "models" ? MODEL_LIST_WIDTH : THINKING_LIST_WIDTH;
   const roomLeft = left - 2 * POPOVER_GAP;
   const roomRight = viewport.width - left - MENU_WIDTH - 2 * POPOVER_GAP;
-  const opensRight = (width: number) => narrow || roomRight >= width || roomRight >= roomLeft;
-  const submenuStyle: CSSProperties = narrow ? {} : {
+  const opensRight = (width: number) => roomRight >= width || roomRight >= roomLeft;
+  const submenuStyle: CSSProperties = {
     position: "absolute",
     [opensRight(submenuWidth) ? "left" : "right"]: MENU_WIDTH + POPOVER_GAP,
     [edge]: 0,
@@ -308,84 +290,64 @@ export function ModelPicker({ sessionId, anchor, initialSection, onClose }: Mode
   };
 
   return (
-    <>
-      {narrow ? (
-        <div data-testid="model-sheet-backdrop" onClick={onClose} className="fixed inset-0 z-40 bg-black/50" aria-hidden="true" />
-      ) : null}
-      <div ref={rootRef} role="dialog" data-testid="model-panel" aria-label="模型与思考级别"
-        aria-busy={pending || undefined} style={style} className="z-50 text-[var(--mpi-strong)]">
-        <div ref={sheetRef} style={{ maxHeight: narrow ? style.maxHeight : maxHeight }} className={narrow
-          ? `${surface} overflow-y-auto rounded-b-none rounded-t-xl border-x-0 border-b-0 pb-[env(safe-area-inset-bottom)]`
-          : "contents"}>
-          {narrow ? (
-            <div aria-hidden="true" data-testid="model-sheet-grabber" className="mx-auto mt-2 h-1 w-9 rounded-full bg-[var(--mpi-muted)] opacity-40" />
-          ) : null}
-          {!narrow || section === undefined ? (
-            <div className={`${narrow ? "" : `${surface} overflow-y-auto`} p-1`} style={{ maxHeight: narrow ? undefined : maxHeight }}>
-              <button ref={modelRowRef} type="button" className={`${rowClass} ${narrow ? "min-h-11" : ""}`}
-                aria-label={`模型 ${modelValue}`} aria-expanded={section === "models"} aria-controls={section === "models" ? submenuId : undefined}
-                onClick={() => changeSection(section === "models" ? undefined : "models")}>
-                <span className="shrink-0 text-[var(--mpi-muted)]">模型</span>
-                <span title={unavailableLabel ?? modelValue} className={`ml-auto min-w-0 truncate ${unavailableLabel ? "text-amber-400" : ""}`}>{modelValue}</span>
-                <span aria-hidden="true" className="shrink-0 text-[var(--mpi-muted)]">{opensRight(MODEL_LIST_WIDTH) ? "›" : "‹"}</span>
-              </button>
-              <button ref={thinkingRowRef} type="button" disabled={!canChooseLevel} className={`${rowClass} ${narrow ? "min-h-11" : ""}`}
-                aria-label={`思考强度 ${levelValue}`} aria-expanded={section === "thinking"} aria-controls={section === "thinking" ? submenuId : undefined}
-                onClick={() => changeSection(section === "thinking" ? undefined : "thinking")}>
-                <span className="shrink-0 text-[var(--mpi-muted)]">思考强度</span>
-                <span className="ml-auto min-w-0 truncate">{levelValue}</span>
-                <span aria-hidden="true" className={`shrink-0 text-[var(--mpi-muted)] ${canChooseLevel ? "" : "invisible"}`}>{opensRight(THINKING_LIST_WIDTH) ? "›" : "‹"}</span>
-              </button>
-              {section === undefined && error !== null ? <ErrorNotice error={error} /> : null}
-            </div>
-          ) : null}
-
-          {section === undefined ? null : (
-            <div id={submenuId} style={submenuStyle} className={narrow ? "" : `${surface} overflow-y-auto overscroll-contain`}>
-              {narrow ? (
-                <button ref={backRef} type="button" onClick={() => changeSection(undefined)} aria-label="返回模型与思考级别"
-                  className="flex min-h-10 w-full items-center gap-2 border-b border-[var(--mpi-border)] px-3 text-left text-sm hover:bg-[var(--mpi-hover)]">
-                  <span aria-hidden="true">‹</span>{section === "models" ? "模型" : "思考强度"}
-                </button>
-              ) : null}
-              {error !== null ? <ErrorNotice error={error} /> : null}
-              {!hasState ? (
-                error === null ? <p className="p-3 text-sm text-[var(--mpi-muted)]">正在加载模型状态…</p> : null
-              ) : section === "models" ? (
-                <>
-                  <ModelList models={models} query={query} unavailableLabel={unavailableLabel}
-                    currentKey={currentKey} defaultKey={newDefault === null ? null : modelIdentity(newDefault)}
-                    highlightedKey={activeKey} searchRef={searchRef} listRef={listRef} pending={pending}
-                    onQueryChange={(value) => { setQuery(value); setHighlightedKey(null); }}
-                    onSearchKeyDown={handleModelKeys} onHighlight={setHighlightedKey} onSelect={selectModel} />
-                  <details className="border-t border-[var(--mpi-border)] px-3 py-2 text-xs text-[var(--mpi-muted)]">
-                    <summary className="cursor-pointer rounded hover:text-[var(--mpi-strong)]">新会话默认</summary>
-                    <p className="mt-2 break-all">{newDefault === null ? "跟随 pi 默认" : `${modelKey(newDefault)}${newDefault.thinkingLevel === undefined ? "" : ` · ${newDefault.thinkingLevel}`}`}</p>
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      <button type="button" onClick={() => void writeDefault(false)} disabled={pending || defaultPending || currentModel === null}
-                        className="rounded px-2 py-2 text-[var(--mpi-strong)] hover:bg-[var(--mpi-hover)] disabled:opacity-50">设为新会话默认</button>
-                      <button type="button" onClick={() => void writeDefault(true)} disabled={pending || defaultPending}
-                        className="rounded px-2 py-2 hover:bg-[var(--mpi-hover)] disabled:opacity-50">跟随 pi 默认</button>
-                    </div>
-                  </details>
-                </>
-              ) : canChooseLevel ? (
-                <div ref={thinkingListRef} role="listbox" aria-label="思考强度" onKeyDown={handleThinkingKeys} className="p-1">
-                  {currentLevels.map((level) => (
-                    <button key={level} type="button" role="option" aria-selected={level === currentLevel}
-                      aria-disabled={pending || undefined} tabIndex={level === selectedLevel ? 0 : -1}
-                      onClick={() => selectLevel(level)} className={`${rowClass} ${narrow ? "min-h-11" : ""}`}>
-                      <span aria-hidden="true" className="w-4 shrink-0 text-center text-[var(--mpi-focus)]">{level === currentLevel ? "✓" : ""}</span>
-                      <span>{level}</span>
-                    </button>
-                  ))}
-                </div>
-              ) : <p className="p-3 text-sm text-[var(--mpi-muted)]">{levelValue}</p>}
-            </div>
-          )}
-        </div>
+    <div ref={rootRef} role="dialog" data-testid="model-panel" aria-label="模型与思考级别"
+      aria-busy={pending || undefined} style={style} className="z-50 text-[var(--mpi-strong)]">
+      <div className={`${surface} overflow-y-auto p-1`} style={{ maxHeight }}>
+        <button ref={modelRowRef} type="button" className={rowClass}
+          aria-label={`模型 ${modelValue}`} aria-expanded={section === "models"} aria-controls={section === "models" ? submenuId : undefined}
+          onClick={() => changeSection(section === "models" ? undefined : "models")}>
+          <span className="shrink-0 text-[var(--mpi-muted)]">模型</span>
+          <span title={unavailableLabel ?? modelValue} className={`ml-auto min-w-0 truncate ${unavailableLabel ? "text-amber-400" : ""}`}>{modelValue}</span>
+          <span aria-hidden="true" className="shrink-0 text-[var(--mpi-muted)]">{opensRight(MODEL_LIST_WIDTH) ? "›" : "‹"}</span>
+        </button>
+        <button ref={thinkingRowRef} type="button" disabled={!canChooseLevel} className={rowClass}
+          aria-label={`思考强度 ${levelValue}`} aria-expanded={section === "thinking"} aria-controls={section === "thinking" ? submenuId : undefined}
+          onClick={() => changeSection(section === "thinking" ? undefined : "thinking")}>
+          <span className="shrink-0 text-[var(--mpi-muted)]">思考强度</span>
+          <span className="ml-auto min-w-0 truncate">{levelValue}</span>
+          <span aria-hidden="true" className={`shrink-0 text-[var(--mpi-muted)] ${canChooseLevel ? "" : "invisible"}`}>{opensRight(THINKING_LIST_WIDTH) ? "›" : "‹"}</span>
+        </button>
+        {section === undefined && error !== null ? <ErrorNotice error={error} /> : null}
       </div>
-    </>
+
+      {section === undefined ? null : (
+        <div id={submenuId} style={submenuStyle} className={`${surface} overflow-y-auto overscroll-contain`}>
+          {error !== null ? <ErrorNotice error={error} /> : null}
+          {!hasState ? (
+            error === null ? <p className="p-3 text-sm text-[var(--mpi-muted)]">正在加载模型状态…</p> : null
+          ) : section === "models" ? (
+            <>
+              <ModelList models={models} query={query} unavailableLabel={unavailableLabel}
+                currentKey={currentKey} defaultKey={newDefault === null ? null : modelIdentity(newDefault)}
+                highlightedKey={activeKey} searchRef={searchRef} listRef={listRef} pending={pending}
+                onQueryChange={(value) => { setQuery(value); setHighlightedKey(null); }}
+                onSearchKeyDown={handleModelKeys} onHighlight={setHighlightedKey} onSelect={selectModel} />
+              <details className="border-t border-[var(--mpi-border)] px-3 py-2 text-xs text-[var(--mpi-muted)]">
+                <summary className="cursor-pointer rounded hover:text-[var(--mpi-strong)]">新会话默认</summary>
+                <p className="mt-2 break-all">{newDefault === null ? "跟随 pi 默认" : `${modelKey(newDefault)}${newDefault.thinkingLevel === undefined ? "" : ` · ${newDefault.thinkingLevel}`}`}</p>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  <button type="button" onClick={() => void writeDefault(false)} disabled={pending || defaultPending || currentModel === null}
+                    className="rounded px-2 py-2 text-[var(--mpi-strong)] hover:bg-[var(--mpi-hover)] disabled:opacity-50">设为新会话默认</button>
+                  <button type="button" onClick={() => void writeDefault(true)} disabled={pending || defaultPending}
+                    className="rounded px-2 py-2 hover:bg-[var(--mpi-hover)] disabled:opacity-50">跟随 pi 默认</button>
+                </div>
+              </details>
+            </>
+          ) : canChooseLevel ? (
+            <div ref={thinkingListRef} role="listbox" aria-label="思考强度" onKeyDown={handleThinkingKeys} className="p-1">
+              {currentLevels.map((level) => (
+                <button key={level} type="button" role="option" aria-selected={level === currentLevel}
+                  aria-disabled={pending || undefined} tabIndex={level === selectedLevel ? 0 : -1}
+                  onClick={() => selectLevel(level)} className={rowClass}>
+                  <span aria-hidden="true" className="w-4 shrink-0 text-center text-[var(--mpi-focus)]">{level === currentLevel ? "✓" : ""}</span>
+                  <span>{level}</span>
+                </button>
+              ))}
+            </div>
+          ) : <p className="p-3 text-sm text-[var(--mpi-muted)]">{levelValue}</p>}
+        </div>
+      )}
+    </div>
   );
 }
 

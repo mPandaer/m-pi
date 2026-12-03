@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { realpathSync } from "node:fs";
 import { ensureProject, login, newSession, prepareOnDesktop, reloadInMobile, PROJECT_NAME, PROJECT_PATH } from "./helpers/workspace.js";
 
@@ -32,6 +32,14 @@ async function ensureProjectOnMobile(page: Page): Promise<void> {
   }, PROJECT_PATH);
   await page.reload();
   await expect(page.getByTestId("mobile-shell")).toBeVisible();
+}
+
+/** 元素完整落在 sheet 的可视框内：没被 sheet 的滚动裁掉。 */
+async function expectInsideSheet(sheet: Locator, target: Locator): Promise<void> {
+  const sheetBox = (await sheet.boundingBox())!;
+  const box = (await target.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(sheetBox.y - 1);
+  expect(box.y + box.height).toBeLessThanOrEqual(sheetBox.y + sheetBox.height + 1);
 }
 
 function drawer(page: Page) {
@@ -443,6 +451,66 @@ test.describe("移动端固定壳", () => {
     expect(Math.round(noticeComposerBox!.y)).toBeGreaterThanOrEqual(44);
     // 裁掉的高度由输入框内部滚动承担，而不是甩到壳外。
     expect(noticeMetrics.scrollHeight).toBeGreaterThan(noticeMetrics.clientHeight);
+  });
+
+  test("模型选择器在 740×260 下标题、chips、搜索框、模型列表与 footer 都能滚到", async ({ page }) => {
+    // 空会话在首次 prompt 前只存在内存里，重载后列表里没有它；先发一轮让它落库。
+    await prepareOnDesktop(page);
+    await newSession(page);
+    await page.getByLabel("输入消息").fill("执行过程样例");
+    await page.getByTestId("composer").getByRole("button", { name: "发送" }).click();
+    await expect(page.getByTestId("chat-scroll").getByText("修复完成。"))
+      .toBeVisible({ timeout: 15_000 });
+    await reloadInMobile(page, { width: 740, height: 260 });
+
+    const chip = page.getByTestId("composer-model");
+    await expect(chip).toBeVisible();
+    await chip.tap();
+    const sheet = page.getByTestId("model-sheet");
+    await expect(sheet).toBeVisible();
+    const options = sheet.getByRole("option");
+    await expect(options).toHaveCount(3);
+
+    // 矮视口下 sheet 顶在 85% 限高里，自身可滚动，内容不被裁成不可达。
+    const sheetBox = (await sheet.boundingBox())!;
+    expect(sheetBox.y).toBeGreaterThanOrEqual(0);
+    expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(260);
+    const metrics = await sheet.evaluate((element) => ({
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+    }));
+    expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+
+    // 顶部固定区：标题、思考强度 chips、搜索框。
+    await sheet.evaluate((element) => { element.scrollTop = 0; });
+    await expectInsideSheet(sheet, sheet.getByRole("heading", { name: "模型与思考强度" }));
+    await expectInsideSheet(sheet, sheet.getByRole("group", { name: "思考强度" }));
+    await expectInsideSheet(sheet, sheet.getByLabel("搜索模型"));
+
+    // 模型列表：列表顶端对齐 sheet 顶端时，同一屏至少完整露出两行模型。
+    const list = sheet.getByRole("listbox", { name: "模型" });
+    await list.evaluate((element) => { element.scrollIntoView({ block: "start" }); });
+    const visibleOptions = async (): Promise<number> => {
+      const box = (await sheet.boundingBox())!;
+      let count = 0;
+      for (const option of await options.all()) {
+        const optionBox = await option.boundingBox();
+        if (optionBox === null) continue;
+        if (optionBox.y >= box.y - 1 && optionBox.y + optionBox.height <= box.y + box.height + 1) {
+          count += 1;
+        }
+      }
+      return count;
+    };
+    expect(await visibleOptions()).toBeGreaterThanOrEqual(2);
+
+    // footer：滚到底后「设为默认」与「跟随 pi」都完整可见、可点。
+    const save = sheet.getByRole("button", { name: "设为默认" });
+    await save.scrollIntoViewIfNeeded();
+    await expectInsideSheet(sheet, sheet.getByText(/^新会话默认：/));
+    await expectInsideSheet(sheet, save);
+    await expectInsideSheet(sheet, sheet.getByRole("button", { name: "跟随 pi" }));
+    expect((await save.boundingBox())!.height).toBeGreaterThanOrEqual(40);
   });
 });
 
