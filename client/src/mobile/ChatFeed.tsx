@@ -146,6 +146,7 @@ export function ChatFeed({
         sessionId={sessionId}
         expanded={open}
         onToggle={toggle}
+        copyAlwaysVisible
         {...(onPromote === undefined ? {} : { onPromote })}
         {...(onWithdraw === undefined ? {} : { onWithdraw })}
       />

@@ -5,6 +5,7 @@ import { useWorkspaceSession } from "../core/hooks/useWorkspaceSession.js";
 import { useAppStore } from "../core/store/app.js";
 import { useSessionStore } from "../core/store/session.js";
 import { ChatFeed } from "./ChatFeed.js";
+import { Composer } from "./Composer.js";
 import { Drawer } from "./Drawer.js";
 import { SessionScreen } from "./SessionScreen.js";
 import { SessionActions } from "./sheets/SessionActions.js";
@@ -25,6 +26,10 @@ export function MobileShell() {
   const promoteQueued = useSessionStore((state) => state.promoteQueued);
   const withdrawQueued = useSessionStore((state) => state.withdrawQueued);
   const reconnectSession = useSessionStore((state) => state.reconnectSession);
+  const sendMessage = useSessionStore((state) => state.sendMessage);
+  const abort = useSessionStore((state) => state.abort);
+  const connection = useSessionStore((state) => state.connection);
+  const stopRequest = useSessionStore((state) => state.stopRequest);
 
   useWorkspaceSession(selectedSessionId);
 
@@ -88,14 +93,26 @@ export function MobileShell() {
             正在加载会话…
           </div>
         ) : (
-          <ChatFeed
-            sessionId={syncedView.sessionId}
-            entries={syncedView.entries}
-            error={syncedView.state.error}
-            onReconnect={() => reconnectSession(syncedView.sessionId)}
-            onPromote={promoteQueued}
-            onWithdraw={withdrawQueued}
-          />
+          <>
+            <ChatFeed
+              sessionId={syncedView.sessionId}
+              entries={syncedView.entries}
+              error={syncedView.state.error}
+              onReconnect={() => reconnectSession(syncedView.sessionId)}
+              onPromote={promoteQueued}
+              onWithdraw={withdrawQueued}
+            />
+            <Composer
+              sessionId={syncedView.sessionId}
+              status={status}
+              onSend={sendMessage}
+              onStop={() => { abort(); }}
+              stopStatus={stopRequest?.status ?? null}
+              connected={connection === "open"}
+              synced={syncedView.status === "synced"}
+              contextUsage={syncedView.state.contextUsage ?? null}
+            />
+          </>
         )}
       </SessionScreen>
       <Drawer

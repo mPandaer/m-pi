@@ -109,6 +109,13 @@ const scenario = {
     },
     { match: "set_thinking_level", repeat: true, responseDelayMs: 450 },
     {
+      // 发送确认迟迟不回：客户端停在「未确认发送」提示区，直到 15s 超时给出结果。
+      match: "prompt",
+      matchMessage: "未确认发送样例",
+      response: { disposition: "accepted" },
+      responseDelayMs: 20000,
+    },
+    {
       match: "get_session_stats",
       repeat: true,
       response: { contextUsage: { tokens: 4200, contextWindow: 200000, percent: 2.1 } },

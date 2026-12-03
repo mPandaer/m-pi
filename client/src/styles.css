@@ -92,6 +92,11 @@ details[open] > summary > .mpi-disclosure {
 /* 手机上把输入区抬到底部安全区之上；桌面无 inset 时为 0。 */
 .mpi-composer-dock { padding-bottom: env(safe-area-inset-bottom, 0px); }
 
+/* 手机输入框默认最多 160px；可视高度被软键盘压矮时给提示区、工具行、附件行与发送键让出空间。 */
+.mpi-mobile-composer-input {
+  max-height: max(48px, min(160px, calc(var(--mpi-app-height, 100dvh) - 150px - var(--mpi-composer-attachments, 0px) - var(--mpi-composer-notice, 0px))));
+}
+
 @media (forced-colors: none) {
   :is(.mpi-scroll-x, .mpi-scroll-y) {
     scrollbar-width: thin;

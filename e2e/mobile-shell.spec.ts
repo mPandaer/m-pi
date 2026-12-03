@@ -2,6 +2,17 @@ import { expect, test, type Page } from "@playwright/test";
 import { realpathSync } from "node:fs";
 import { ensureProject, login, newSession, prepareOnDesktop, reloadInMobile, PROJECT_NAME, PROJECT_PATH } from "./helpers/workspace.js";
 
+/** 一张 4x4 不透明红 PNG：四张附件足够把预览行撑到限高。 */
+const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGO4Y2PzHxkzkC4AAO2YJTEp0GzbAAAAAElFTkSuQmCC";
+
+function pngFiles(count: number): Array<{ name: string; mimeType: string; buffer: Buffer }> {
+  return Array.from({ length: count }, (_, index) => ({
+    name: `pixel-${index}.png`,
+    mimeType: "image/png",
+    buffer: Buffer.from(PNG_BASE64, "base64"),
+  }));
+}
+
 /** 手机视口下的项目预置：共享数据库里可能已有该项目，用接口补齐后刷新壳。 */
 async function ensureProjectOnMobile(page: Page): Promise<void> {
   const projectRealPath = realpathSync(PROJECT_PATH);
@@ -118,7 +129,7 @@ test.describe("移动端固定壳", () => {
   });
 
   test("对话区贴顶、发消息后滚到底，页面本身不滚动", async ({ page }) => {
-    // 输入区属于后续任务：先在桌面宽度发出多轮消息，再切手机视口重载。
+    // 先在桌面宽度发出多轮消息，再切手机视口重载。
     await prepareOnDesktop(page);
     await newSession(page);
     for (let turn = 0; turn < 6; turn += 1) {
@@ -132,6 +143,8 @@ test.describe("移动端固定壳", () => {
     const feed = page.getByTestId("mobile-chat-feed");
     await expect(feed).toBeVisible();
     await expect(feed.getByText("修复完成。")).toHaveCount(6);
+    // 手机端复制按钮不需要 hover，直接可见。
+    await expect(feed.getByTestId("user-copy").last()).toHaveCSS("opacity", "1");
 
     // 对话区紧接会话头：没有留下未实现的输入区空隙，也没有页面级滚动。
     const header = page.getByRole("heading", { level: 1 }).locator("xpath=..");
@@ -287,6 +300,149 @@ test.describe("移动端固定壳", () => {
       return id !== null && id !== previous;
     }).toBe(true);
     await expect(drawer(page)).toHaveAttribute("aria-hidden", "true");
+  });
+
+  test("输入区贴住可视底部，软键盘缩小时仍贴底", async ({ page }) => {
+    await prepareOnDesktop(page);
+    await newSession(page);
+    // 重载前挂上替身，让应用只监听可视视口的收缩。
+    await page.addInitScript((bounds) => {
+      const fake = Object.assign(new EventTarget(), bounds);
+      Object.defineProperty(window, "visualViewport", { configurable: true, get: () => fake });
+    }, { height: viewport.height, offsetTop: 0 });
+    await reloadInMobile(page, viewport);
+
+    const composer = page.getByTestId("composer");
+    const input = page.getByLabel("输入消息");
+    await expect(composer).toBeVisible();
+    await input.fill("你好");
+
+    const shrunk = { height: 500, offsetTop: 36 };
+    await page.evaluate((bounds) => {
+      const fake = Object.assign(window.visualViewport!, bounds);
+      fake.dispatchEvent(new Event("resize"));
+    }, shrunk);
+    const visibleBottom = shrunk.offsetTop + shrunk.height;
+
+    await expect.poll(async () => {
+      const box = await composer.boundingBox();
+      return Math.round(box!.y + box!.height);
+    }).toBe(visibleBottom);
+
+    const [composerBox, feedBox, sendBox] = await Promise.all([
+      composer.boundingBox(),
+      page.getByTestId("mobile-chat-feed").boundingBox(),
+      composer.getByRole("button", { name: "发送" }).boundingBox(),
+    ]);
+    expect(Math.round(composerBox!.y)).toBeGreaterThanOrEqual(shrunk.offsetTop);
+    // 对话流与输入区之间没有空隙，输入区也没有被溢出裁掉。
+    expect(Math.abs(feedBox!.y + feedBox!.height - composerBox!.y)).toBeLessThanOrEqual(1);
+    expect(sendBox!.height).toBeGreaterThanOrEqual(40);
+    expect(sendBox!.y + sendBox!.height).toBeLessThanOrEqual(visibleBottom);
+    expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(0);
+  });
+
+  test("横屏软键盘缩小时多行草稿可滚动，发送键不被裁切", async ({ page }) => {
+    await prepareOnDesktop(page);
+    await newSession(page);
+    await page.addInitScript((bounds) => {
+      const fake = Object.assign(new EventTarget(), bounds);
+      Object.defineProperty(window, "visualViewport", { configurable: true, get: () => fake });
+    }, { height: 390, offsetTop: 0 });
+    await reloadInMobile(page, { width: 740, height: 390 });
+
+    const input = page.getByLabel("输入消息");
+    await input.fill(Array.from({ length: 12 }, (_, index) => `第 ${index + 1} 行`).join("\n"));
+
+    // 软键盘弹出：可视视口只剩 300 高，并从 30 开始。
+    const shrunk = { height: 300, offsetTop: 30 };
+    await page.evaluate((bounds) => {
+      const fake = Object.assign(window.visualViewport!, bounds);
+      fake.dispatchEvent(new Event("resize"));
+    }, shrunk);
+    const visibleBottom = shrunk.offsetTop + shrunk.height;
+
+    const composer = page.getByTestId("composer");
+    await expect.poll(async () => {
+      const box = await composer.boundingBox();
+      return Math.round(box!.y + box!.height);
+    }).toBe(visibleBottom);
+
+    const send = composer.getByRole("button", { name: "发送" });
+    const [composerBox, sendBox, metrics] = await Promise.all([
+      composer.boundingBox(),
+      send.boundingBox(),
+      input.evaluate((element) => ({ scrollHeight: element.scrollHeight, clientHeight: element.clientHeight })),
+    ]);
+    expect(Math.round(composerBox!.y)).toBeGreaterThanOrEqual(shrunk.offsetTop);
+    expect(sendBox!.height).toBeGreaterThanOrEqual(40);
+    expect(sendBox!.y + sendBox!.height).toBeLessThanOrEqual(visibleBottom);
+    // 草稿超出可视高度后输入框内部滚动，而不是把发送键顶出屏幕。
+    expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+    await input.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    expect(await input.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  });
+
+  test("横屏 740×300 下 6 行草稿、4 张附件与未确认发送提示区并存，发送键仍完整可见", async ({ page }) => {
+    await prepareOnDesktop(page);
+    await newSession(page);
+    await reloadInMobile(page, { width: 740, height: 300 });
+
+    const input = page.getByLabel("输入消息");
+    await input.fill(Array.from({ length: 6 }, (_, index) => `第 ${index + 1} 行`).join("\n"));
+    const attachments = page.getByTestId("composer-attachments");
+    await page.setInputFiles('input[type="file"]', pngFiles(4));
+    await expect(attachments.locator("img")).toHaveCount(4);
+
+    const composer = page.getByTestId("composer");
+    await expect.poll(async () => {
+      const box = await composer.boundingBox();
+      return Math.round(box!.y + box!.height);
+    }).toBe(300);
+
+    const [composerBox, attachmentsBox, sendBox] = await Promise.all([
+      composer.boundingBox(),
+      attachments.boundingBox(),
+      composer.getByRole("button", { name: "发送" }).boundingBox(),
+    ]);
+    // 附件预览行限高（一行缩略图），多张图横向滚动，不把工具行顶出可视区。
+    expect(attachmentsBox!.height).toBeLessThanOrEqual(68);
+    // 输入框随可用高度收缩，发送键始终完整落在可视区内。
+    expect(sendBox!.height).toBeGreaterThanOrEqual(40);
+    expect(sendBox!.y + sendBox!.height).toBeLessThanOrEqual(300);
+    expect(Math.round(composerBox!.y)).toBeGreaterThanOrEqual(44);
+
+    // 再叠一层「未确认发送」提示区（文案 + 「清除未确认的发送」按钮）：它也要进收缩预算。
+    const draft = ["未确认发送样例", ...Array.from({ length: 5 }, (_, index) => `第 ${index + 2} 行`)].join("\n");
+    await input.fill(draft);
+    await composer.getByRole("button", { name: "发送" }).tap();
+    // e2e 假 pi 压着这条 prompt 的回执，客户端 15s 后把发送转成「结果未知」。
+    const notice = page.getByTestId("composer-notice");
+    await expect(notice).toContainText("等待发送确认超时", { timeout: 25_000 });
+    await expect(composer.getByRole("button", { name: "清除未确认的发送" })).toBeVisible();
+    // 提示出现后草稿与附件都还在（未确认前不清空），可视高度却一样是 300。
+    expect(await input.inputValue()).toBe(draft);
+    await expect(attachments.locator("img")).toHaveCount(4);
+
+    await expect.poll(async () => {
+      const box = await composer.boundingBox();
+      return Math.round(box!.y + box!.height);
+    }).toBe(300);
+
+    const [noticeBox, noticeComposerBox, noticeSendBox, noticeMetrics] = await Promise.all([
+      notice.boundingBox(),
+      composer.boundingBox(),
+      composer.getByRole("button", { name: "发送", exact: true }).boundingBox(),
+      input.evaluate((element) => ({ scrollHeight: element.scrollHeight, clientHeight: element.clientHeight })),
+    ]);
+    // 提示区自己完整落在可视区内，且不把发送键顶出去。
+    expect(noticeBox!.height).toBeGreaterThanOrEqual(40);
+    expect(noticeBox!.y + noticeBox!.height).toBeLessThanOrEqual(300);
+    expect(noticeSendBox!.height).toBeGreaterThanOrEqual(40);
+    expect(noticeSendBox!.y + noticeSendBox!.height).toBeLessThanOrEqual(300);
+    expect(Math.round(noticeComposerBox!.y)).toBeGreaterThanOrEqual(44);
+    // 裁掉的高度由输入框内部滚动承担，而不是甩到壳外。
+    expect(noticeMetrics.scrollHeight).toBeGreaterThan(noticeMetrics.clientHeight);
   });
 });
 

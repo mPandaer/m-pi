@@ -58,7 +58,7 @@ export function SessionScreen({
           ⋯
         </button>
       </header>
-      {/* 内容区是列向 flex：对话流用 flex-1 撑满，输入区接入后从底部占位。 */}
+      {/* 内容区是列向 flex：对话流用 flex-1 撑满，输入区固定在底部。 */}
       <main className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</main>
     </div>
   );

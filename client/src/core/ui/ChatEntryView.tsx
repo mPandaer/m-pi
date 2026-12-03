@@ -23,26 +23,31 @@ export interface ChatEntryViewProps {
   onPromote?: (entryId: string) => void;
   /** 撤回一条排队消息。 */
   onWithdraw?: (entryId: string) => void;
+  /** 无 hover 的外壳（手机）传入 true：复制按钮移到气泡内常显。 */
+  copyAlwaysVisible?: boolean;
 }
 
-function UserBubble({ sessionId, entry, onPromote, onWithdraw, onOpenImage }: {
+function UserBubble({ sessionId, entry, onPromote, onWithdraw, onOpenImage, copyAlwaysVisible = false }: {
   sessionId: string;
   entry: ChatEntry;
   onPromote?: (entryId: string) => void;
   onWithdraw?: (entryId: string) => void;
   onOpenImage?: ChatEntryViewProps["onOpenImage"];
+  copyAlwaysVisible?: boolean;
 }) {
   const [failedSources, setFailedSources] = useState<ReadonlySet<string>>(() => new Set());
   const queued = entry.queued === true;
   const srcs = imageSrcs(sessionId, entry);
   const imageCount = entry.images?.length ?? 0;
   const hasImages = srcs.some((src) => !failedSources.has(src));
+  // 排队气泡顶部已有操作行，气泡内再常显复制会与撤回按钮重叠；桌面仍保留气泡外复制。
+  const showCopy = !(queued && copyAlwaysVisible);
   return (
     <article
       className={
         queued
-          ? "group relative ml-auto w-fit max-w-[90%] rounded-xl border border-dashed border-[var(--mpi-focus)] bg-[var(--mpi-bubble)] px-3 py-2"
-          : "group relative ml-auto w-fit max-w-[90%] rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2"
+          ? `group relative ml-auto w-fit max-w-[90%] rounded-xl border border-dashed border-[var(--mpi-focus)] bg-[var(--mpi-bubble)] px-3 py-2${copyAlwaysVisible && showCopy ? " pr-8" : ""}`
+          : `group relative ml-auto w-fit max-w-[90%] rounded-xl border border-[var(--mpi-bubble-border)] bg-[var(--mpi-bubble)] px-3 py-2${copyAlwaysVisible ? " pr-8" : ""}`
       }
     >
       {queued ? (
@@ -98,13 +103,17 @@ function UserBubble({ sessionId, entry, onPromote, onWithdraw, onOpenImage }: {
       {entry.text === "" ? null : (
         <div className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-[var(--mpi-strong)]">{entry.text}</div>
       )}
-      <div
-        data-testid="user-copy"
-        className="absolute top-1/2 -translate-y-1/2 whitespace-nowrap opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
-        style={{ right: "calc(100% + 6px)" }}
-      >
-        <CopyButton text={entry.text} label="复制消息" />
-      </div>
+      {showCopy ? (
+        <div
+          data-testid="user-copy"
+          className={copyAlwaysVisible
+            ? "absolute right-1 top-1 whitespace-nowrap"
+            : "absolute top-1/2 -translate-y-1/2 whitespace-nowrap opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100"}
+          {...(copyAlwaysVisible ? {} : { style: { right: "calc(100% + 6px)" } })}
+        >
+          <CopyButton text={entry.text} label="复制消息" />
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -119,14 +128,24 @@ export const ChatEntryView = memo(function ChatEntryView({
   onToolToggle,
   onPromote,
   onWithdraw,
+  copyAlwaysVisible = false,
 }: ChatEntryViewProps) {
   switch (entry.type) {
     case "user":
-      return <UserBubble sessionId={sessionId} entry={entry} onOpenImage={onOpenImage} onPromote={onPromote} onWithdraw={onWithdraw} />;
+      return (
+        <UserBubble
+          sessionId={sessionId}
+          entry={entry}
+          onOpenImage={onOpenImage}
+          onPromote={onPromote}
+          onWithdraw={onWithdraw}
+          copyAlwaysVisible={copyAlwaysVisible}
+        />
+      );
 
     case "assistant":
       return (
-        <article className="group relative px-1 py-1">
+        <article className={`group relative px-1 py-1${copyAlwaysVisible ? " pr-8" : ""}`}>
           {showThinking && entry.thinking !== undefined && entry.thinking !== "" ? (
             <details className="mb-2 rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-surface)]">
               <summary className="mpi-disclosure-summary flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs text-[var(--mpi-muted)] hover:text-[var(--mpi-strong)]">
@@ -139,7 +158,9 @@ export const ChatEntryView = memo(function ChatEntryView({
             </details>
           ) : null}
           {entry.text !== "" ? <Markdown text={entry.text} onOpenPath={onOpenPath} /> : null}
-          <div className="absolute right-1 top-1 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+          <div className={copyAlwaysVisible
+            ? "absolute right-1 top-1"
+            : "absolute right-1 top-1 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100"}>
             <CopyButton text={entry.text} label="复制回复" />
           </div>
         </article>
@@ -192,10 +213,12 @@ export interface ChatRowViewProps {
   onPromote?: (entryId: string) => void;
   /** 撤回一条排队消息。 */
   onWithdraw?: (entryId: string) => void;
+  /** 无 hover 的外壳（手机）传入 true：复制按钮移到气泡内常显。 */
+  copyAlwaysVisible?: boolean;
 }
 
 /** 渲染一行：执行过程摘要、过程子行、运行状态记录，或普通条目。 */
-export function ChatRowView({ row, sessionId, expanded, onToggle, onOpenPath, onOpenImage, onPromote, onWithdraw }: ChatRowViewProps) {
+export function ChatRowView({ row, sessionId, expanded, onToggle, onOpenPath, onOpenImage, onPromote, onWithdraw, copyAlwaysVisible }: ChatRowViewProps) {
   if (row.kind === "process") {
     return <ProcessSummary row={row} onToggle={(open) => onToggle(row.id, open)} />;
   }
@@ -235,6 +258,7 @@ export function ChatRowView({ row, sessionId, expanded, onToggle, onOpenPath, on
       onToolToggle={(open) => onToggle(row.entry.id, open)}
       {...(onPromote === undefined ? {} : { onPromote })}
       {...(onWithdraw === undefined ? {} : { onWithdraw })}
+      {...(copyAlwaysVisible === undefined ? {} : { copyAlwaysVisible })}
     />
   );
 }

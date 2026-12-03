@@ -154,3 +154,22 @@ it("空会话显示开始新的对话", () => {
   expect(screen.getByText("开始新的对话", { exact: true })).toBeInTheDocument();
   expect(screen.getByTestId("mobile-chat-feed")).toBeInTheDocument();
 });
+
+it("用户与助手复制按钮在气泡内常显，不依赖 hover", () => {
+  render(<Harness entries={[
+    user("你好"),
+    { id: "a1", type: "assistant", text: "回复", assistantEnd: "final" },
+  ]} />);
+
+  const userArticle = screen.getByText("你好").closest("article")!;
+  const userSlot = screen.getByTestId("user-copy");
+  expect(userArticle).toContainElement(userSlot);
+  expect(userSlot.className).not.toContain("opacity-0");
+  expect(userSlot.className).not.toContain("group-hover");
+  expect(userSlot).not.toHaveStyle({ right: "calc(100% + 6px)" });
+
+  const assistantArticle = screen.getByText("回复").closest("article")!;
+  const assistantCopy = screen.getByRole("button", { name: "复制回复" });
+  expect(assistantArticle).toContainElement(assistantCopy);
+  expect(assistantCopy.parentElement!.className).not.toContain("opacity-0");
+});

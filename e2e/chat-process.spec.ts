@@ -1035,6 +1035,12 @@ test.describe("手机触屏跨门槛", () => {
         await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + moved }] });
       }
       await expect.poll(() => feed.evaluate((el) => el.scrollTop)).toBeLessThan(startTop - 60);
+      // 最后一次触摸位移可能晚于 CDP 调用落地：先等滚动停稳，再取锚点作基线。
+      await expect.poll(async () => {
+        const settled = await feed.evaluate((el) => el.scrollTop);
+        await feed.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+        return (await feed.evaluate((el) => el.scrollTop)) === settled;
+      }, "触摸位移停稳").toBe(true);
       expect(await distance()).toBeGreaterThan(24);
       const touching = await anchorRow(page, "mobile-chat-feed");
 
