@@ -28,13 +28,16 @@ async function probePage({ pageUrl, pageKey }: MagpieConfig, fetchImpl: typeof f
       method: "GET", redirect: "manual", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       headers: { cookie: `${pageCookieName(pageUrl)}=${pageKey}` },
     });
-    await response.body?.cancel();
-    if (response.status === 401 || response.status === 403) return "key-rejected";
-    if (response.status === 200 || (response.status >= 300 && response.status < 400)) return "reachable";
+    const { status } = response;
+    let result: PageProbe = "unreachable";
+    if (status === 401 || status === 403) result = "key-rejected";
+    else if (status === 200 || (status >= 300 && status < 400)) result = "reachable";
+    // 已收到的 HTTP 状态不因响应体取消失败而改变。
+    void response.body?.cancel().catch(() => {});
+    return result;
   } catch {
     return "unreachable";
   }
-  return "unreachable";
 }
 
 async function probeGateway({ gatewayUrl = DEFAULT_GATEWAY_URL, pageKey }: MagpieConfig, fetchImpl: typeof fetch): Promise<string | undefined> {

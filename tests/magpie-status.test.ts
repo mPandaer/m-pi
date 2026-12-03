@@ -122,6 +122,23 @@ describe("probeMagpie", () => {
     expect(status.notice).not.toContain("上游诊断");
   });
 
+  it("页面返回 403 后响应体出错，仍提示密钥被拒绝", async () => {
+    const response = new Response(new ReadableStream<Uint8Array>({
+      pull() { throw new Error("上游响应体中断"); },
+    }), { status: 403 });
+    const reader = response.body!.getReader();
+    await expect(reader.read()).rejects.toThrow("上游响应体中断");
+    reader.releaseLock();
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => String(url).endsWith("/api/hello")
+      ? Response.json({ name: "magpie", version: healthy.version })
+      : response);
+    const probe = await probeMagpie(magpie, fetchImpl);
+    const status = buildMagpieStatus({ ...input, probe });
+    expect(probe).toMatchObject({ pageReachable: false, pageKeyRejected: true });
+    expect(status.notice).toContain("MAGPIE_WEB_KEY 可能已变更");
+    expect(status.notice).not.toContain("magpie 未运行");
+  });
+
   it("页面连接被拒绝时提示 magpie 未运行，而不是密钥被拒绝", async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new TypeError("连接被拒绝"));
     const probe = await probeMagpie(magpie, fetchImpl);
