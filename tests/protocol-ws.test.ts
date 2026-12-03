@@ -775,3 +775,50 @@ it("背压中的普通 resync 不会被同 revision 的 watch 取消", async () 
     await ctx.close();
   }
 });
+
+it("工具图片字节不进入实时补丁、快照或 entry.sync", async () => {
+  const image = { type: "image", mimeType: "image/png", data: "ZXhhY3QtaW1hZ2UtYnl0ZXM=" };
+  const content = [{ type: "text", text: "工具仍显示文字" }, image];
+  const { ctx, server, socket, session } = await setup({ scenario: {
+    ...scenario("/tmp"),
+    entries: [
+      { id: "saved-user", type: "message", message: { role: "user", content: "先读图片" } },
+      { id: "saved-call", type: "message", message: { role: "assistant", content: [
+        { type: "toolCall", id: "saved", name: "read", arguments: {} },
+      ] } },
+      { id: "saved-tool", type: "message", message: { role: "toolResult", toolCallId: "saved", toolName: "read", content } },
+    ],
+    steps: [{ match: "prompt", response: { disposition: "started" }, events: [
+      { type: "agent_start" },
+      { type: "tool_execution_end", toolCallId: "live", toolName: "read", result: { content, details: { nested: image } } },
+      { type: "agent_settled" },
+    ] }],
+  } });
+  try {
+    await ctx.manager.prompt(session.id, "先落库", "init");
+    await ctx.manager.closeSession(session.id);
+    const send = (message: object) => socket.send(JSON.stringify({ ...message, sessionId: session.id }));
+    send({ type: "subscribe" });
+    const snapshot = await nextOfType(socket, "snapshot");
+    const saved = snapshot.entries.find((entry: any) => entry.toolCallId === "saved");
+    expect(saved).toBeDefined();
+    const check = (frame: unknown) => {
+      const wire = JSON.stringify(frame);
+      expect(wire).toContain("工具仍显示文字");
+      expect(wire).not.toContain(image.data);
+    };
+    check(snapshot);
+    send({ type: "entry.sync", id: saved.id });
+    check(await nextOfType(socket, "patch"));
+    await ctx.manager.prompt(session.id, "实时读图片", "live");
+    for (;;) {
+      const patch = await nextOfType(socket, "patch");
+      if (!patch.ops.some((op: any) => op.entry?.toolCallId === "live")) continue;
+      check(patch);
+      break;
+    }
+  } finally {
+    await server.close();
+    await ctx.close();
+  }
+});

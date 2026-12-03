@@ -15,7 +15,7 @@ import { SESSION_COOKIE, verifySessionToken } from "../auth.js";
 import { HttpError } from "../http-errors.js";
 import type { ManagerEvent } from "../sessions/manager.js";
 import { APP_COMMANDS, isTuiOnly } from "./app-commands.js";
-import { OutboundQueue, type OutboundOptions } from "./outbound.js";
+import { OutboundQueue, stripImageBytes, type OutboundOptions } from "./outbound.js";
 
 export interface WsHub {
   connect(socket: WebSocket, request: FastifyRequest): void;
@@ -72,7 +72,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
   function send(state: ConnectionState, message: ServerMessage): void {
     if (state.socket.readyState !== state.socket.OPEN) return;
     try {
-      state.socket.send(JSON.stringify(message));
+      state.socket.send(JSON.stringify(message, stripImageBytes));
     } catch {
       // 连接在写入前关闭：忽略，由 close 事件清理状态。
     }

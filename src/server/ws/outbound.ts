@@ -47,8 +47,17 @@ function entryIdOf(op: PatchOp): string | null {
   }
 }
 
+/** 投影 pi 图片块，保留其位置和 MIME，不发送数据。 */
+export function stripImageBytes(_key: string, value: unknown): unknown {
+  const block = record(value);
+  if (block?.type === "image" && typeof block.data === "string") {
+    return { type: "image", mimeType: block.mimeType };
+  }
+  return value;
+}
+
 function measure(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value), "utf8");
+  return Buffer.byteLength(JSON.stringify(value, stripImageBytes), "utf8");
 }
 
 function record(value: unknown): Record<string, unknown> | null {
