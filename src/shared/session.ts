@@ -165,7 +165,7 @@ export type PatchOp =
   | { op: "entry.append"; id: string; field: "text" | "thinking"; offset: number; text: string }
   | { op: "entry.replace"; entry: ChatEntry }
   | { op: "entry.finalize"; entry: ChatEntry }
-  | { op: "entry.upsert"; entry: ChatEntry }
+  | { op: "entry.upsert"; entry: ChatEntry; queueFront?: true }
   | { op: "entry.remove"; id: string }
   | { op: "state.patch"; state: Partial<SessionState> }
   | { op: "commands.replace"; commands: CommandInfo[] }

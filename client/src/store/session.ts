@@ -175,9 +175,20 @@ export function applyPatch(view: SessionView, frame: PatchFrame): ApplyResult {
         break;
       }
       case "entry.replace":
-      case "entry.finalize":
-      case "entry.upsert": {
+      case "entry.finalize": {
         replaceEntry(view, { ...op.entry });
+        break;
+      }
+      case "entry.upsert": {
+        if (op.queueFront) {
+          view.entries = view.entries.filter(({ id }) => id !== op.entry.id);
+          const firstWaiting = view.entries.findIndex((entry) => entry.queued);
+          const entry = { ...op.entry };
+          view.entries.splice(firstWaiting === -1 ? view.entries.length : firstWaiting, 0, entry);
+          view.entriesById.set(entry.id, entry);
+        } else {
+          replaceEntry(view, { ...op.entry });
+        }
         break;
       }
       case "entry.remove": {

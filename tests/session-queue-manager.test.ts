@@ -4,6 +4,9 @@ import { join } from "node:path";
 import { setTimeout as nextTimer } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { applyPatch, viewFromSnapshot } from "../client/src/store/session.js";
+import type { PatchFrame } from "../src/shared/ws.js";
+import { OutboundQueue } from "../src/server/ws/outbound.js";
 import { openDatabase } from "../src/server/db.js";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { RpcClient } from "../src/server/rpc/client.js";
@@ -424,6 +427,70 @@ it.each(["closeSession", "abort"] as const)("出队查模型时 %s，重开后�
     expect(rebuilt).toHaveBeenCalledWith(sessionId);
     expect(promptTexts()).toEqual(["先跑测试", "排队图片"]);
     expect(entry("user-c2")?.queued).toBeUndefined();
+  } finally {
+    unsubscribe();
+  }
+});
+
+
+it.each([
+  { backpressured: false, promoted: false },
+  { backpressured: true, promoted: false },
+  { backpressured: false, promoted: true },
+  { backpressured: true, promoted: true },
+])("派发回滚后快照与补丁保持队列顺序（背压：$backpressured，定向：$promoted）", async ({ backpressured, promoted }) => {
+  const firstId = promoted ? "user-c3" : "user-c2";
+  const secondId = promoted ? "user-c2" : "user-c3";
+  const firstText = promoted ? "C" : "B";
+  const secondText = promoted ? "B" : "C";
+  const { manager, sessionId, snapshot, release, waitForPrompt, promptTexts } = await context([
+    firstTurn,
+    { match: "prompt", matchMessage: firstText, error: "pi 拒绝出队" },
+    finishPrompt,
+  ]);
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "B", "c2");
+  await manager.prompt(sessionId, "C", "c3");
+  const view = viewFromSnapshot(snapshot());
+  let buffered = backpressured ? 1024 * 1024 : 0;
+  const frames: PatchFrame[] = [];
+  const outbound = new OutboundQueue({
+    send: (message) => { if (message.type === "patch") frames.push(message); },
+    bufferedAmount: () => buffered,
+    onInvalidate: vi.fn(),
+  });
+  outbound.noteSnapshot(sessionId, view.revision);
+  const unsubscribe = manager.subscribe((event) => {
+    if (event.type !== "ops" || event.sessionId !== sessionId) return;
+    outbound.push(sessionId, event.ops, event.revision);
+    outbound.flush();
+  });
+  const waiting = (entries: typeof view.entries) => entries.filter((entry) => entry.queued).map(({ id }) => id);
+  try {
+    // 空闲后触发定向发送，确保使用同一进程里的「仅拒绝一次」场景。
+    let promotion: Promise<void> | undefined;
+    const unsubscribeSettle = manager.subscribe((event) => {
+      if (promoted && event.type === "ops" && event.state.status !== "running" && promotion === undefined) {
+        promotion = manager.promoteQueued(sessionId, firstId);
+      }
+    });
+    release("settle");
+    try {
+      await vi.waitFor(() => expect(snapshot().state.error).toBe("pi 拒绝出队"));
+      await promotion;
+    } finally {
+      unsubscribeSettle();
+    }
+    expect(promptTexts()).toEqual(["先跑测试", firstText]);
+    buffered = 0;
+    outbound.flush();
+    for (const frame of frames) expect(applyPatch(view, frame)).toBe("ok");
+    expect({ patch: waiting(view.entries), snapshot: waiting(snapshot().entries) }).toEqual({
+      patch: [firstId, secondId], snapshot: [firstId, secondId],
+    });
+    await manager.promoteQueued(sessionId, firstId);
+    await waitForPrompt(4);
+    expect(promptTexts()).toEqual(["先跑测试", firstText, firstText, secondText]);
   } finally {
     unsubscribe();
   }

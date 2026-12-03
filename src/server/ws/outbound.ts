@@ -256,8 +256,10 @@ export class OutboundQueue {
           (item) => item.op !== "entry.append" && entryIdOf(item) === id,
         );
         const prior = pending.ops[index];
-        // 等待气泡首次派发的位置和入队位置不同，合并不能把它移回早先的位置。
-        if (prior !== undefined && "entry" in prior && prior.entry.queued && !entry.queued) {
+        // 派发和回滚都会改变位置，合并时按移动发生的顺序发布。
+        const moved = (op.op === "entry.upsert" && op.queueFront)
+          || (prior !== undefined && "entry" in prior && prior.entry.queued && !entry.queued);
+        if (index >= 0 && moved) {
           pending.ops.splice(index, 1);
           pending.ops.push(normalized);
         } else if (index >= 0) pending.ops[index] = normalized;

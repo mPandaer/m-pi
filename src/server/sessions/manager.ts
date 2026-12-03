@@ -1382,9 +1382,10 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
           error: error instanceof RpcClientClosedError ? "排队消息发送状态未知" : errorMessage(error),
         };
         session.queue.requeueFront(item);
-        const requeued = queuedViewEntry(item);
-        upsertViewEntry(session, requeued);
-        session.pendingOps.push({ op: "entry.upsert", entry: { ...requeued } });
+        const waiting = session.queue.list().map(queuedViewEntry);
+        session.view.entries = session.view.entries.filter((entry) => entry.id !== item.entryId && !entry.queued);
+        session.view.entries.push(...waiting);
+        session.pendingOps.push({ op: "entry.upsert", entry: { ...waiting[0]! }, queueFront: true });
         emitOps(session, true);
         return;
       }
