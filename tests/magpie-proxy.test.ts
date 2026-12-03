@@ -1,6 +1,8 @@
+// 非 HTML 的上游响应体按信任边界原样透传，不检查或清理其中的密钥。
 import {
   createServer, request, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server,
 } from "node:http";
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSessionToken, SESSION_COOKIE, SESSION_TTL_MS } from "../src/server/auth.js";
 import { pageCookieName, startMagpieProxy, type MagpieProxy } from "../src/server/magpie/proxy.js";
@@ -18,10 +20,11 @@ const css = "body { color: red }";
 type Reply = { status: number; headers: IncomingHttpHeaders; body: Buffer };
 
 function send(port: number, path: string, options: {
-  method?: string; headers?: OutgoingHttpHeaders; body?: Buffer;
+  method?: string; headers?: OutgoingHttpHeaders; body?: Buffer; signal?: AbortSignal;
 } = {}): Promise<Reply> {
   return new Promise((resolve, reject) => {
-    const req = request({ host, port, path, method: options.method, headers: options.headers }, (res) => {
+    const { method, headers, signal } = options;
+    const req = request({ host, port, path, method, headers, signal }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.on("error", reject);
@@ -43,10 +46,14 @@ describe("startMagpieProxy", () => {
   let port: number;
   let upstreamOrigin: string;
   let upstreamCookie: string;
+  let stalled: ReturnType<typeof Promise.withResolvers<void>>;
+  let stalledUpstreamClosed: ReturnType<typeof Promise.withResolvers<void>>;
   const hits: { method?: string; url?: string; headers: IncomingHttpHeaders; body: Buffer }[] = [];
 
   beforeEach(async () => {
     hits.length = 0;
+    stalled = Promise.withResolvers<void>();
+    stalledUpstreamClosed = Promise.withResolvers<void>();
     upstream = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -54,12 +61,56 @@ describe("startMagpieProxy", () => {
 
       let body: string | Buffer;
       let contentType: string;
+      let status = 200;
+      const responseHeaders: OutgoingHttpHeaders = {};
+      const receivedKey = req.headers.cookie?.split(/;\s*/)
+        .find((cookie) => cookie.startsWith(`${upstreamCookie}=`))?.slice(upstreamCookie.length + 1);
       switch (req.url?.split("?", 1)[0]) {
         case "/api/state":
-          // 只回显 Origin；用 hits 验证 Cookie，不把假密钥返回给客户端。
           body = JSON.stringify({ origin: req.headers.origin });
           contentType = "application/json";
           break;
+        case "/echo-html":
+          body = html.replace("</body>", `${receivedKey}</body>`);
+          contentType = "text/html";
+          break;
+        case "/echo-location":
+          res.writeHead(302, { location: `/?magpie_web_3430=${receivedKey}` }).end();
+          return;
+        case "/echo-header":
+          body = html;
+          contentType = "text/html";
+          responseHeaders["x-echo"] = receivedKey;
+          responseHeaders["set-cookie"] = [`echo=${receivedKey}`, "preference=dark; Path=/"];
+          break;
+        case "/gzip-html":
+          body = gzipSync(html.replace("</body>", `${receivedKey}</body>`));
+          contentType = "text/html";
+          responseHeaders["content-encoding"] = "gzip";
+          responseHeaders.location = "/not-forwarded";
+          break;
+        case "/partial-html":
+        case "/empty-partial-html":
+          status = 206;
+          body = req.url === "/partial-html" ? html.slice(0, 10) : "";
+          contentType = "text/html";
+          break;
+        case "/partial-binary":
+          status = 206;
+          body = binary;
+          contentType = "application/octet-stream";
+          responseHeaders["content-range"] = `bytes 0-${binary.length - 1}/${binary.length + 1}`;
+          break;
+        case "/no-content":
+          res.writeHead(204, { "content-type": "text/html", "content-encoding": "gzip" }).end();
+          return;
+        case "/stall":
+          res.once("close", () => stalledUpstreamClosed.resolve());
+          stalled.resolve();
+          return;
+        case "/stall-after-headers":
+          res.writeHead(200, { "content-type": "application/octet-stream" }).write(binary);
+          return;
         case "/binary":
           body = binary;
           contentType = "application/octet-stream";
@@ -72,12 +123,13 @@ describe("startMagpieProxy", () => {
           body = html;
           contentType = "text/html; charset=utf-8";
       }
-      res.writeHead(200, {
+      res.writeHead(status, {
         "content-type": contentType,
         "content-length": Buffer.byteLength(body),
         "set-cookie": [`${upstreamCookie}=${pageKey}; HttpOnly`, "preference=dark; Path=/"],
         connection: "X-Upstream-Only",
         "x-upstream-only": "internal",
+        ...responseHeaders,
       }).end(body);
     });
     await new Promise<void>((resolve, reject) => {
@@ -88,11 +140,17 @@ describe("startMagpieProxy", () => {
     if (!address || typeof address === "string") throw new Error("假上游未监听 TCP 端口");
     upstreamOrigin = `http://${host}:${address.port}`;
     upstreamCookie = `magpie_web_${address.port}`;
-    proxy = await startMagpieProxy({ pageUrl: upstreamOrigin, pageKey, port: 0, host, cookieSecret, now: () => now });
-    port = proxy.port;
+    await startProxy();
   });
 
+  async function startProxy(timeoutMs?: number): Promise<void> {
+    await proxy?.close();
+    proxy = await startMagpieProxy({ pageUrl: upstreamOrigin, pageKey, port: 0, host, cookieSecret, now: () => now, timeoutMs });
+    port = proxy.port;
+  }
+
   afterEach(async () => {
+    upstream?.closeAllConnections();
     await proxy?.close();
     proxy = undefined;
     if (upstream?.listening) await closeServer(upstream);
@@ -131,14 +189,104 @@ describe("startMagpieProxy", () => {
   });
 
   it("仅当浏览器缺少 magpie Cookie 时注入密钥，不向浏览器设置该 Cookie", async () => {
-    const res = await send(port, "/api/state", { headers: { cookie: sessionCookie } });
-    expect(hits[0]?.headers.cookie?.split(/;\s*/)).toContain(`${upstreamCookie}=${pageKey}`);
+    const res = await send(port, "/api/state", { headers: { cookie: `${sessionCookie}; preference=dark` } });
+    expect(hits[0]?.headers.cookie?.split(/;\s*/)).toEqual(["preference=dark", `${upstreamCookie}=${pageKey}`]);
     expect(res.headers["set-cookie"]).toEqual(["preference=dark; Path=/"]);
     expect(res.body.toString()).not.toContain(pageKey);
 
-    await send(port, "/api/state", { headers: { cookie: `${sessionCookie}; ${upstreamCookie}=browser-key` } });
-    expect(hits[1]?.headers.cookie?.split(/;\s*/)).toContain(`${upstreamCookie}=browser-key`);
-    expect(hits[1]?.headers.cookie).not.toContain(pageKey);
+    await send(port, "/api/state", { headers: { cookie: `${sessionCookie}; ${upstreamCookie}=browser-key; ${SESSION_COOKIE}=duplicate` } });
+    expect(hits[1]?.headers.cookie).toBe(`${upstreamCookie}=browser-key`);
+  });
+
+  it.each(["/echo-html", "/echo-location"])("阻断上游 %s 回显的页面密钥", async (path) => {
+    const res = await send(port, path, { headers: { cookie: sessionCookie } });
+    expect(res.status).toBe(502);
+    expect(res.body.toString()).toContain("magpie 回显了页面密钥，已阻断");
+    expect(res.body.toString()).not.toContain(pageKey);
+    expect(res.headers.location).toBeUndefined();
+    expect(res.headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("移除回显页面密钥的普通响应头，保留其他内容", async () => {
+    const res = await send(port, "/echo-header", { headers: { cookie: sessionCookie } });
+    expect(res.status).toBe(200);
+    expect(res.headers["x-echo"]).toBeUndefined();
+    expect(res.headers["set-cookie"]).toEqual(["preference=dark; Path=/"]);
+    expect(res.body.toString()).toContain(THEME_PATH);
+  });
+
+  it.each(["/gzip-html", "/partial-html"])("阻断无法检查的上游 HTML：%s", async (path) => {
+    const res = await send(port, path, { headers: { cookie: sessionCookie } });
+    expect(res.status).toBe(502);
+    expect(res.body.toString()).toContain("magpie 返回了无法检查的页面响应，已阻断");
+    expect(res.body.toString()).not.toContain(pageKey);
+    expect(res.headers.location).toBeUndefined();
+    expect(res.headers["content-encoding"]).toBeUndefined();
+    expect(res.headers["set-cookie"]).toBeUndefined();
+  });
+
+  it("HTML HEAD 不返回响应体或原始 Content-Length", async () => {
+    const res = await send(port, "/", { method: "HEAD", headers: { cookie: sessionCookie } });
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(0);
+    expect(res.headers["content-length"]).toBeUndefined();
+  });
+
+  it("不改写无响应体的 204 和 206，以及非 HTML 的 206", async () => {
+    const headers = { cookie: sessionCookie };
+    const noContent = await send(port, "/no-content", { headers });
+    expect(noContent.status).toBe(204);
+    expect(noContent.body).toHaveLength(0);
+    expect(noContent.headers["content-encoding"]).toBe("gzip");
+
+    const emptyPartial = await send(port, "/empty-partial-html", { headers });
+    expect(emptyPartial.status).toBe(206);
+    expect(emptyPartial.body).toHaveLength(0);
+    expect(emptyPartial.headers["content-length"]).toBe("0");
+
+    const partial = await send(port, "/partial-binary", { headers });
+    expect(partial.status).toBe(206);
+    expect(partial.body).toEqual(binary);
+    expect(partial.headers["content-range"]).toBe(`bytes 0-${binary.length - 1}/${binary.length + 1}`);
+    expect(partial.headers["content-length"]).toBe(String(binary.length));
+  });
+
+  it("上游未响应时在期限内返回 502 并可关闭反代", async () => {
+    await startProxy(50);
+    const res = await send(port, "/stall", { headers: { cookie: sessionCookie }, signal: AbortSignal.timeout(1_000) });
+    expect(res.status).toBe(502);
+    expect(res.body.toString()).toContain("magpie 响应超时");
+    expect(res.body.toString()).not.toContain(pageKey);
+    await stalledUpstreamClosed.promise;
+    await proxy!.close();
+    proxy = undefined;
+  });
+
+  it("转发响应头之后超时时断开响应", async () => {
+    await startProxy(50);
+    await expect(send(port, "/stall-after-headers", {
+      headers: { cookie: sessionCookie }, signal: AbortSignal.timeout(1_000),
+    })).rejects.toHaveProperty("code", "ECONNRESET");
+  });
+
+  it("关闭反代会取消未到期限的上游请求", async () => {
+    const reply = send(port, "/stall", { headers: { cookie: sessionCookie }, signal: AbortSignal.timeout(1_000) });
+    await Promise.all([
+      expect(reply).rejects.toHaveProperty("code", "ECONNRESET"),
+      stalled.promise.then(() => proxy!.close()),
+      stalledUpstreamClosed.promise,
+    ]);
+    proxy = undefined;
+  });
+
+  it("客户端中止时取消上游请求", async () => {
+    const controller = new AbortController();
+    const reply = send(port, "/stall", { headers: { cookie: sessionCookie }, signal: controller.signal });
+    await Promise.all([
+      expect(reply).rejects.toHaveProperty("code", "ABORT_ERR"),
+      stalled.promise.then(() => controller.abort()),
+      stalledUpstreamClosed.promise,
+    ]);
   });
 
   it("改写 Host、Origin 和 Referer，去掉压缩与逐跳请求和响应头", async () => {
