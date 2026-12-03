@@ -8,9 +8,9 @@ import type {
   ModelState,
 } from "../../src/shared/session.js";
 import type { NewSessionDefaults } from "../../src/shared/session.js";
-import { ModelPicker } from "../../client/src/components/ModelPicker.js";
-import { resetDefaultWritesForTest } from "../../client/src/lib/default-writes.js";
-import { useSessionStore } from "../../client/src/store/session.js";
+import { ModelPicker } from "../../client/src/desktop/ModelPicker.js";
+import { resetDefaultWritesForTest } from "../../client/src/core/default-writes.js";
+import { useSessionStore } from "../../client/src/core/store/session.js";
 
 const ORIGINAL = useSessionStore.getState();
 

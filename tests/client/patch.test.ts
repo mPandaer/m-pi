@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { ChatEntry, SessionSnapshot } from "@shared/session.js";
 import type { PatchFrame } from "@shared/ws.js";
-import { applyPatch, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
+import { applyPatch, viewFromSnapshot, type SessionView } from "../../client/src/core/store/session.js";
 
 function entry(id: string, text = "x", type: ChatEntry["type"] = "assistant"): ChatEntry {
   return { id, type, text };

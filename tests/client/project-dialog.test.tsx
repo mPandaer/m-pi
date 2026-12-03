@@ -2,7 +2,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { ProjectDialog } from "../../client/src/components/ProjectDialog.js";
+import { ProjectDialog } from "../../client/src/desktop/ProjectDialog.js";
 
 afterEach(() => vi.restoreAllMocks());
 

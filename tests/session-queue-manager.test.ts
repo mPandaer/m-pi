@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as nextTimer } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { applyPatch, viewFromSnapshot } from "../client/src/store/session.js";
+import { applyPatch, viewFromSnapshot } from "../client/src/core/store/session.js";
 import type { PatchFrame } from "../src/shared/ws.js";
 import { OutboundQueue } from "../src/server/ws/outbound.js";
 import { openDatabase } from "../src/server/db.js";

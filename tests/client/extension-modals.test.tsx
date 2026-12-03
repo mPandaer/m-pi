@@ -2,7 +2,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { ExtensionRequest } from "../../src/shared/session.js";
-import { ExtensionModals } from "../../client/src/components/ExtensionModals.js";
+import { ExtensionModals } from "../../client/src/desktop/ExtensionModals.js";
 
 const CONFIRM: ExtensionRequest = {
   requestId: "r1",

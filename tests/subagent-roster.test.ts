@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { chipTexts } from "../client/src/lib/subagent-chips.js";
+import { chipTexts } from "../client/src/core/subagent-chips.js";
 import { createSubagentRoster } from "../extensions/subagent-roster.js";
 
 it.each(["completed", "failed", "aborted"])("lifecycle started 加入、%s 移除", (status) => {

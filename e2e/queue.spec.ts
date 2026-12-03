@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { ensureProject, login, newSession, PROJECT_NAME } from "./helpers/workspace.js";
+import { ensureProject, login, newSession, prepareOnDesktop, PROJECT_NAME, reloadInMobile } from "./helpers/workspace.js";
 
 /** 本次用例创建的会话 id：teardown 按 id 删除，不按标题猜测。 */
 const createdSessionIds: string[] = [];
@@ -126,4 +126,45 @@ test("排队后点停止，下一条自动发出", async ({ page }) => {
   await composer.getByRole("button", { name: "停止" }).click();
   await expect(feed.getByText("排队消息已发送")).toBeVisible({ timeout: 25_000 });
   await expect(feed.getByText("排队中")).toHaveCount(0);
+});
+
+test.describe("手机壳排队气泡", () => {
+  const viewport = { width: 390, height: 760 };
+  test.use({ viewport, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+
+  test("排队气泡可撤回回填，也可立即发", async ({ page }) => {
+    await prepareOnDesktop(page);
+    await newTrackedSession(page);
+    await sendIdle(page, "排队主任务");
+    await expect(page.getByTestId("composer").getByRole("button", { name: "停止" })).toBeVisible();
+    await reloadInMobile(page, viewport);
+
+    const feed = page.getByTestId("mobile-chat-feed");
+    const composer = page.getByTestId("composer");
+    const input = page.getByLabel("输入消息");
+    // 运行中手机端是排队 + 停止两个按钮；停止键带可见文字。
+    await expect(composer.getByRole("button", { name: "排队发送" })).toBeVisible();
+    await expect(composer.getByRole("button", { name: "停止" })).toContainText("停止 ■");
+
+    await input.fill("排队消息-手机");
+    await composer.getByRole("button", { name: "排队发送" }).click();
+    await expect(feed.getByText("排队中")).toBeVisible();
+    await expect(feed.getByRole("button", { name: "立即发" })).toBeVisible();
+    await expect(feed.getByRole("button", { name: "撤回排队消息" })).toBeVisible();
+
+    // 撤回：气泡消失，文字回填并把焦点与光标放到末尾。
+    await feed.getByRole("button", { name: "撤回排队消息" }).click();
+    await expect(feed.getByText("排队中")).toHaveCount(0);
+    await expect(input).toHaveValue("排队消息-手机");
+    await expect(input).toBeFocused();
+    expect(await input.evaluate((element) => element.selectionStart === element.value.length)).toBe(true);
+
+    // 立即发：停掉当前轮，这条先发出。
+    await composer.getByRole("button", { name: "排队发送" }).click();
+    await expect(feed.getByText("排队中")).toBeVisible();
+    await feed.getByRole("button", { name: "立即发" }).click();
+    await expect(feed.getByText("排队消息已发送")).toBeVisible({ timeout: 25_000 });
+    await expect(feed.getByText("排队中")).toHaveCount(0);
+    await expect(feed.getByText("排队消息-手机")).toBeVisible();
+  });
 });

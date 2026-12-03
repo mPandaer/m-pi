@@ -132,24 +132,48 @@ test("从设置返回时刷新所选会话的模型状态", async ({ page }) => 
   expect(state.status()).toBe(200);
 });
 
-test("390×844 设置页能返回会话，页面无横向溢出", async ({ page }) => {
+test("390×844 手机壳能从抽屉进入设置与 magpie 并逐级返回会话，页面无横向溢出", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page);
-  await page.getByRole("button", { name: "打开项目列表" }).click();
-  await openSettings(page);
+  await page.getByTestId("mobile-shell").getByRole("button", { name: "打开项目列表" }).click();
+  const drawer = page.getByTestId("mobile-drawer");
+  await expect(drawer).toHaveAttribute("aria-hidden", "false");
+  await drawer.getByRole("button", { name: "设置", exact: true }).click();
+
+  // 设置页整屏替换会话屏，抽屉随之卸载。
+  await expect(page.getByRole("heading", { name: "设置", exact: true })).toBeVisible();
+  await expect(drawer).toHaveCount(0);
+  await page.getByRole("button", { name: /^模型与供应商/ }).click();
   await expect(magpieFrame(page).getByRole("heading", { name: "fake magpie providers" })).toBeVisible();
 
-  const back = page.getByRole("button", { name: "← 返回会话", exact: true });
-  await expect(back).toBeVisible();
-  await expect(back).toBeInViewport();
+  // 主屏不铺说明：关着 ⓘ 时页面上没有说明文案。
+  await expect(page.getByText(/Callback URL/)).toHaveCount(0);
+  await expect(page.getByText("MAGPIE_WEB_KEY")).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "关于这个页面" })).toHaveCount(0);
+
+  // 打开 ⓘ 后这些文字只在弹层内出现。
+  await page.getByRole("button", { name: "关于这个页面" }).click();
+  const info = page.getByRole("dialog", { name: "关于这个页面" });
+  await expect(info.getByText(/Callback URL/)).toBeVisible();
+  await expect(page.getByText(/Callback URL/)).toHaveCount(1);
+  await expect(page.getByText("MAGPIE_WEB_KEY")).toHaveCount(0);
+  await page.getByRole("button", { name: "知道了", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "关于这个页面" })).toHaveCount(0);
+  await expect(page.getByText(/Callback URL/)).toHaveCount(0);
+
   const { scrollWidth, clientWidth } = await page.evaluate(() => {
     const root = document.scrollingElement!;
     return { scrollWidth: root.scrollWidth, clientWidth: root.clientWidth };
   });
   expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
+
+  await page.getByRole("button", { name: "← 设置", exact: true }).click();
+  const back = page.getByRole("button", { name: "← 会话", exact: true });
+  await expect(page.getByRole("heading", { name: "设置", exact: true })).toBeVisible();
+  await expect(back).toBeInViewport();
   await back.click();
-  await expect(page.getByTestId("settings-shell")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "打开项目列表" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "设置", exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("mobile-shell").getByRole("button", { name: "打开项目列表" })).toBeVisible();
 });
 
 test("承载设置页的 HTML 仅在 frame-src 放行当前 magpie 反代", async ({ page, request, baseURL }) => {

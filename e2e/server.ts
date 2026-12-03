@@ -14,7 +14,8 @@ import { chatProcessEntries, chatProcessEvents, deployChatProcess, STOP_LATE_EVE
 import type { PiLine } from "../src/server/rpc/client.js";
 
 const HOST = "127.0.0.1";
-const PORT = 4173;
+const isolated = process.argv.includes("--isolated");
+const PORT = isolated ? 0 : 4173;
 const PASSWORD = "correct horse battery";
 const PROJECT_NAME = "m-pi-e2e-project";
 const STATIC_ROOT = fileURLToPath(new URL("../dist/client", import.meta.url));
@@ -25,7 +26,7 @@ if (!existsSync(STATIC_ROOT)) {
 }
 
 const tempDir = mkdtempSync(join(tmpdir(), "m-pi-e2e-"));
-const PROJECT_PATH = `/tmp/${PROJECT_NAME}`;
+const PROJECT_PATH = isolated ? join(tempDir, PROJECT_NAME) : `/tmp/${PROJECT_NAME}`;
 // 假 pi 的每会话历史文件（persistHistory）落在本次运行的临时目录里：
 // 既不会与别的运行或真实会话混在一起，也能随 tempDir 一起清掉。
 const fakeSessionDir = join(tempDir, "fake-sessions");
@@ -281,6 +282,17 @@ const scenario = {
         ].join("\n") }] } },
         { type: "tool_execution_end", toolCallId: "scroll-bash", toolName: "bash", result: { command: "输出样例", stdout: "long log " + "x".repeat(180), exitCode: 0 } },
         { type: "tool_execution_end", toolCallId: "scroll-edit", toolName: "edit", result: { path: "wide.ts", diff: "@@ -1 +1 @@\n-old\n+long diff " + "x".repeat(180) } },
+        { type: "agent_settled" },
+      ],
+    },
+    {
+      // 手机端路径 sheet：助手正文里带绝对路径，Markdown 会把它变成可点的路径入口。
+      match: "prompt",
+      matchMessage: "路径样例",
+      response: { disposition: "accepted" },
+      events: [
+        { type: "agent_start" },
+        { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "改了 /tmp/m-pi-e2e-project/src/main.ts 这个文件" }] } },
         { type: "agent_settled" },
       ],
     },
@@ -645,7 +657,7 @@ try {
   // 供外部工具读取；specs 直接使用固定路径。
   writeFileSync(join(tempDir, "project-path.txt"), `${PROJECT_PATH}\n`);
   process.stdout.write(`m-pi e2e server: ${origin} (project ${PROJECT_NAME})\n`);
-  process.send?.({ origin });
+  process.send?.({ origin, projectPath: PROJECT_PATH });
 } catch (error) {
   await shutdown();
   throw error;

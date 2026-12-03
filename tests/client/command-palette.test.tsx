@@ -8,9 +8,9 @@ import {
   filterCommands,
   fuzzyScore,
   routeInput,
-} from "../../client/src/lib/commands.js";
-import { CommandPalette } from "../../client/src/components/CommandPalette.js";
-import { Composer } from "../../client/src/components/Composer.js";
+} from "../../client/src/core/commands.js";
+import { CommandPalette } from "../../client/src/desktop/CommandPalette.js";
+import { Composer } from "../../client/src/desktop/Composer.js";
 
 function command(partial: Partial<CommandInfo> & { name: string }): CommandInfo {
   return { source: "app", ...partial };

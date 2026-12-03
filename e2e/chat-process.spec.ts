@@ -1,7 +1,7 @@
 import { expect, test, type CDPSession, type Locator, type Page } from "@playwright/test";
 import { CHAT_PROCESS, CHAT_PROCESS_EXPECTED, STOP_LATE_EVENT_DELAY_MS } from "../tests/fixtures/chat-process.js";
 import type { ClientMessage, ServerMessage } from "../src/shared/ws.js";
-import { ensureProject, login, newSession } from "./helpers/workspace.js";
+import { ensureProject, login, newSession, prepareOnDesktop, reloadInMobile } from "./helpers/workspace.js";
 
 /** 一行的位置（相对滚动容器）与是否与容器视口真实相交。 */
 interface RowBox {
@@ -12,8 +12,8 @@ interface RowBox {
   intersects: boolean;
 }
 
-async function rows(page: Page): Promise<RowBox[]> {
-  return page.getByTestId("chat-scroll").evaluate((feed) => {
+async function rows(page: Page, feedTestId = "chat-scroll"): Promise<RowBox[]> {
+  return page.getByTestId(feedTestId).evaluate((feed) => {
     const box = feed.getBoundingClientRect();
     return Array.from(feed.querySelectorAll<HTMLElement>("[data-chat-row-id]")).map((row) => {
       const rect = row.getBoundingClientRect();
@@ -28,27 +28,27 @@ async function rows(page: Page): Promise<RowBox[]> {
   });
 }
 
-async function rowById(page: Page, id: string): Promise<RowBox | null> {
-  return (await rows(page)).find((row) => row.id === id) ?? null;
+async function rowById(page: Page, id: string, feedTestId = "chat-scroll"): Promise<RowBox | null> {
+  return (await rows(page, feedTestId)).find((row) => row.id === id) ?? null;
 }
 
 /** 首个与视口真实相交的行（挂载了但在视口外的不算）。 */
-async function anchorRow(page: Page): Promise<RowBox> {
-  const visible = (await rows(page)).find((row) => row.intersects);
+async function anchorRow(page: Page, feedTestId = "chat-scroll"): Promise<RowBox> {
+  const visible = (await rows(page, feedTestId)).find((row) => row.intersects);
   if (visible === undefined) throw new Error("没有可见行");
   return visible;
 }
 
-async function rowIdOfText(page: Page, text: string): Promise<string> {
-  return page.getByTestId("chat-scroll").evaluate((feed, wanted) => {
+async function rowIdOfText(page: Page, text: string, feedTestId = "chat-scroll"): Promise<string> {
+  return page.getByTestId(feedTestId).evaluate((feed, wanted) => {
     const target = Array.from(feed.querySelectorAll<HTMLElement>("[data-chat-row-id]"))
       .find((row) => row.textContent?.includes(wanted));
     return target?.dataset.chatRowId ?? "";
   }, text);
 }
 
-async function scrollTo(page: Page, top: number): Promise<void> {
-  const feed = page.getByTestId("chat-scroll");
+async function scrollTo(page: Page, top: number, feedTestId = "chat-scroll"): Promise<void> {
+  const feed = page.getByTestId(feedTestId);
   await feed.evaluate((element, value) => {
     element.dispatchEvent(new WheelEvent("wheel"));
     element.scrollTop = value;
@@ -56,8 +56,8 @@ async function scrollTo(page: Page, top: number): Promise<void> {
   await page.waitForTimeout(60);
 }
 
-async function scrollToBottom(page: Page): Promise<void> {
-  const feed = page.getByTestId("chat-scroll");
+async function scrollToBottom(page: Page, feedTestId = "chat-scroll"): Promise<void> {
+  const feed = page.getByTestId(feedTestId);
   await feed.evaluate((element) => {
     element.dispatchEvent(new WheelEvent("wheel"));
     element.scrollTop = element.scrollHeight;
@@ -877,32 +877,36 @@ async function beginDrag(feed: Locator, cdp: CDPSession, direction: 1 | -1) {
   };
 }
 
-test.describe("触屏滚动", () => {
+/** 手机壳在 390 下还没有输入区：先在桌面宽度发出多轮提问，撑出手机要滚动的历史。 */
+async function seedTurns(page: Page, turns: number): Promise<void> {
+  const desktop = page.getByTestId("chat-scroll");
+  for (let turn = 0; turn < turns; turn += 1) {
+    await send(page, "执行过程样例");
+    await expect(desktop.getByText("修复完成。")).toHaveCount(turn + 1, { timeout: 15_000 });
+  }
+}
+
+/** 手机对话流是多轮提问撑出的长列表：输入区属于后续任务，先在桌面宽度发好再重载。 */
+test.describe("手机触屏滚动", () => {
   test.use({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
 
-  let touchFrames: ServerMessage[];
   test.beforeEach(async ({ page }) => {
-    touchFrames = captureServerFrames(page);
-    await login(page);
-    await page.getByRole("button", { name: "打开项目列表" }).tap();
-    await ensureProject(page);
+    await prepareOnDesktop(page);
     await newTrackedSession(page);
-    await send(page, "长对话滚动样例");
-    const feed = page.getByTestId("chat-scroll");
-    await expect(feed.getByTestId("virtual-entries")).toBeAttached();
-    await expect(feed.getByText("历史消息 205")).toBeVisible();
-    await expect(page.getByTestId("composer").getByRole("button", { name: "停止" })).toHaveCount(0);
+    await seedTurns(page, 12);
+    await reloadInMobile(page);
+    await expect(page.getByTestId("mobile-chat-feed").getByTestId("chat-entries")).toBeVisible();
   });
 
   for (const direction of [1, -1] as const) {
-    test(`从历史中部${direction === 1 ? "向后" : "向前"}拖动、抬手惯性与停止`, async ({ page }) => {
-      const feed = page.getByTestId("chat-scroll");
-      const startTop = direction === 1 ? 2600 : 3700;
+    test(`从历史${direction === 1 ? "中部向后" : "靠底部向前"}拖动、抬手惯性与停止`, async ({ page }) => {
+      const feed = page.getByTestId("mobile-chat-feed");
+      const maxScroll = await feed.evaluate((element) => element.scrollHeight - element.clientHeight);
+      expect(maxScroll).toBeGreaterThan(900);
+      const startTop = Math.round(maxScroll * (direction === 1 ? 0.3 : 0.8));
+      await scrollTo(page, startTop, "mobile-chat-feed");
       const back = page.getByRole("button", { name: "回到底部" });
-      await expect.poll(async () => {
-        if (!(await back.isVisible())) await scrollTo(page, startTop);
-        return back.isVisible();
-      }).toBe(true);
+      await expect(back).toBeVisible();
       const cdp = await page.context().newCDPSession(page);
       const trace = await observeTouchScroll(feed);
       try {
@@ -918,15 +922,15 @@ test.describe("触屏滚动", () => {
         expect.soft(reversals, "没有大于 2px 的反向跳动").toEqual([]);
         expect.soft(writes, "拖动和惯性期间没有程序写入").toEqual([]);
         expect.soft((stopped - releasedTop) * direction, "抬手后仍有同向惯性位移").toBeGreaterThan(12);
-        const reading = await anchorRow(page);
+        const reading = await anchorRow(page, "mobile-chat-feed");
         // 再观察一个安静期，检查采样停止后同一行及其偏移没有回弹。
         const checkAt = await page.evaluate(() => performance.now() + 200);
         await expect.poll(() => page.evaluate((until) => performance.now() >= until, checkAt)).toBe(true);
-        const restored = await rowById(page, reading.id);
+        const restored = await rowById(page, reading.id, "mobile-chat-feed");
         expect(restored?.intersects).toBe(true);
         expect(Math.abs(restored!.top - reading.top)).toBeLessThanOrEqual(2);
         expect(Math.abs(await feed.evaluate((el) => el.scrollTop) - stopped)).toBeLessThanOrEqual(2);
-        await expect(page.getByRole("button", { name: "回到底部" })).toBeVisible();
+        await expect(back).toBeVisible();
       } finally {
         await trace.evaluate((log) => log.stop());
         await trace.dispose();
@@ -934,42 +938,51 @@ test.describe("触屏滚动", () => {
       }
     });
   }
+});
 
-  test("长会话底部流式增长时上翻，停下继续阅读，点回底后继续跟随", async ({ page }) => {
-    const feed = page.getByTestId("chat-scroll");
+/**
+ * 手机对话流的阅读锚点：上滚后流式追加不把视图拽走，回到底部后继续跟随。
+ * 流式请求只能从桌面输入区发出；重载不中断会话，手机壳接在仍在生成的那一轮上。
+ */
+test.describe("手机流式追加", () => {
+  test.use({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+
+  test("上滚后流式正文继续到达，阅读锚点保持，回到底部后继续跟随", async ({ page }) => {
+    await prepareOnDesktop(page);
+    await newTrackedSession(page);
+    await seedTurns(page, 12);
+    await send(page, "限速流式");
+    await expect(page.getByTestId("chat-scroll").getByText(/限速流式0/)).toBeVisible({ timeout: 15_000 });
+    await reloadInMobile(page);
+
+    const feed = page.getByTestId("mobile-chat-feed");
     const back = page.getByRole("button", { name: "回到底部" });
     const distance = () => feed.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
-    await send(page, "限速流式");
-    const stop = page.getByTestId("composer").getByRole("button", { name: "停止" });
-    await expect(stop).toBeVisible();
-    await expect(feed.getByText(/限速流式0/)).toBeVisible();
+    // 重载后仍在生成：先贴在底部。
     await expect.poll(distance).toBeLessThanOrEqual(2);
-    const initialHeight = await feed.evaluate((el) => el.scrollHeight);
+
     const cdp = await page.context().newCDPSession(page);
     const trace = await observeTouchScroll(feed);
     try {
       const moveAndRelease = await beginDrag(feed, cdp, -1);
-      // 等待本次触点接触期间尾行实测增长。测试依赖真实流式数据，不依赖定时猜测。
-      await expect.poll(() => feed.evaluate((el) => el.scrollHeight)).toBeGreaterThan(initialHeight);
       await moveAndRelease();
       await expect.poll(() => trace.evaluate((log) => log.quietFor)).toBeGreaterThan(200);
       expect.soft(await trace.evaluate((log) => log.writes), "接触、拖动和惯性期间没有程序写入").toEqual([]);
       await expect(back).toBeVisible();
       expect(await distance()).toBeGreaterThan(140);
-      const reading = await anchorRow(page);
+      const reading = await anchorRow(page, "mobile-chat-feed");
       const height = await feed.evaluate((el) => el.scrollHeight);
-      // 用观察到的后续 patch 证明停下之后仍有流式正文到达。
-      const marker = touchFrames.length;
-      await expect.poll(() => touchFrames.slice(marker).some((frame) => frame.type === "patch"
-        && frame.ops.some((op) => op.op === "entry.append" && op.field === "text"))).toBe(true);
-      const restored = await rowById(page, reading.id);
+      // 停下之后仍有流式正文到达：内容变高，视图留在原处而不是被拽回底部。
+      await expect.poll(() => feed.evaluate((el) => el.scrollHeight)).toBeGreaterThan(height);
+      const restored = await rowById(page, reading.id, "mobile-chat-feed");
       expect(restored?.intersects).toBe(true);
       expect(Math.abs(restored!.top - reading.top)).toBeLessThanOrEqual(2);
+      await expect(back).toBeVisible();
+
       await back.tap();
-      await expect(stop).toBeVisible();
-      await expect.poll(() => feed.evaluate((el) => el.scrollHeight)).toBeGreaterThan(height);
       await expect.poll(distance).toBeLessThanOrEqual(2);
-      await expect(feed.getByText(/限速流式199/)).toBeVisible();
+      // 回到底部后继续跟随直到本轮结束。
+      await expect(feed.getByText(/限速流式199/)).toBeVisible({ timeout: 15_000 });
       await expect.poll(distance).toBeLessThanOrEqual(2);
     } finally {
       await trace.evaluate((log) => log.stop());
@@ -979,98 +992,182 @@ test.describe("触屏滚动", () => {
   });
 });
 
-test.describe("触屏滚动跨门槛", () => {
+/**
+ * 触摸滚动跨过虚拟化门槛：追加第 201 条时先在接触期保留普通列表，
+ * 取消触点后按实测交接虚拟列表，两种布局下可见行与偏移都不变。
+ */
+test.describe("手机触屏跨门槛", () => {
   test.use({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
 
-  for (const nearTail of [false, true]) {
-    test(`${nearTail ? "靠近底部" : "历史中部"}拖动时追加第 201 条，虚拟化后仍在同一行和偏移`, async ({ page }) => {
-      const frames = captureServerFrames(page);
-      await login(page);
-      await page.getByRole("button", { name: "打开项目列表" }).tap();
-      await ensureProject(page);
-      const sessionId = await newTrackedSession(page);
-      await send(page, nearTail ? "触屏虚拟化门槛尾部样例" : "触屏虚拟化门槛样例");
-      const feed = page.getByTestId("chat-scroll");
-      const normal = feed.getByTestId("chat-entries");
-      await expect(normal.getByText("门槛历史 198", { exact: true })).toBeVisible();
-      const heights = await normal.locator("[data-chat-row-id]").evaluateAll((elements) =>
-        elements.map((el) => el.getBoundingClientRect().height));
-      expect(Math.max(...heights) - Math.min(...heights)).toBeGreaterThan(30);
-      // 空的执行过程计入原始条目数，但不渲染成行。
-      expect(heights).toHaveLength(199);
-      const distanceFromBottom = () => feed.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
-      if (nearTail) {
-        for (const height of heights.slice(-6)) expect(Math.abs(height - 180)).toBeLessThanOrEqual(12);
-        await scrollTo(page, await feed.evaluate((el) => el.scrollHeight - el.clientHeight - 350));
-        expect(await distanceFromBottom()).toBe(350);
-      } else {
-        await scrollTo(page, 3840);
-      }
-      const back = page.getByRole("button", { name: "回到底部" });
-      await expect(back).toBeVisible();
-      const startTop = await feed.evaluate((el) => el.scrollTop);
-      const requestAppend = async (gate: string, text: string) => {
-        const marker = frames.length;
-        const released = await page.evaluate(async ({ id, gate }) => (
-          await fetch(`/api/_e2e/release/${id}/${gate}`, { method: "POST" })
-        ).ok, { id: sessionId, gate });
-        expect(released).toBe(true);
-        await expect.poll(() => frames.slice(marker).some((frame) => frame.type === "patch" && frame.sessionId === sessionId
-          && frame.ops.some((op) => "entry" in op && op.entry.text === text))).toBe(true);
-      };
-      const stop = page.getByTestId("composer").getByRole("button", { name: "停止" });
-      const cdp = await page.context().newCDPSession(page);
-      const trace = await observeTouchScroll(feed);
-      try {
-        const box = (await feed.boundingBox())!;
-        const x = Math.round(box.x + box.width / 2);
-        const y = Math.round(box.y + box.height / 2);
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-        for (const distance of [30, 60, 90, 120]) {
-          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - distance }] });
-        }
-        await expect.poll(() => feed.evaluate((el) => el.scrollTop)).toBeGreaterThan(startTop + 60);
-        if (nearTail) {
-          const distance = await distanceFromBottom();
-          expect(distance).toBeGreaterThan(200);
-          expect(distance).toBeLessThan(280);
-        }
-        const reading = await anchorRow(page);
-        await requestAppend("threshold", "门槛新增末行");
-        await expect(normal.getByText("门槛新增末行", { exact: true })).toBeAttached();
-        await expect(normal.locator("[data-chat-row-id]")).toHaveCount(200);
-        expect.soft(await feed.getByTestId("virtual-entries").count()).toBe(0);
-        if (!nearTail) await expect(stop).toHaveCount(0);
-        expect.soft(await trace.evaluate((log) => log.writes), "接触期间没有程序写入").toEqual([]);
-        const during = await anchorRow(page);
-        expect.soft(during.id, "追加时保留可见行").toBe(reading.id);
-        expect.soft(Math.abs(during.top - reading.top), "追加时保留行偏移").toBeLessThanOrEqual(2);
+  test("触摸中追加跨过 200 条门槛，切到虚拟列表后仍在同一行和偏移", async ({ page }) => {
+    await prepareOnDesktop(page);
+    const sessionId = await newTrackedSession(page);
+    await send(page, "触屏虚拟化门槛样例");
+    await expect(page.getByTestId("chat-scroll").getByText("门槛历史 198", { exact: true }))
+      .toBeVisible({ timeout: 15_000 });
+    await reloadInMobile(page);
 
-        // 取消触点后不发起甩动，切换前读到的行就是应当保留的行。
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
-        await expect(feed.getByTestId("virtual-entries")).toBeAttached();
-        const expectReading = async (message: string) => {
-          await expect(async () => {
-            const after = await anchorRow(page);
-            expect(after.id).toBe(reading.id);
-            expect(Math.abs(after.top - reading.top)).toBeLessThanOrEqual(2);
-          }, message).toPass({ timeout: 1500 });
-        };
-        await expectReading("虚拟化后保留可见行与偏移");
-        if (nearTail) {
-          await expect(back).toBeVisible();
-          await requestAppend("threshold-next", "门槛再次追加末行");
-          await expect(feed.getByText("门槛再次追加末行", { exact: true })).toBeAttached();
-          await expect(stop).toHaveCount(0);
-          await expectReading("再次追加后保留可见行与偏移");
-          await expect(back).toBeVisible();
-          expect(await distanceFromBottom()).toBeGreaterThan(24);
-        }
-      } finally {
-        await trace.evaluate((log) => log.stop());
-        await trace.dispose();
-        await cdp.detach();
+    const feed = page.getByTestId("mobile-chat-feed");
+    const ordinary = feed.getByTestId("chat-entries");
+    const distance = () => feed.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+    // 原始条目数正好到门槛、尚未越线：仍是普通列表。
+    await expect(ordinary).toBeVisible();
+    expect(await feed.getByTestId("virtual-entries").count()).toBe(0);
+
+    // 一次提问一张卡：展开后整段历史都在卡里，滚到卡的后段才有可保持的锚点。
+    const card = feed.getByRole("button", { name: /执行中/ });
+    await card.tap();
+    await expect(card).toHaveAttribute("aria-expanded", "true");
+    await scrollTo(page, await feed.evaluate((el) => el.scrollHeight - el.clientHeight - 120), "mobile-chat-feed");
+    const back = page.getByRole("button", { name: "回到底部" });
+    await expect(back).toBeVisible();
+
+    const startTop = await feed.evaluate((el) => el.scrollTop);
+    const cdp = await page.context().newCDPSession(page);
+    const trace = await observeTouchScroll(feed);
+    try {
+      const box = (await feed.boundingBox())!;
+      const x = Math.round(box.x + box.width / 2);
+      const y = Math.round(box.y + box.height / 2);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      for (const moved of [30, 60, 90, 120]) {
+        // 手指向下拖即向上翻到历史：留下仍在阅读的位置。
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + moved }] });
       }
-    });
-  }
+      await expect.poll(() => feed.evaluate((el) => el.scrollTop)).toBeLessThan(startTop - 60);
+      // 最后一次触摸位移可能晚于 CDP 调用落地：先等滚动停稳，再取锚点作基线。
+      await expect.poll(async () => {
+        const settled = await feed.evaluate((el) => el.scrollTop);
+        await feed.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 100)));
+        return (await feed.evaluate((el) => el.scrollTop)) === settled;
+      }, "触摸位移停稳").toBe(true);
+      expect(await distance()).toBeGreaterThan(24);
+      const touching = await anchorRow(page, "mobile-chat-feed");
+
+      const released = await page.evaluate(async ({ id, gate }) => (
+        await fetch(`/api/_e2e/release/${id}/${gate}`, { method: "POST" })
+      ).ok, { id: sessionId, gate: "threshold" });
+      expect(released).toBe(true);
+      // 第 201 条落地：接触期间保留普通列表，位置不因追加而跳动。
+      await expect(feed.getByText("门槛新增末行", { exact: true })).toBeAttached();
+      expect(await feed.getByTestId("virtual-entries").count()).toBe(0);
+      expect.soft(await trace.evaluate((log) => log.writes), "接触期间没有程序写入").toEqual([]);
+      const during = await anchorRow(page, "mobile-chat-feed");
+      expect.soft(during.id, "追加时保留可见行").toBe(touching.id);
+      expect.soft(Math.abs(during.top - touching.top), "追加时保留行偏移").toBeLessThanOrEqual(2);
+      expect(await distance()).toBeGreaterThan(24);
+
+      // 取消触点后不发起甩动，切换前读到的行就是应当保留的行。
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+      await expect(feed.getByTestId("virtual-entries")).toBeAttached();
+      await expect(async () => {
+        const after = await anchorRow(page, "mobile-chat-feed");
+        expect(after.id).toBe(touching.id);
+        expect(Math.abs(after.top - touching.top)).toBeLessThanOrEqual(2);
+      }, "虚拟化后保留可见行与偏移").toPass({ timeout: 1500 });
+      expect(await distance()).toBeGreaterThan(24);
+      await expect(back).toBeVisible();
+    } finally {
+      await trace.evaluate((log) => log.stop());
+      await trace.dispose();
+      await cdp.detach();
+    }
+  });
+
+  test("跨过虚拟化门槛后接近底部，二次追加仍贴底", async ({ page }) => {
+    await prepareOnDesktop(page);
+    const sessionId = await newTrackedSession(page);
+    await send(page, "触屏虚拟化门槛尾部样例");
+    await expect(page.getByTestId("chat-scroll").getByText(/门槛历史 198/)).toBeVisible();
+    await reloadInMobile(page);
+    const feed = page.getByTestId("mobile-chat-feed");
+    const release = (gate: string) => page.evaluate(async ({ id, gate }) => (
+      await fetch(`/api/_e2e/release/${id}/${gate}`, { method: "POST" })
+    ).ok, { id: sessionId, gate });
+    const distance = () => feed.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+    await expect(feed.getByTestId("chat-entries")).toBeVisible();
+    await feed.getByRole("button", { name: /执行中/ }).tap();
+    await scrollToBottom(page, "mobile-chat-feed");
+    expect(await release("threshold")).toBe(true);
+    await expect(feed.getByTestId("virtual-entries")).toBeAttached();
+    await expect(feed.getByText("门槛新增末行", { exact: true })).toBeInViewport();
+    await expect.poll(distance).toBeLessThanOrEqual(2);
+    await scrollTo(page, await feed.evaluate((el) => el.scrollHeight - el.clientHeight - 12), "mobile-chat-feed");
+    expect(await distance()).toBeGreaterThan(2);
+    expect(await distance()).toBeLessThan(24);
+    expect(await release("threshold-next")).toBe(true);
+    await expect(feed.getByText("门槛再次追加末行", { exact: true })).toBeInViewport();
+    await expect.poll(distance).toBeLessThanOrEqual(2);
+  });
+});
+
+/**
+ * 手机壳只在加载时按宽度选一次，且输入区属于后续任务：先在桌面宽度发消息，
+ * 再切到手机视口重载，验证手机对话流对同一份权威条目的渲染。
+ */
+test.describe("手机执行过程卡", () => {
+  test.use({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+
+  test("运行中只有一行概括，点开后出现步骤，完成后收成一行", async ({ page }) => {
+    await prepareOnDesktop(page);
+    await newTrackedSession(page);
+    await send(page, "工具挂起");
+    // 先在桌面视图确认工具已在运行，再切手机壳；假 pi 在 8 秒后收尾。
+    await expect(page.getByTestId("chat-scroll").getByRole("button", { name: /执行过程/ }))
+      .toBeVisible({ timeout: 10_000 });
+    await reloadInMobile(page);
+
+    const feed = page.getByTestId("mobile-chat-feed");
+    // 页面上只有这一张执行过程卡；完成后应在同一个行元素里原地换状态。
+    const cardRows = feed.locator("[data-chat-row-id^='process-prompt-']");
+    const card = feed.getByRole("button", { name: /执行中/ });
+    await expect(card).toBeVisible();
+    await expect(cardRows).toHaveCount(1);
+    const cardRowId = await card.evaluate((button) =>
+      button.closest("[data-chat-row-id]")?.getAttribute("data-chat-row-id") ?? "");
+    expect(cardRowId).not.toBe("");
+    await expect(card).toContainText("正在运行 sleep 60");
+    await expect(card).toHaveAttribute("aria-expanded", "false");
+    await expect(feed.locator("details")).toHaveCount(0);
+
+    await card.click();
+    await expect(card).toHaveAttribute("aria-expanded", "true");
+    await expect(feed.locator("details").filter({ hasText: "sleep 60" })).toBeVisible();
+
+    await card.click();
+    await expect(card).toHaveAttribute("aria-expanded", "false");
+    await expect(feed.locator("details")).toHaveCount(0);
+
+    const done = feed.getByRole("button", { name: /执行完成/ });
+    await expect(done).toBeVisible({ timeout: 15_000 });
+    // 同一张卡从执行中变成执行完成：卡的数量不变，行元素也没换。
+    await expect(cardRows).toHaveCount(1);
+    await expect(feed.locator(`[data-chat-row-id="${cardRowId}"]`)).toHaveCount(1);
+    await expect(feed.locator(`[data-chat-row-id="${cardRowId}"]`).getByRole("button", { name: /执行完成/ }))
+      .toBeVisible();
+    await expect(done).not.toContainText(/次工具调用|次失败|正在运行/);
+    await expect(feed.locator("details")).toHaveCount(0);
+    await expect(feed.getByText("挂起结束")).toBeVisible();
+  });
+
+  test("已完成的一次提问收成一行，点开回看步骤", async ({ page }) => {
+    await prepareOnDesktop(page);
+    await newTrackedSession(page);
+    await send(page, "执行过程样例");
+    await expect(page.getByTestId("chat-scroll").getByText("修复完成。")).toBeVisible({ timeout: 10_000 });
+    await reloadInMobile(page);
+
+    const feed = page.getByTestId("mobile-chat-feed");
+    const card = feed.getByRole("button", { name: /执行完成/ });
+    await expect(card).toBeVisible();
+    await expect(card).toHaveAttribute("aria-expanded", "false");
+    // 手机端不显示步骤计数，收起时也不该出现任何步骤内容。
+    await expect(card).not.toContainText(/次工具调用|次失败|正在运行/);
+    await expect(feed.locator("details")).toHaveCount(0);
+
+    await card.click();
+    await expect(card).toHaveAttribute("aria-expanded", "true");
+    await expect(feed.getByText("先确认问题。")).toBeVisible();
+    await expect(feed.locator("details").filter({ hasText: "npm test" })).toBeVisible();
+  });
 });

@@ -2,7 +2,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it } from "vitest";
-import { ContextRing, formatTokens } from "../../client/src/components/composer/ContextRing.js";
+import { ContextRing, formatTokens } from "../../client/src/core/ui/ContextRing.js";
 
 it("数值按 K 格式化并保留一位小数", () => {
   expect(formatTokens(82400)).toBe("82.4K");

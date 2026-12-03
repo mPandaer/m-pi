@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { useAppStore } from "../../client/src/store/app.js";
-import { createSessionStore } from "../../client/src/store/session.js";
+import { useAppStore } from "../../client/src/core/store/app.js";
+import { createSessionStore } from "../../client/src/core/store/session.js";
 import type { SessionSummary } from "../../src/shared/types.js";
 
 const SELECTED_SESSION_KEY = "m-pi.selectedSessionId";
@@ -228,12 +228,18 @@ it.each([204, 404])("DELETE 返回 %i 时立即移除该行和选择，刷新失
   expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBeNull();
 });
 
-it("确认删除项目后立即清理该项目的乐观会话和选择，不等待刷新", async () => {
+it("确认删除项目后立即剪掉项目行与该项目的全部会话和选择，不等待刷新", async () => {
   const draft = summary("s-draft", "2026-12-02T00:00:00.000Z");
   const secondDraft = { ...draft, id: "s-second" };
   const saved = { ...draft, id: "s-saved", sessionFile: "/p/a/s-saved.jsonl" };
   const otherDraft = { ...draft, id: "s-other", projectPath: "/p/b" };
-  useAppStore.setState({ sessions: [saved] });
+  useAppStore.setState({
+    sessions: [saved],
+    projects: [
+      { path: "/p/a", name: "a", trustProject: false, addedAt: "2026-12-01T00:00:00.000Z" },
+      { path: "/p/b", name: "b", trustProject: false, addedAt: "2026-12-01T00:00:00.000Z" },
+    ],
+  });
   useAppStore.getState().addSession(draft);
   useAppStore.getState().addSession(secondDraft);
   useAppStore.getState().addSession(otherDraft);
@@ -242,11 +248,49 @@ it("确认删除项目后立即清理该项目的乐观会话和选择，不等�
 
   await useAppStore.getState().removeProject(draft.projectPath);
   expect(fetch.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([["/api/projects/%2Fp%2Fa", "DELETE"]]);
-  expect(useAppStore.getState().sessions).toEqual([saved, otherDraft]);
+  // 服务端连带删掉该项目的会话行，本地立刻同步：抽屉不再显示点了就 404 的行。
+  expect(useAppStore.getState().sessions).toEqual([otherDraft]);
   expect(useAppStore.getState().optimisticIds).toEqual([otherDraft.id]);
+  expect(useAppStore.getState().projects.map((project) => project.path)).toEqual(["/p/b"]);
   expect(useAppStore.getState().selectedProjectPath).toBeNull();
   expect(useAppStore.getState().selectedSessionId).toBeNull();
   expect(localStorage.getItem(SELECTED_SESSION_KEY)).toBeNull();
+});
+
+it("移除项目时作废在途的列表读取，迟到的响应不会把项目加回来", async () => {
+  const removed = { path: "/p/a", name: "a", trustProject: false, addedAt: "2026-12-01T00:00:00.000Z" };
+  const kept = { path: "/p/b", name: "b", trustProject: false, addedAt: "2026-12-01T00:00:00.000Z" };
+  const addedLater = { path: "/p/c", name: "c", trustProject: false, addedAt: "2026-12-02T00:00:00.000Z" };
+  useAppStore.setState({ projects: [removed, kept], initialSelectionResolved: true });
+
+  // 删除前发出的列表读受控延迟，响应里仍带着即将被删的项目。
+  let finishStaleRead!: () => void;
+  const staleProjects = new Promise<void>((resolve) => { finishStaleRead = resolve; });
+  let projectReads = 0;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === "DELETE") return new Response(null, { status: 204 });
+    if (url === "/api/projects") {
+      if (projectReads++ === 0) {
+        await staleProjects;
+        return Response.json({ projects: [removed, kept] });
+      }
+      return Response.json({ projects: [kept, addedLater] });
+    }
+    return Response.json({ sessions: [] });
+  }));
+
+  const staleRead = useAppStore.getState().loadLists();
+  await vi.waitFor(() => expect(projectReads).toBe(1));
+  await useAppStore.getState().removeProject(removed.path);
+  expect(useAppStore.getState().projects.map((project) => project.path)).toEqual([kept.path]);
+
+  finishStaleRead();
+  await staleRead;
+  expect(useAppStore.getState().projects.map((project) => project.path)).toEqual([kept.path]);
+
+  // 桌面端 removeProject 后还会 reloadLists()：作废只影响在途读，新读照常写回。
+  await useAppStore.getState().loadLists();
+  expect(useAppStore.getState().projects.map((project) => project.path)).toEqual([kept.path, addedLater.path]);
 });
 
 it.each([

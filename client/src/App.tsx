@@ -1,12 +1,15 @@
-import { useEffect } from "react";
-import { AppShell } from "./components/AppShell.js";
-import { LoginPage } from "./components/LoginPage.js";
-import { useAppHeight } from "./hooks/useAppHeight.js";
-import { bootstrapAuth, signIn, useAuthStore } from "./store/auth.js";
+import { useEffect, useMemo } from "react";
+import { AppShell } from "./desktop/AppShell.js";
+import { LoginPage } from "./desktop/LoginPage.js";
+import { MobileShell } from "./mobile/MobileShell.js";
+import { currentPlatform } from "./platform.js";
+import { useAppHeight } from "./core/hooks/useAppHeight.js";
+import { bootstrapAuth, signIn, useAuthStore } from "./core/store/auth.js";
 
 export function App() {
   useAppHeight();
   const status = useAuthStore((state) => state.status);
+  const platform = useMemo(() => currentPlatform(), []);
 
   useEffect(() => {
     void bootstrapAuth();
@@ -27,8 +30,17 @@ export function App() {
   }
 
   if (status === "anonymous") {
-    return <LoginPage onSubmit={signIn} onSuccess={() => undefined} />;
+    return (
+      <LoginPage
+        onSubmit={signIn}
+        onSuccess={() => undefined}
+        {...(platform === "mobile" ? {
+          autoFocus: false,
+          frameClassName: "fixed inset-x-0 top-[var(--mpi-app-top,0px)] grid h-[var(--mpi-app-height,100dvh)] justify-items-center overflow-y-auto mpi-mobile-safe-area",
+        } : {})}
+      />
+    );
   }
 
-  return <AppShell />;
+  return platform === "mobile" ? <MobileShell /> : <AppShell />;
 }

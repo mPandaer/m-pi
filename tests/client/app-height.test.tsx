@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { APP_HEIGHT_VAR, APP_TOP_VAR, useAppHeight } from "../../client/src/hooks/useAppHeight.js";
+import { APP_HEIGHT_VAR, APP_TOP_VAR, useAppHeight } from "../../client/src/core/hooks/useAppHeight.js";
 
 function Probe(): null {
   useAppHeight();

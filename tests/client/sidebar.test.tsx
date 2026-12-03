@@ -2,7 +2,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { Sidebar } from "../../client/src/components/Sidebar.js";
+import { Sidebar } from "../../client/src/desktop/Sidebar.js";
 
 const projects = [{ path: "/p/a", name: "a", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z" }];
 const sessions = [

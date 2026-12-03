@@ -3,18 +3,19 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry, SessionSnapshot } from "../../src/shared/session.js";
-import { ChatRowView } from "../../client/src/components/ChatEntryView.js";
-import { ChatView } from "../../client/src/components/ChatView.js";
-import { Composer } from "../../client/src/components/Composer.js";
-import { forgetLocalImages, localImageBlobs, localImageUrls, rememberLocalImages } from "../../client/src/lib/session-images.js";
-import type { ChatRow } from "../../client/src/lib/chat-rows.js";
-import { QUEUE_REQUEST_TIMEOUT_MS, useSessionStore, viewFromSnapshot } from "../../client/src/store/session.js";
+import { readDraft, writeDraft } from "../../client/src/core/draft.js";
+import { ChatRowView } from "../../client/src/core/ui/ChatEntryView.js";
+import { ChatView } from "../../client/src/desktop/ChatView.js";
+import { Composer } from "../../client/src/desktop/Composer.js";
+import { forgetLocalImages, localImageBlobs, localImageUrls, rememberLocalImages } from "../../client/src/core/session-images.js";
+import type { ChatRow } from "../../client/src/core/chat-rows.js";
+import { QUEUE_REQUEST_TIMEOUT_MS, useSessionStore, viewFromSnapshot } from "../../client/src/core/store/session.js";
 
-import { useAppStore } from "../../client/src/store/app.js";
-import { createSessionSocket } from "../../client/src/lib/socket.js";
+import { useAppStore } from "../../client/src/core/store/app.js";
+import { createSessionSocket } from "../../client/src/core/socket.js";
 import type { ClientMessage, ServerMessage } from "../../src/shared/ws.js";
 
-vi.mock("../../client/src/lib/socket.js", () => ({ createSessionSocket: vi.fn() }));
+vi.mock("../../client/src/core/socket.js", () => ({ createSessionSocket: vi.fn() }));
 
 function queuedRow(): ChatRow {
   return {
@@ -741,4 +742,22 @@ it("已有四张时单独保留撤回图片，移除一张才允许发送", asyn
   expect(screen.queryByTestId("composer-recovered-images")).not.toBeInTheDocument();
   expect(screen.getAllByAltText("已添加的图片")).toHaveLength(4);
   expect(screen.getByRole("button", { name: "排队发送" })).toBeEnabled();
+});
+
+
+it("发送确认计时满 15 秒才进入结果未知，保留草稿且不重发", () => {
+  const { sent } = sessionHarness();
+  vi.useFakeTimers();
+  writeDraft("s1", "待确认");
+  const store = useSessionStore.getState();
+  const id = store.sendMessage("待确认");
+  const outcome = () => useSessionStore.getState().submissions.get("s1")?.outcome;
+  expect(typeof id).toBe("string");
+  vi.advanceTimersByTime(14_999);
+  expect(outcome()).toBe("pending");
+  vi.advanceTimersByTime(1);
+  expect(outcome()).toEqual({ status: "unknown", notice: "等待发送确认超时，结果未知" });
+  expect(store.sendMessage("待确认")).toBe(false);
+  expect(sent.filter((message) => message.type === "prompt")).toHaveLength(1);
+  expect(readDraft("s1")).toBe("待确认");
 });

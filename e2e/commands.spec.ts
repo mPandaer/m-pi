@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { newSession } from "./helpers/workspace.js";
+import { newSession, prepareOnDesktop, reloadInMobile } from "./helpers/workspace.js";
 
 const PASSWORD = "correct horse battery";
 const PROJECT_PATH = "/tmp/m-pi-e2e-project";
@@ -96,31 +96,35 @@ test("命令面板、模型选择器、终端命令提示与扩展确认", async
   await expect(page.getByText("扩展已确认")).toBeVisible({ timeout: 10_000 });
 });
 
-test("150px 高的模型面板可滚动切换模型和思考强度", async ({ page }) => {
-  await login(page);
-  await ensureProject(page);
+test("390×150 手机壳下命令面板贴输入区上方、在可视区内，点选插入命令", async ({ page }) => {
+  await prepareOnDesktop(page);
   await newSession(page);
-  await page.setViewportSize({ width: 390, height: 150 });
+  // 空会话首次 prompt 前不落库；发一条再切手机视口，重载后才能选回它。
+  await page.getByLabel("输入消息").fill("执行过程样例");
+  await page.getByTestId("composer").getByRole("button", { name: "发送" }).click();
+  await expect(page.getByTestId("chat-scroll").getByText("修复完成。")).toBeVisible({ timeout: 15_000 });
+  await reloadInMobile(page, { width: 390, height: 150 });
 
-  const trigger = page.getByTestId("composer-model");
-  await trigger.click();
-  const dialog = page.getByRole("dialog", { name: "模型与思考级别" });
-  await dialog.getByRole("button", { name: /^模型 / }).click();
-  await expect(dialog.getByRole("button", { name: "返回模型与思考级别" })).toBeInViewport();
-  const current = dialog.getByRole("option", { name: /anthropic\/claude-sonnet-4/ });
-  await current.scrollIntoViewIfNeeded();
-  await expect(current).toBeInViewport({ ratio: 0.5 });
-  const next = dialog.getByRole("option", { name: /openai\/gpt-5/ });
-  await next.click();
-  // 模型 chip 只显示模型名，不再带 provider 前缀。
-  await expect(trigger).toHaveText("gpt-5");
-  await expect(dialog.getByRole("button", { name: "模型 openai/gpt-5" })).toBeInViewport();
-  await expect(dialog.getByRole("listbox", { name: "模型" })).toBeHidden();
+  const composer = page.getByLabel("输入消息");
+  const palette = page.getByRole("listbox", { name: "命令面板" });
+  const pageScrollHeight = await page.evaluate(() => document.scrollingElement?.scrollHeight ?? 0);
 
-  await dialog.getByRole("button", { name: /^思考强度 / }).click();
-  await dialog.getByRole("option", { name: "high", exact: true }).click();
-  // 思考强度只在选择器里看，不进 chip。
-  await expect(trigger).toHaveText("gpt-5");
+  // 行首输入 `/` 浮出面板，面板底边贴着输入区顶边并完整留在可视区内。
+  await composer.fill("/");
+  await expect(palette).toBeVisible();
+  await expect(palette).toBeInViewport({ ratio: 1 });
+  const [paletteBox, composerBox] = await Promise.all([palette.boundingBox(), composer.boundingBox()]);
+  expect(paletteBox!.y).toBeGreaterThanOrEqual(0);
+  expect(paletteBox!.y + paletteBox!.height).toBeLessThanOrEqual(composerBox!.y + 1);
+  // 面板固定定位，不会把页面撑出滚动。
+  expect(await page.evaluate(() => document.scrollingElement?.scrollHeight ?? 0)).toBe(pageScrollHeight);
+
+  // 过滤到 /new 后点选：插入「命令名 + 空格」并把焦点还给输入框。
+  await composer.fill("/new");
+  await palette.getByRole("option", { name: /\/new/ }).click();
+  await expect(composer).toHaveValue("/new ");
+  await expect(composer).toBeFocused();
+  await expect(palette).toBeHidden();
 });
 
 test("桌面模型菜单先显示两行，并用键盘选择思考强度", async ({ page }) => {

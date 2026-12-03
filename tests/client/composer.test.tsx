@@ -2,16 +2,16 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ImageInput, ModelState } from "../../src/shared/session.js";
-import { ChatView } from "../../client/src/components/ChatView.js";
-import { Composer } from "../../client/src/components/Composer.js";
-import { useSessionStore } from "../../client/src/store/session.js";
+import { ChatView } from "../../client/src/desktop/ChatView.js";
+import { Composer } from "../../client/src/desktop/Composer.js";
+import { useSessionStore } from "../../client/src/core/store/session.js";
 
 const imageAttachMock = vi.hoisted(() => ({
   compressImage: vi.fn(),
 }));
 
-vi.mock("../../client/src/lib/image-attach.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../client/src/lib/image-attach.js")>();
+vi.mock("../../client/src/core/image-attach.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../client/src/core/image-attach.js")>();
   return {
     ...actual,
     compressImage: imageAttachMock.compressImage,

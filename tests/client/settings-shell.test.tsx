@@ -2,9 +2,9 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MagpieStatus } from "../../src/shared/magpie.js";
-import { AppShell } from "../../client/src/components/AppShell.js";
-import { useAppStore } from "../../client/src/store/app.js";
-import { useSessionStore } from "../../client/src/store/session.js";
+import { AppShell } from "../../client/src/desktop/AppShell.js";
+import { useAppStore } from "../../client/src/core/store/app.js";
+import { useSessionStore } from "../../client/src/core/store/session.js";
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
@@ -67,7 +67,6 @@ it("侧栏齿轮进入模型与供应商设置，打开 magpie，再返回会话
     foreignProviders: 0,
     embedUrl: "http://m-pi.example:8788/?theme=dark",
   };
-  vi.stubGlobal("innerWidth", 1280);
   vi.spyOn(useAppStore.getState(), "loadLists").mockResolvedValue(undefined);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     if (input === "/api/magpie") return Response.json(status);
