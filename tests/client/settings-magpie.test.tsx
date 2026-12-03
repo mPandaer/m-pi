@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MagpieStatus } from "../../src/shared/magpie.js";
 import { SettingsShell } from "../../client/src/components/settings/SettingsShell.js";
@@ -45,8 +45,8 @@ it("未配置 magpie 时显示配置示例，不显示 iframe", async () => {
   render(<SettingsShell onBack={vi.fn()} />);
 
   expect(await screen.findByRole("heading", { name: "magpie 尚未配置" })).toBeInTheDocument();
-  expect(screen.getByText("magpie serve --web=127.0.0.1:3430")).toBeInTheDocument();
-  expect(screen.getByText("MAGPIE_WEB_KEY=<16+ 位>")).toBeInTheDocument();
+  const startup = screen.getByText(/^export MAGPIE_WEB_KEY=/);
+  expect(startup.textContent).toBe("export MAGPIE_WEB_KEY='<替换为实际密钥>'\nmagpie serve --web=127.0.0.1:3430");
   expect(screen.getByText(/npm run set-magpie -- --page-url .* --page-key -/)).toBeInTheDocument();
   expect(screen.getByText("配置完成后需要重启 m-pi。")).toBeInTheDocument();
   expect(screen.queryByTitle(FRAME_TITLE)).not.toBeInTheDocument();
@@ -96,24 +96,56 @@ it("窄屏保留返回会话入口，新标签页动作只显示有无障碍名�
   const frame = await screen.findByTitle(FRAME_TITLE);
   expect(frame).toHaveClass("min-h-0", "w-full", "flex-1", "border-0");
   expect(screen.getByRole("link", { name: OPEN_IN_NEW_TAB })).toHaveTextContent(/^↗$/);
+  expect(screen.getByRole("button", { name: "刷新 magpie 状态" })).toHaveClass("min-w-11", "min-h-11");
   expect(screen.queryByText(/原有 \d+ 个供应商/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "← 返回会话" }));
   expect(onBack).toHaveBeenCalledOnce();
 });
 
-it("magpie 不可达时保留 iframe，重试会重新加载状态", async () => {
+it("magpie 恢复时重载同一 URL 的 iframe，普通状态刷新保留 iframe", async () => {
   const notice = "magpie 未运行；请运行 magpie serve --web 启动。";
-  respondWith({ ...ONLINE, pageReachable: false, gatewayReachable: false, notice });
+  const offline = { ...ONLINE, pageReachable: false, gatewayReachable: false, notice };
+  respondWith(offline);
   respondWith(ONLINE);
+  respondWith(ONLINE);
+  respondWith(offline);
+  respondWith(offline);
   render(<SettingsShell onBack={vi.fn()} />);
 
+  const refresh = screen.getByRole("button", { name: "刷新 magpie 状态" });
+  expect(refresh).toBeDisabled();
   expect(await screen.findByText(notice)).toHaveAttribute("role", "status");
   expect(screen.getByRole("img", { name: "magpie 离线" })).toBeInTheDocument();
-  expect(screen.getByTitle(FRAME_TITLE)).toHaveAttribute("src", ONLINE.embedUrl);
+  const offlineFrame = screen.getByTitle(FRAME_TITLE);
+  expect(offlineFrame).toHaveAttribute("src", ONLINE.embedUrl);
+  expect(offlineFrame).toHaveAttribute("data-reload-token", "0");
+
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(refresh).toBeDisabled();
   expect(await screen.findByRole("img", { name: "magpie 在线" })).toBeInTheDocument();
-  expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  const recoveredFrame = screen.getByTitle(FRAME_TITLE);
+  expect(recoveredFrame).toHaveAttribute("src", ONLINE.embedUrl);
+  expect(recoveredFrame).toHaveAttribute("data-reload-token", "1");
+  expect(recoveredFrame).not.toBe(offlineFrame);
   expect(screen.queryByText(notice)).not.toBeInTheDocument();
+
+  fireEvent.click(refresh);
+  expect(refresh).toBeDisabled();
+  await waitFor(() => expect(refresh).toBeEnabled());
+  expect(globalThis.fetch).toHaveBeenCalledTimes(3);
+  expect(screen.getByTitle(FRAME_TITLE)).toBe(recoveredFrame);
+  expect(recoveredFrame).toHaveAttribute("data-reload-token", "1");
+
+  fireEvent.click(refresh);
+  expect(await screen.findByText(notice)).toBeInTheDocument();
+  fireEvent.click(refresh);
+  expect(refresh).toBeDisabled();
+  expect(screen.getByRole("button", { name: "重试" })).toBeDisabled();
+  await waitFor(() => expect(refresh).toBeEnabled());
+  expect(globalThis.fetch).toHaveBeenCalledTimes(5);
+  expect(screen.getByText(notice)).toBeInTheDocument();
+  expect(screen.getByTitle(FRAME_TITLE)).toBe(recoveredFrame);
+  expect(recoveredFrame).toHaveAttribute("data-reload-token", "1");
 });
 
 it("状态请求失败时显示 magpie 未运行，并允许重试", async () => {
