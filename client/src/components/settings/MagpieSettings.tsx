@@ -5,10 +5,11 @@ import { fetchMagpieStatus } from "../../lib/api.js";
 const ACTION = "inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-md px-2 text-sm transition enabled:hover:bg-[var(--mpi-hover)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)] disabled:opacity-50";
 
 export function MagpieSettings({ narrow }: { narrow: boolean }) {
-  const [{ status, reloadToken }, setResult] = useState<{
-    status: MagpieStatus | null | undefined;
+  const [{ status, reloadToken, refreshError }, setResult] = useState<{
+    status: MagpieStatus | undefined;
     reloadToken: number;
-  }>({ status: undefined, reloadToken: 0 });
+    refreshError: string | null;
+  }>({ status: undefined, reloadToken: 0, refreshError: null });
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
 
@@ -18,20 +19,19 @@ export function MagpieSettings({ narrow }: { narrow: boolean }) {
       (nextStatus) => {
         if (cancelled) return;
         setResult((previous) => {
-          const wasUnhealthy = previous.status != null &&
-            (previous.status.notice !== undefined || !previous.status.pageReachable);
-          const recovered = attempt > 0 && wasUnhealthy &&
-            nextStatus.pageReachable && nextStatus.notice === undefined;
+          const recovered = !previous.status?.pageReachable &&
+            nextStatus.pageReachable === true && Boolean(nextStatus.embedUrl);
           return {
             status: nextStatus,
             reloadToken: recovered ? previous.reloadToken + 1 : previous.reloadToken,
+            refreshError: null,
           };
         });
         setLoading(false);
       },
       () => {
         if (cancelled) return;
-        setResult((previous) => ({ ...previous, status: null }));
+        setResult((previous) => ({ ...previous, refreshError: "无法刷新 magpie 状态，请重试。" }));
         setLoading(false);
       },
     );
@@ -47,7 +47,8 @@ export function MagpieSettings({ narrow }: { narrow: boolean }) {
 
   const embedUrl = status?.configured ? status.embedUrl : undefined;
   const online = status?.pageReachable === true;
-  const notice = status === null ? "magpie 未运行；无法读取状态，请重试。" : status?.notice;
+  const initialFailure = status === undefined && refreshError !== null;
+  const notice = initialFailure ? "magpie 未运行；无法读取状态，请重试。" : status?.notice;
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -56,7 +57,7 @@ export function MagpieSettings({ narrow }: { narrow: boolean }) {
           <h1 className="text-sm font-semibold text-[var(--mpi-strong)]">模型与供应商</h1>
           {status?.version && <span className="text-xs text-[var(--mpi-muted)]">magpie {status.version}</span>}
           <div className="flex items-center">
-            {status !== undefined && (
+            {(status !== undefined || initialFailure) && (
               <span
                 role="img"
                 aria-label={online ? "magpie 在线" : "magpie 离线"}
@@ -93,9 +94,14 @@ export function MagpieSettings({ narrow }: { narrow: boolean }) {
       <p className="shrink-0 border-b border-[var(--mpi-border)] bg-[var(--mpi-surface)] px-3 py-2 text-xs text-[var(--mpi-text)]">
         从别的电脑登录订阅时，授权后浏览器会停在打不开的 localhost 地址，这是正常的——复制那条完整地址，粘回 magpie 的「Callback URL」框。
       </p>
-      {status === undefined && <p className="px-3 py-2 text-sm text-[var(--mpi-muted)]" role="status">正在读取 magpie 状态…</p>}
+      {status === undefined && !initialFailure && <p className="px-3 py-2 text-sm text-[var(--mpi-muted)]" role="status">正在读取 magpie 状态…</p>}
+      {status !== undefined && refreshError && (
+        <p role="alert" className="shrink-0 border-b border-[var(--mpi-border)] bg-[var(--mpi-surface)] px-3 py-2 text-xs text-[var(--mpi-danger)]">
+          {refreshError}
+        </p>
+      )}
       {notice && (
-        <div className={`flex shrink-0 items-center gap-2 border-b border-[var(--mpi-border)] bg-[var(--mpi-surface)] px-3 text-sm ${status === null ? "text-[var(--mpi-danger)]" : "text-[var(--mpi-warn)]"}`}>
+        <div className={`flex shrink-0 items-center gap-2 border-b border-[var(--mpi-border)] bg-[var(--mpi-surface)] px-3 text-sm ${initialFailure ? "text-[var(--mpi-danger)]" : "text-[var(--mpi-warn)]"}`}>
           <p role="status" className="min-w-0 flex-1 py-2 wrap-anywhere">{notice}</p>
           <button
             type="button"

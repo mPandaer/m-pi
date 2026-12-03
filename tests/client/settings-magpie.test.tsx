@@ -148,13 +148,63 @@ it("magpie 恢复时重载同一 URL 的 iframe，普通状态刷新保留 ifram
   expect(recoveredFrame).toHaveAttribute("data-reload-token", "1");
 });
 
-it("状态请求失败时显示 magpie 未运行，并允许重试", async () => {
+it("magpie 恢复时，即使仍有版本提示，也会重载同一 URL 的 iframe", async () => {
+  const offline = "magpie 未运行";
+  const advisory = "magpie 嵌入未在该版本上验证。";
+  respondWith({ ...ONLINE, pageReachable: false, notice: offline });
+  respondWith({ ...ONLINE, version: "0.1.5000", notice: advisory });
+  respondWith(ONLINE);
+  render(<SettingsShell onBack={vi.fn()} />);
+
+  const offlineFrame = await screen.findByTitle(FRAME_TITLE);
+  expect(offlineFrame).toHaveAttribute("src", ONLINE.embedUrl);
+  expect(offlineFrame).toHaveAttribute("data-reload-token", "0");
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+
+  expect(await screen.findByText(advisory)).toHaveAttribute("role", "status");
+  const recoveredFrame = screen.getByTitle(FRAME_TITLE);
+  expect(recoveredFrame).toHaveAttribute("src", ONLINE.embedUrl);
+  expect(recoveredFrame).toHaveAttribute("data-reload-token", "1");
+  expect(recoveredFrame).not.toBe(offlineFrame);
+
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(screen.queryByText(advisory)).not.toBeInTheDocument());
+  expect(screen.getByTitle(FRAME_TITLE)).toBe(recoveredFrame);
+  expect(recoveredFrame).toHaveAttribute("data-reload-token", "1");
+});
+
+it("刷新失败时保留已有 iframe，下一次刷新成功后清除错误", async () => {
+  respondWith(ONLINE);
+  vi.mocked(globalThis.fetch).mockRejectedValueOnce(new TypeError("Network error"));
+  respondWith(ONLINE);
+  render(<SettingsShell onBack={vi.fn()} />);
+
+  const frame = await screen.findByTitle(FRAME_TITLE);
+  const initialToken = frame.getAttribute("data-reload-token");
+  expect(initialToken).toBe("1");
+  const refresh = screen.getByRole("button", { name: "刷新 magpie 状态" });
+  fireEvent.click(refresh);
+  await waitFor(() => expect(refresh).toBeEnabled());
+  expect(screen.getByTitle(FRAME_TITLE)).toBe(frame);
+  expect(frame).toHaveAttribute("data-reload-token", initialToken);
+  expect(screen.getByRole("alert")).toHaveTextContent("无法刷新 magpie 状态");
+
+  fireEvent.click(refresh);
+  await waitFor(() => expect(refresh).toBeEnabled());
+  expect(globalThis.fetch).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByTitle(FRAME_TITLE)).toBe(frame);
+  expect(frame).toHaveAttribute("data-reload-token", initialToken);
+});
+
+it("首次请求失败时显示 magpie 未运行，并允许重试", async () => {
   vi.mocked(globalThis.fetch).mockRejectedValueOnce(new TypeError("Network error"));
   respondWith(ONLINE);
   render(<SettingsShell onBack={vi.fn()} />);
 
   expect(await screen.findByText(/magpie 未运行/)).toHaveAttribute("role", "status");
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(screen.queryByTitle(FRAME_TITLE)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
-  expect(await screen.findByTitle(FRAME_TITLE)).toBeInTheDocument();
+  expect(await screen.findByTitle(FRAME_TITLE)).toHaveAttribute("data-reload-token", "1");
 });
