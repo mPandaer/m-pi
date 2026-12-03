@@ -204,6 +204,8 @@ export const useAppStore = create<AppStore>()((set, get) => ({
     await api<void>("DELETE", projectUrl(path));
     // 服务端删除项目时级联删掉该项目的全部会话行；本地同步剪掉，
     // 这样抽屉不依赖随后的列表刷新——刷新失败也不会留下点了就 404 的项目行。
+    // 删除前发出的列表读仍带着被删的行，作废它，避免迟到响应把项目加回来。
+    get().invalidateListReads();
     const state = get();
     const ids = new Set(state.sessions
       .filter((session) => session.projectPath === path)
