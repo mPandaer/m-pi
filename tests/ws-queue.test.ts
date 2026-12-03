@@ -1,0 +1,215 @@
+import { mkdirSync } from "node:fs";
+import { expect, it } from "vitest";
+import { insertProject } from "../src/server/repositories/projects.js";
+import { login, makeTestContext } from "./helpers/app.js";
+import { listenForWs, nextMessage, nextOfType, openWs } from "./helpers/ws.js";
+
+const IMAGE = { mimeType: "image/png", data: "AAAA" };
+
+/** 第一条 prompt 让会话进入运行态；后续 prompt 才走排队路径。 */
+function runningScenario() {
+  return {
+    version: "1.6.0",
+    state: { sessionFile: "/tmp/m-pi-queue-ws.jsonl", leafId: null },
+    entries: [],
+    steps: [
+      {
+        match: "prompt",
+        matchMessage: "先跑测试",
+        response: { disposition: "started" },
+        events: [{ type: "agent_start" }],
+      },
+      { match: "abort", events: [{ type: "agent_settled", aborted: true }] },
+      {
+        match: "prompt",
+        response: { disposition: "started" },
+        events: [{ type: "agent_start" }, { type: "agent_settled", aborted: false }],
+        repeat: true,
+      },
+    ],
+  };
+}
+
+async function setup(options: { running?: boolean } = {}) {
+  const ctx = makeTestContext(options.running === true ? { scenario: runningScenario() } : {});
+  const project = `${ctx.dir}/project`;
+  mkdirSync(project);
+  insertProject(ctx.db, {
+    path: project, name: "p", trustProject: false, addedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const session = await ctx.manager.create({ projectPath: project });
+  const cookie = await login(ctx.app);
+  const server = await listenForWs(ctx);
+  const socket = openWs(`${server.url.replace("http", "ws")}/ws`, cookie);
+  await nextMessage(socket); // sessionsChanged
+  socket.send(JSON.stringify({ type: "subscribe", sessionId: session.id }));
+  await nextOfType(socket, "snapshot");
+  if (options.running === true) {
+    await ctx.manager.prompt(session.id, "先跑测试", "c1");
+    expect(ctx.manager.getSnapshot(session.id)!.state.status).toBe("running");
+  }
+  return { ctx, server, socket, session };
+}
+
+/** 跳过已缓冲的旧补丁，等到指定条目的 entry.upsert。 */
+async function nextEntryUpsert(
+  socket: import("ws").default,
+  entryId: string,
+): Promise<{ patch: any; op: any }> {
+  for (;;) {
+    const message = await nextMessage(socket);
+    if (message.type !== "patch") continue;
+    const op = message.ops.find((item: any) => item.op === "entry.upsert" && item.entry?.id === entryId);
+    if (op !== undefined) return { patch: message, op };
+  }
+}
+
+it("prompt 带 5 张图校验失败回 error 且不进 manager", async () => {
+  const { ctx, server, socket, session } = await setup();
+  const before = ctx.manager.getSnapshot(session.id)!.entries.length;
+  socket.send(JSON.stringify({
+    type: "prompt",
+    sessionId: session.id,
+    text: "看图",
+    images: [IMAGE, IMAGE, IMAGE, IMAGE, IMAGE],
+  }));
+  const error = await nextOfType(socket, "error");
+  expect(error).toMatchObject({
+    type: "error", code: "invalid-message", message: "一条消息最多 4 张图片",
+  });
+  expect(ctx.manager.getSnapshot(session.id)!.entries).toHaveLength(before);
+  await server.close();
+  await ctx.close();
+});
+
+it("空消息且无图片回 error 消息为空", async () => {
+  const { ctx, server, socket, session } = await setup();
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "" }));
+  const error = await nextOfType(socket, "error");
+  expect(error).toMatchObject({
+    type: "error", code: "invalid-message", message: "消息为空",
+  });
+  await server.close();
+  await ctx.close();
+});
+
+it("send 非合法值回 error", async () => {
+  const { ctx, server, socket, session } = await setup();
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "hi", send: "bogus" }));
+  const error = await nextOfType(socket, "error");
+  expect(error).toMatchObject({
+    type: "error", code: "invalid-message", message: "发送方式不合法",
+  });
+  await server.close();
+  await ctx.close();
+});
+
+it("运行中 prompt 默认排队，patch 里出现 queued 条目", async () => {
+  const { ctx, server, socket, session } = await setup({ running: true });
+  socket.send(JSON.stringify({
+    type: "prompt", sessionId: session.id, text: "再补一个单测", clientMessageId: "c2",
+  }));
+  const { op } = await nextEntryUpsert(socket, "user-c2");
+  expect(op.entry).toMatchObject({ id: "user-c2", queued: true, text: "再补一个单测" });
+  await server.close();
+  await ctx.close();
+});
+
+it("运行中带图片 prompt 排队，视图只带图片元数据", async () => {
+  const { ctx, server, socket, session } = await setup({ running: true });
+  socket.send(JSON.stringify({
+    type: "prompt", sessionId: session.id, text: "看图", clientMessageId: "c2",
+    images: [IMAGE], send: "queue",
+  }));
+  const { op } = await nextEntryUpsert(socket, "user-c2");
+  expect(op.entry).toMatchObject({
+    id: "user-c2", queued: true, text: "看图",
+    images: [{ mimeType: "image/png", bytes: 3 }],
+  });
+  await server.close();
+  await ctx.close();
+});
+
+it("queue.withdraw 回执带文字与图片数", async () => {
+  const { ctx, server, socket, session } = await setup({ running: true });
+  socket.send(JSON.stringify({
+    type: "prompt", sessionId: session.id, text: "写错了", clientMessageId: "c2",
+  }));
+  await nextEntryUpsert(socket, "user-c2");
+  socket.send(JSON.stringify({
+    type: "queue.withdraw", sessionId: session.id, entryId: "user-c2", requestId: "r1",
+  }));
+  const result = await nextOfType(socket, "commandResult");
+  expect(result).toMatchObject({
+    type: "commandResult", sessionId: session.id, requestId: "r1", ok: true,
+    data: { text: "写错了", imageCount: 0 },
+  });
+  expect(ctx.manager.getSnapshot(session.id)!.entries.find((entry) => entry.id === "user-c2"))
+    .toBeUndefined();
+  await server.close();
+  await ctx.close();
+});
+
+it("queue.withdraw 图片消息回执带图片数", async () => {
+  const { ctx, server, socket, session } = await setup({ running: true });
+  socket.send(JSON.stringify({
+    type: "prompt", sessionId: session.id, text: "写错了", clientMessageId: "c2", images: [IMAGE],
+  }));
+  await nextEntryUpsert(socket, "user-c2");
+  socket.send(JSON.stringify({
+    type: "queue.withdraw", sessionId: session.id, entryId: "user-c2", requestId: "r1",
+  }));
+  const result = await nextOfType(socket, "commandResult");
+  expect(result).toMatchObject({
+    type: "commandResult", ok: true, data: { text: "写错了", imageCount: 1 },
+  });
+  await server.close();
+  await ctx.close();
+});
+
+it("queue.promote 回执 ok", async () => {
+  const { ctx, server, socket, session } = await setup({ running: true });
+  socket.send(JSON.stringify({
+    type: "prompt", sessionId: session.id, text: "队首", clientMessageId: "c2", send: "queue",
+  }));
+  await nextEntryUpsert(socket, "user-c2");
+  socket.send(JSON.stringify({
+    type: "prompt", sessionId: session.id, text: "插队", clientMessageId: "c3", send: "queue",
+  }));
+  await nextEntryUpsert(socket, "user-c3");
+  socket.send(JSON.stringify({
+    type: "queue.promote", sessionId: session.id, entryId: "user-c3", requestId: "r2",
+  }));
+  const result = await nextOfType(socket, "commandResult");
+  expect(result).toMatchObject({
+    type: "commandResult", sessionId: session.id, requestId: "r2", ok: true,
+  });
+  await server.close();
+  await ctx.close();
+});
+
+it("缺 requestId 的 queue.withdraw 回 invalid-message", async () => {
+  const { ctx, server, socket, session } = await setup();
+  socket.send(JSON.stringify({
+    type: "queue.withdraw", sessionId: session.id, entryId: "user-c2",
+  }));
+  const error = await nextOfType(socket, "error");
+  expect(error).toMatchObject({ type: "error", code: "invalid-message" });
+  await server.close();
+  await ctx.close();
+});
+
+it("运行中手动输入被禁用的命令直接提示且不排队", async () => {
+  const { ctx, server, socket, session } = await setup({ running: true });
+  const reload = ctx.manager.getSnapshot(session.id)!.commands.find((command) => command.name === "/reload");
+  expect(reload?.disabledReason).toBe("运行中无法重载");
+  socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "/reload" }));
+  const error = await nextOfType(socket, "error");
+  expect(error).toMatchObject({
+    type: "error", sessionId: session.id, code: "unsupported-command", message: "运行中无法重载",
+  });
+  expect(ctx.manager.getSnapshot(session.id)!.entries.some((entry) => entry.text === "/reload"))
+    .toBe(false);
+  await server.close();
+  await ctx.close();
+});

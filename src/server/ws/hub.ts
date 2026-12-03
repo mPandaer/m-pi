@@ -3,11 +3,13 @@ import type WebSocket from "ws";
 import type { RawData } from "ws";
 import type {
   AppCommandAction,
+  ImageInput,
   PatchOp,
   SessionSnapshot,
   SessionState,
 } from "../../shared/session.js";
-import { PROTOCOL_VERSION, type ServerMessage } from "../../shared/ws.js";
+import { validateImageInputs } from "../../shared/images.js";
+import { PROTOCOL_VERSION, type PromptSendMode, type ServerMessage } from "../../shared/ws.js";
 import type { AppDeps } from "../app.js";
 import { SESSION_COOKIE, verifySessionToken } from "../auth.js";
 import { HttpError } from "../http-errors.js";
@@ -261,15 +263,17 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     state.outbound.flush();
   }
 
-  function sendInvalid(state: ConnectionState): void {
-    send(state, { type: "error", code: "invalid-message", message: "无法识别的消息" });
+  function sendInvalid(state: ConnectionState, message = "无法识别的消息"): void {
+    send(state, { type: "error", code: "invalid-message", message });
   }
 
   async function handlePrompt(
     state: ConnectionState,
     sessionId: string,
     text: string,
-    clientMessageId?: string,
+    clientMessageId: string | undefined,
+    images: ImageInput[],
+    sendMode: PromptSendMode | undefined,
   ): Promise<void> {
     // TUI 独有命令在 RPC 下没有实现，必须拦在 manager.prompt 之前，绝不发给模型。
     if (isTuiOnly(firstToken(text))) {
@@ -281,11 +285,60 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
       });
       return;
     }
+    // 命令被当前会话状态禁用（运行中无法重载/压缩等）时直接提示，不排队也不发给模型。
+    if (text.trimStart().startsWith("/")) {
+      const commandName = firstToken(text);
+      const command = manager.getSnapshot(sessionId)?.commands.find((item) => item.name === commandName);
+      if (command?.disabledReason !== undefined) {
+        send(state, {
+          type: "error",
+          sessionId,
+          code: "unsupported-command",
+          message: command.disabledReason,
+        });
+        return;
+      }
+    }
     try {
-      await manager.prompt(sessionId, text, clientMessageId);
+      await manager.prompt(sessionId, text, clientMessageId, {
+        ...(images.length > 0 ? { images } : {}),
+        ...(sendMode === undefined ? {} : { send: sendMode }),
+      });
     } catch (error) {
       if (active !== state) return;
       send(state, { type: "error", sessionId, code: "internal", message: errorMessage(error) });
+    }
+  }
+
+  async function handleWithdrawQueued(
+    state: ConnectionState,
+    sessionId: string,
+    entryId: string,
+    requestId: string,
+  ): Promise<void> {
+    try {
+      const data = await manager.withdrawQueued(sessionId, entryId);
+      if (active !== state) return;
+      send(state, { type: "commandResult", sessionId, requestId, ok: true, data });
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "commandResult", sessionId, requestId, ok: false, error: errorMessage(error) });
+    }
+  }
+
+  async function handlePromoteQueued(
+    state: ConnectionState,
+    sessionId: string,
+    entryId: string,
+    requestId: string,
+  ): Promise<void> {
+    try {
+      await manager.promoteQueued(sessionId, entryId);
+      if (active !== state) return;
+      send(state, { type: "commandResult", sessionId, requestId, ok: true });
+    } catch (error) {
+      if (active !== state) return;
+      send(state, { type: "commandResult", sessionId, requestId, ok: false, error: errorMessage(error) });
     }
   }
 
@@ -758,8 +811,46 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
             sendInvalid(state);
             return;
           }
+          const sendMode = message.send;
+          if (sendMode !== undefined && sendMode !== "auto" && sendMode !== "queue" && sendMode !== "direct") {
+            sendInvalid(state, "发送方式不合法");
+            return;
+          }
+          const validated = validateImageInputs(message.images);
+          if (!validated.ok) {
+            sendInvalid(state, validated.reason);
+            return;
+          }
+          if (message.text === "" && validated.images.length === 0) {
+            sendInvalid(state, "消息为空");
+            return;
+          }
           const clientMessageId = typeof message.clientMessageId === "string" ? message.clientMessageId : undefined;
-          void handlePrompt(state, message.sessionId, message.text, clientMessageId);
+          void handlePrompt(state, message.sessionId, message.text, clientMessageId, validated.images, sendMode);
+          return;
+        }
+        case "queue.withdraw": {
+          if (
+            typeof message.sessionId !== "string"
+            || typeof message.entryId !== "string"
+            || typeof message.requestId !== "string"
+          ) {
+            sendInvalid(state);
+            return;
+          }
+          void handleWithdrawQueued(state, message.sessionId, message.entryId, message.requestId);
+          return;
+        }
+        case "queue.promote": {
+          if (
+            typeof message.sessionId !== "string"
+            || typeof message.entryId !== "string"
+            || typeof message.requestId !== "string"
+          ) {
+            sendInvalid(state);
+            return;
+          }
+          void handlePromoteQueued(state, message.sessionId, message.entryId, message.requestId);
           return;
         }
         case "abort": {
