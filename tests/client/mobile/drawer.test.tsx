@@ -7,6 +7,8 @@ import { useAppStore } from "../../../client/src/core/store/app.js";
 import { useAuthStore } from "../../../client/src/core/store/auth.js";
 import { useSessionStore } from "../../../client/src/core/store/session.js";
 
+const originalAppStore = useAppStore.getState();
+
 const PROJECT: Project = {
   path: "/home/me/m-pi",
   name: "m-pi",
@@ -48,6 +50,7 @@ function openDrawer(): HTMLElement {
 beforeEach(() => {
   localStorage.clear();
   useAppStore.setState({
+    ...originalAppStore,
     projects: [],
     sessions: [],
     optimisticIds: [],
@@ -200,4 +203,60 @@ it("项目行显示未读数与折叠开关，项目动作表可移除项目", (
   fireEvent.click(within(drawer).getByRole("button", { name: "项目操作：m-pi" }));
   expect(screen.getByRole("dialog", { name: "m-pi" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "移除项目" })).toBeInTheDocument();
+});
+
+
+it("项目设置在底部表单保存名称和信任，关闭后焦点回到项目入口", async () => {
+  const updateProject = vi.fn().mockResolvedValue(PROJECT);
+  useAppStore.setState({ projects: [PROJECT], updateProject, loadLists: async () => {} });
+  render(<MobileShell />);
+  const trigger = within(openDrawer()).getByRole("button", { name: "项目操作：m-pi" });
+  trigger.focus();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "项目设置" }));
+  const dialog = within(screen.getByRole("dialog", { name: "项目设置" }));
+  const name = dialog.getByRole("textbox", { name: "项目名称" });
+  const trust = dialog.getByRole("checkbox", { name: /信任并加载/ });
+  expect(name).toHaveValue(PROJECT.name);
+  expect(trust).not.toBeChecked();
+  expect(dialog.getByRole("button", { name: "取消" })).toHaveFocus();
+  expect(name).toBeInTheDocument();
+  expect(trust).toBeEnabled();
+  fireEvent.change(name, { target: { value: " 新名称 " } });
+  fireEvent.click(trust);
+  fireEvent.click(dialog.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(updateProject).toHaveBeenCalledWith(PROJECT.path, { name: "新名称", trustProject: true }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(trigger).toHaveFocus();
+});
+
+it("移除项目需要二次确认，取消不会删除，失败可在表内重试", async () => {
+  const removeProject = vi.fn().mockRejectedValueOnce(new Error("移除失败")).mockResolvedValue(undefined);
+  let loads = 0;
+  const loadLists = vi.fn(async () => { loads += 1; });
+  useAppStore.setState({ projects: [PROJECT], removeProject, loadLists });
+  render(<MobileShell />);
+  const trigger = within(openDrawer()).getByRole("button", { name: "项目操作：m-pi" });
+  function openConfirmation() {
+    trigger.focus();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "移除项目" }));
+    return within(screen.getByRole("dialog", { name: "移除项目" }));
+  }
+  const dialog = openConfirmation();
+  expect(dialog.getByText(/正在运行的会话会先被结束，pi 会话文件保留在磁盘上/)).toBeInTheDocument();
+  expect(dialog.getByRole("button", { name: "取消" })).toHaveFocus();
+  fireEvent.click(dialog.getByRole("button", { name: "取消" }));
+  expect(removeProject).not.toHaveBeenCalled();
+  expect(trigger).toHaveFocus();
+
+  const reopened = openConfirmation();
+  const confirm = reopened.getByRole("button", { name: "确认移除" });
+  fireEvent.click(confirm);
+  expect(await reopened.findByRole("alert")).toHaveTextContent("移除失败");
+  expect(loads).toBe(1);
+  fireEvent.click(confirm);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(removeProject).toHaveBeenLastCalledWith(PROJECT.path);
+  expect(loadLists).toHaveBeenCalledTimes(2);
 });

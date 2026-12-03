@@ -119,7 +119,11 @@ export function ModelSheet({ sessionId, onClose }: ModelSheetProps) {
 
   // 焦点落在 sheet 上：Esc 直接可用，又不替用户弹起软键盘。
   useEffect(() => {
+    const trigger = document.activeElement;
     dialogRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
   }, []);
 
   useEffect(() => {

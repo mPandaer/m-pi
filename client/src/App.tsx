@@ -30,7 +30,16 @@ export function App() {
   }
 
   if (status === "anonymous") {
-    return <LoginPage onSubmit={signIn} onSuccess={() => undefined} />;
+    return (
+      <LoginPage
+        onSubmit={signIn}
+        onSuccess={() => undefined}
+        {...(platform === "mobile" ? {
+          autoFocus: false,
+          frameClassName: "fixed inset-x-0 top-[var(--mpi-app-top,0px)] grid h-[var(--mpi-app-height,100dvh)] justify-items-center overflow-y-auto mpi-mobile-safe-area",
+        } : {})}
+      />
+    );
   }
 
   return platform === "mobile" ? <MobileShell /> : <AppShell />;

@@ -10,6 +10,7 @@ import { useSessionStore, type PromptSubmission, type StopStatus } from "../core
 import { ContextRing } from "../core/ui/ContextRing.js";
 import { MobileCommandPalette } from "./CommandPalette.js";
 import { SubagentHint } from "./SubagentHint.js";
+import { useTopLayer, type TopLayerControl } from "./useTopLayer.js";
 
 /** 输入框自增高上限；超出后内部滚动。 */
 const MAX_TEXTAREA_HEIGHT = 160;
@@ -42,6 +43,8 @@ export interface ComposerProps {
   stopStatus?: StopStatus | null;
   /** 连接是否可用；不可用时禁用发送与停止。 */
   connected?: boolean;
+  connectionNoticeId?: string | undefined;
+  topLayer?: TopLayerControl;
   /** 当前会话视图是否已同步；未同步时 store 会拒绝发送、排队与停止。 */
   synced?: boolean;
   /** 执行应用命令；缺省时只提示未接入，不把命令当普通消息发送。 */
@@ -91,8 +94,10 @@ function readComposerMetrics(element: HTMLElement): ComposerMetrics {
   const rect = element.getBoundingClientRect();
   const viewportTop = appVar(element, "--mpi-app-top", 0);
   const viewportHeight = appVar(element, "--mpi-app-height", window.innerHeight);
+  const frame = element.closest(".mpi-mobile-safe-area");
+  const safeTop = frame === null ? 0 : Number.parseFloat(getComputedStyle(frame).paddingTop) || 0;
   return {
-    availableAbove: Math.max(0, rect.top - viewportTop),
+    availableAbove: Math.max(0, rect.top - viewportTop - safeTop),
     paletteBottom: window.innerHeight - rect.top + PALETTE_GAP,
     viewportHeight,
   };
@@ -122,6 +127,8 @@ export function Composer({
   onStop,
   stopStatus = null,
   connected = true,
+  connectionNoticeId,
+  topLayer,
   synced = true,
   onRunCommand,
   onOpenModel,
@@ -132,7 +139,10 @@ export function Composer({
   loadModelState,
 }: ComposerProps) {
   const [text, setText] = useState(() => readDraft(sessionId));
-  // 当前行首 `/` 后的查询；`null` 表示命令面板收起。
+  const localLayer = useTopLayer(false);
+  const { layer, open: openLayer, closePalette } = topLayer ?? localLayer;
+  const paletteOpen = layer.kind === "palette" && layer.sessionId === sessionId;
+  // 查询与浮层开合分开：面板可能被其它浮层取代。
   const [commandSearch, setCommandSearch] = useState<string | null>(null);
   const draftRef = useRef({ text });
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -157,6 +167,7 @@ export function Composer({
   const pendingCaretRef = useRef<number | null>(null);
   // 会话身份令牌：异步压缩和编码完成时用它判断还是不是同一个输入框。
   const sessionRef = useRef<object>({});
+  const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -185,7 +196,14 @@ export function Composer({
   const modelHint = modelState?.current != null && !modelSupportsImages ? IMAGE_MODEL_NOTICE : null;
   // 视图未同步时 store 会拒绝操作，先禁用并说明原因。
   const syncHint = connected && !synced ? SYNC_NOTICE : null;
-  const visibleNotice = notice ?? commandNotice ?? syncHint ?? modelHint;
+  const disconnectedHint = !connected && connectionNoticeId === undefined ? "未连接，发送、排队与停止暂不可用" : null;
+  const visibleNotice = notice ?? commandNotice ?? disconnectedHint ?? syncHint ?? modelHint;
+  const unavailableDescription = !connected ? connectionNoticeId ?? "mobile-composer-notice"
+    : !synced && visibleNotice === syncHint ? "mobile-composer-notice" : undefined;
+
+  useLayoutEffect(() => {
+    if (paletteOpen && stopping) closePalette();
+  }, [paletteOpen, stopping, closePalette]);
 
   const sendState = useRef<SendState>({ canSend, onSend });
   useLayoutEffect(() => {
@@ -332,7 +350,13 @@ export function Composer({
 
   /** 只有光标处在行首 `/` token 内时才浮出命令面板。 */
   function syncCommandSearch(value: string, caret: number): void {
-    setCommandSearch(commandQuery(value, caret)?.query ?? null);
+    const query = composingRef.current ? null : commandQuery(value, caret)?.query ?? null;
+    setCommandSearch(query);
+    if (query === null) {
+      if (paletteOpen) closePalette();
+    } else if (!stopping && layer.kind === "none") {
+      openLayer({ kind: "palette", sessionId });
+    }
   }
 
   function updateText(value: string, caret: number = value.length): void {
@@ -550,7 +574,7 @@ export function Composer({
       ref={composerRef}
       data-testid="composer"
       // 命令面板贴在这个容器上方，按实测的视口位置定位；容器本身不吃高度预算。
-      className="relative shrink-0 border-t border-[var(--mpi-border)] px-3 pb-2 pt-2"
+      className="relative flex max-h-full shrink-0 flex-col border-t border-[var(--mpi-border)] px-3 pb-2 pt-2"
       // 可视高度不足时输入框按提示区与附件行的高度收缩，保证工具行与发送键留在可视区内。
       style={{
         "--mpi-composer-attachments": `${attachments.length === 0 ? 0 : ATTACHMENT_ROW_HEIGHT}px`,
@@ -560,43 +584,46 @@ export function Composer({
         "--mpi-palette-max-height": `${paletteMaxHeight(metrics)}px`,
       } as CSSProperties}
     >
-      {subagents === undefined || subagents.length === 0 ? null : (
-        <div ref={hintRef}>
-          {/* 展开态是行的本地状态；换会话必须重挂，不沿用上一个会话的展开选择。 */}
-          <SubagentHint key={`subagents:${sessionId}`} subagents={subagents} />
-        </div>
-      )}
-      {commandSearch === null || stopping ? null : (
+      {paletteOpen && commandSearch !== null && !stopping ? (
         <MobileCommandPalette
           commands={commands}
           query={commandSearch}
           onPick={pickCommand}
-          onClose={() => setCommandSearch(null)}
+          onClose={() => {
+            closePalette();
+            inputRef.current?.focus({ preventScroll: true });
+          }}
         />
-      )}
-      {visibleNotice === null && unknownNotice === null ? null : (
-        <div ref={noticeRef} data-testid="composer-notice" className="px-1 pb-1 text-xs">
-          <div role="status" className="text-amber-400">
-            {visibleNotice === null ? null : (
-              <div className={notice === null && commandNotice === null ? "text-[var(--mpi-muted)]" : undefined}>
-                {visibleNotice}
-              </div>
-            )}
-            {unknownNotice === null ? null : <div>{unknownNotice}</div>}
+      ) : null}
+      <div className="min-h-0 overflow-y-auto overscroll-contain">
+        {subagents === undefined || subagents.length === 0 ? null : (
+          <div ref={hintRef}>
+            {/* 展开态是行的本地状态；换会话必须重挂，不沿用上一个会话的展开选择。 */}
+            <SubagentHint key={`subagents:${sessionId}`} subagents={subagents} />
           </div>
-          {unknownNotice === null ? null : (
-            <button
-              type="button"
-              aria-label="清除未确认的发送"
-              onClick={clearUnknownSubmission}
-              className="inline-flex min-h-9 items-center rounded text-[var(--mpi-focus)] underline underline-offset-2 active:text-[var(--mpi-strong)]"
-            >
-              清除未确认的发送
-            </button>
-          )}
-        </div>
-      )}
-      <div className="rounded-xl border border-[var(--mpi-border)] bg-[var(--mpi-surface)] transition focus-within:border-[var(--mpi-focus)]">
+        )}
+        {visibleNotice === null && unknownNotice === null ? null : (
+          <div ref={noticeRef} id="mobile-composer-notice" data-testid="composer-notice" className="flex flex-wrap items-center justify-between gap-x-2 px-1 pb-1 text-xs">
+            <div role="status" className="text-amber-400">
+              {visibleNotice === null ? null : (
+                <div className={notice === null && commandNotice === null ? "text-[var(--mpi-muted)]" : undefined}>
+                  {visibleNotice}
+                </div>
+              )}
+              {unknownNotice === null ? null : <div>{unknownNotice}</div>}
+            </div>
+            {unknownNotice === null ? null : (
+              <button
+                type="button"
+                aria-label="清除未确认的发送"
+                onClick={clearUnknownSubmission}
+                className="inline-flex min-h-11 min-w-11 items-center rounded text-[var(--mpi-focus)] underline underline-offset-2 active:text-[var(--mpi-strong)]"
+              >
+                清除未确认的发送
+              </button>
+            )}
+          </div>
+        )}
         {attachments.length === 0 ? null : (
           <ul
             data-testid="composer-attachments"
@@ -611,14 +638,16 @@ export function Composer({
                   aria-label="移除图片"
                   title="移除图片"
                   onClick={() => removeAttachment(attachment)}
-                  className="absolute right-0 top-0 inline-flex size-5 items-center justify-center rounded-full bg-black/70 text-xs leading-none text-white active:bg-black/90"
+                  className="absolute right-0 top-0 inline-flex size-11 items-start justify-end rounded"
                 >
-                  ×
+                  <span aria-hidden="true" className="grid size-5 place-items-center rounded-full bg-black/70 text-xs text-white">×</span>
                 </button>
               </li>
             ))}
           </ul>
         )}
+      </div>
+      <div className="shrink-0 rounded-xl border border-[var(--mpi-border)] bg-[var(--mpi-surface)] transition focus-within:border-[var(--mpi-focus)]">
         <textarea
           ref={inputRef}
           value={text}
@@ -626,6 +655,15 @@ export function Composer({
           readOnly={stopping}
           aria-label="输入消息"
           placeholder="输入消息…（Enter 换行，点发送才发出）"
+          onCompositionStart={() => {
+            composingRef.current = true;
+            closePalette();
+          }}
+          onCompositionEnd={(event) => {
+            composingRef.current = false;
+            const { value, selectionStart } = event.currentTarget;
+            syncCommandSearch(value, selectionStart ?? value.length);
+          }}
           onChange={(event) => {
             const { value, selectionStart } = event.target;
             updateText(value, selectionStart ?? value.length);
@@ -637,7 +675,7 @@ export function Composer({
           className="mpi-composer-input mpi-mobile-composer-input block w-full resize-none overflow-y-auto bg-transparent px-3 py-2 text-[15px] leading-relaxed text-[var(--mpi-strong)] outline-none placeholder:text-[var(--mpi-muted)] read-only:text-[var(--mpi-muted)]"
         />
       </div>
-      <div className="relative mt-1.5 flex items-center gap-1">
+      <div className="relative mt-1.5 flex shrink-0 items-center gap-1">
         {modelText === "" ? null : (
           <button
             type="button"
@@ -647,19 +685,19 @@ export function Composer({
             title="模型与思考强度"
             onClick={onOpenModel}
             disabled={onOpenModel === undefined}
-            className="inline-flex h-10 max-w-40 min-w-0 items-center rounded px-1 text-xs text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)] disabled:cursor-default"
+            className="inline-flex h-11 max-w-40 min-w-11 items-center rounded px-1 text-xs text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)] disabled:cursor-default"
           >
             <span className="truncate">{modelText}</span>
           </button>
         )}
-        <ContextRing {...(contextUsage === undefined ? {} : { usage: contextUsage })} />
+        <ContextRing targetClassName="size-11 shrink-0" {...(contextUsage === undefined ? {} : { usage: contextUsage })} />
         <button
           type="button"
           aria-label="添加图片"
           title={modelSupportsImages ? "添加图片" : "当前模型不支持图片"}
           disabled={!modelSupportsImages || stopping}
           onClick={() => fileInputRef.current?.click()}
-          className="inline-flex size-10 items-center justify-center rounded-lg text-[var(--mpi-muted)] transition active:bg-[var(--mpi-hover)] disabled:cursor-not-allowed disabled:text-[var(--mpi-muted)] disabled:opacity-50"
+          className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-[var(--mpi-muted)] transition active:bg-[var(--mpi-hover)] disabled:cursor-not-allowed disabled:text-[var(--mpi-muted)] disabled:opacity-50"
         >
           <PaperclipIcon />
         </button>
@@ -670,9 +708,10 @@ export function Composer({
                 type="button"
                 aria-label="排队发送"
                 title="排队，本轮结束后发出"
+                aria-describedby={unavailableDescription}
                 onClick={send}
                 disabled={!canActivateSend}
-                className="inline-flex h-10 items-center justify-center gap-1 rounded-lg border border-dashed border-[var(--mpi-focus)] bg-[var(--mpi-focus)]/15 px-3 text-sm font-semibold text-[var(--mpi-focus)] transition active:bg-[var(--mpi-focus)]/25 disabled:border-[var(--mpi-border)] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
+                className="inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg border border-dashed border-[var(--mpi-focus)] bg-[var(--mpi-focus)]/15 px-3 text-sm font-semibold text-[var(--mpi-focus)] transition active:bg-[var(--mpi-focus)]/25 disabled:border-[var(--mpi-border)] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
                 排队 <span aria-hidden="true">↑</span>
               </button>
@@ -680,9 +719,10 @@ export function Composer({
                 type="button"
                 aria-label={stopLabel}
                 title={stopLabel}
+                aria-describedby={unavailableDescription}
                 onClick={onStop}
                 disabled={!canStop}
-                className="inline-flex h-10 items-center justify-center gap-1 rounded-lg bg-[var(--mpi-danger)] px-3 text-sm font-semibold text-white transition active:bg-[#c85a50] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
+                className="inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg bg-[var(--mpi-danger)] px-3 text-sm font-semibold text-white transition active:bg-[#c85a50] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
                 {stopLabel} <span aria-hidden="true">■</span>
               </button>
@@ -692,9 +732,10 @@ export function Composer({
               type="button"
               aria-label="发送"
               title="发送"
+              aria-describedby={unavailableDescription}
               onClick={send}
               disabled={!canActivateSend}
-              className="inline-flex h-10 items-center justify-center gap-1 rounded-lg bg-[var(--mpi-action)] px-4 text-sm font-semibold text-white transition active:bg-[#3c68bf] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
+              className="inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg bg-[var(--mpi-action)] px-4 text-sm font-semibold text-white transition active:bg-[#3c68bf] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
             >
               发送 <span aria-hidden="true">↑</span>
             </button>

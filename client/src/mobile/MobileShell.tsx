@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SessionStatus } from "@shared/session.js";
 import { useCommandResults } from "../core/hooks/useCommandResults.js";
+import { useUnread } from "../core/hooks/useUnread.js";
 import { useWorkspaceSession } from "../core/hooks/useWorkspaceSession.js";
 import { useAppStore } from "../core/store/app.js";
 import { useSessionStore } from "../core/store/session.js";
@@ -41,9 +42,10 @@ export function MobileShell() {
   const sendExtensionResponse = useSessionStore((state) => state.sendExtensionResponse);
   const abort = useSessionStore((state) => state.abort);
   const connection = useSessionStore((state) => state.connection);
+  const protocol = useSessionStore((state) => state.protocol);
   const stopRequest = useSessionStore((state) => state.stopRequest);
 
-  useWorkspaceSession(selectedSessionId);
+  const workspace = useWorkspaceSession(selectedSessionId);
 
   // 设置与 magpie 是整屏替换会话屏的两级视图，不是浮层。
   const [screen, setScreen] = useState<Screen>("sessions");
@@ -69,6 +71,7 @@ export function MobileShell() {
   const syncedView = view !== null && selectedSessionId !== null && view.sessionId === selectedSessionId
     ? view
     : null;
+  useUnread({ sessions, selectedId: screen === "sessions" && !drawerOpen ? selectedSessionId : null, view: syncedView });
   const status: SessionStatus = syncedView !== null
     ? syncedView.state.status
     : selectedSession?.running === true ? "running" : "completed-read";
@@ -80,6 +83,16 @@ export function MobileShell() {
   const extensionOnTop = screen === "sessions" && pendingExtensionCount > 0;
   const topLayer = useTopLayer(extensionOnTop);
   const closeTopLayer = topLayer.close;
+  const closePalette = topLayer.closePalette;
+  const paletteSessionId = topLayer.layer.kind === "palette" ? topLayer.layer.sessionId : null;
+  useEffect(() => {
+    if (paletteSessionId !== null && paletteSessionId !== syncedView?.sessionId) closePalette();
+  }, [paletteSessionId, syncedView?.sessionId, closePalette]);
+
+  const needsRefresh = protocol === "mismatch" || connection === "taken-over";
+  const connectionNotice = protocol === "mismatch" ? "前后端协议版本不一致，请刷新页面。"
+    : connection === "taken-over" ? "已在另一处打开，本页已停止接收更新"
+      : connection === "reconnecting" ? "连接断开，正在重连…" : null;
   // 图片预览属于打开它的会话：切走就收起，不把上一条会话的图盖在新会话上。
   const image = topLayer.layer.kind === "image" && topLayer.layer.sessionId === selectedSessionId
     ? topLayer.layer
@@ -114,12 +127,11 @@ export function MobileShell() {
       ref={shellRef}
       tabIndex={-1}
       data-testid="mobile-shell"
-      className="mpi-workspace fixed inset-0 overflow-hidden bg-[var(--mpi-canvas)] text-[var(--mpi-text)]"
+      className="mpi-workspace mpi-mobile-safe-area fixed inset-0 overflow-hidden bg-[var(--mpi-canvas)] text-[var(--mpi-text)]"
       style={{
         top: "var(--mpi-app-top, 0px)",
         bottom: "auto",
         height: "var(--mpi-app-height, 100dvh)",
-        paddingBottom: "env(safe-area-inset-bottom, 0px)",
       }}
     >
       {screen === "settings" ? (
@@ -138,11 +150,20 @@ export function MobileShell() {
             stopped={stopped}
             error={error}
             drawerOpenerRef={openerRef}
-            onOpenDrawer={() => setDrawerOpen(true)}
+            onOpenDrawer={() => { closePalette(); setDrawerOpen(true); }}
             {...(selectedSession === undefined
               ? {}
               : { onSessionActions: () => topLayer.open({ kind: "session-actions", session: selectedSession }) })}
           >
+            {connectionNotice === null ? null : (
+              <div id="mobile-connection-notice" role={needsRefresh ? "alert" : "status"}
+                className={`flex shrink-0 items-center justify-between gap-2 px-3 py-1 text-xs ${protocol === "mismatch" ? "bg-red-950/70 text-red-200" : "bg-amber-950/70 text-amber-200"}`}>
+                <span>{connectionNotice}{needsRefresh ? "" : " 发送、排队与停止暂不可用。"}</span>
+                {needsRefresh ? (
+                  <button type="button" onClick={() => window.location.reload()} className="min-h-11 min-w-11 shrink-0 underline">刷新</button>
+                ) : null}
+              </div>
+            )}
             {selectedSession === undefined ? (
               <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-[var(--mpi-muted)]">
                 打开项目列表，选择或新建会话
@@ -173,7 +194,9 @@ export function MobileShell() {
                   onDismissCommandNotice={() => setCommandNotice(null)}
                   onStop={() => { abort(); }}
                   stopStatus={stopRequest?.status ?? null}
-                  connected={connection === "open"}
+                  connected={connection === "open" && !needsRefresh}
+                  connectionNoticeId={connectionNotice === null ? undefined : "mobile-connection-notice"}
+                  topLayer={topLayer}
                   synced={syncedView.status === "synced"}
                   contextUsage={syncedView.state.contextUsage ?? null}
                   {...(syncedView.state.subagents === undefined ? {} : { subagents: syncedView.state.subagents })}
@@ -191,6 +214,7 @@ export function MobileShell() {
             onCreateSessionIn={createSessionIn}
             onOpenSettings={() => goToScreen("settings")}
             topLayer={topLayer}
+            {...workspace}
           />
           <SessionActions
             session={topLayer.layer.kind === "session-actions" ? topLayer.layer.session : null}

@@ -29,7 +29,7 @@ it("手机端复制按钮常显在气泡内，不越过气泡右边界", () => {
   // 外置定位会让复制按钮落在气泡左侧、窄屏时挤出屏幕；手机端改成气泡内右上角。
   expect(slot).not.toHaveStyle({ right: "calc(100% + 6px)" });
   // 气泡右侧留出按钮宽度，正文不会跑到按钮下面。
-  expect(article.className).toContain("pr-8");
+  expect(article.className).toContain("pr-12");
 
   const assistant = screen.getByText("回复").closest("article")!;
   const assistantCopy = within(assistant).getByRole("button", { name: "复制回复" });

@@ -24,7 +24,7 @@ export function SubagentHint({ subagents }: SubagentHintProps): JSX.Element | nu
       aria-expanded={expanded}
       aria-label={`${names.length} 个子代理运行中：${names.join("、")}`}
       onClick={() => setExpanded((value) => !value)}
-      className="flex w-full min-w-0 items-start gap-1.5 rounded px-1 py-1 text-left text-[11.5px] leading-[18px] text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]"
+      className="flex min-h-11 w-full min-w-0 items-center gap-1.5 rounded px-1 py-1 text-left text-[11.5px] leading-[18px] text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]"
     >
       <span aria-hidden="true" className="shrink-0 text-[var(--mpi-focus)]">◔</span>
       <span className="shrink-0 text-[var(--mpi-strong)]">{names.length} 个运行中</span>

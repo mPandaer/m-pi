@@ -173,3 +173,10 @@ it("用户与助手复制按钮在气泡内常显，不依赖 hover", () => {
   expect(assistantArticle).toContainElement(assistantCopy);
   expect(assistantCopy.parentElement!.className).not.toContain("opacity-0");
 });
+
+
+it("排队消息的撤回和立即发各有 44px 触控区", () => {
+  render(<Harness entries={[{ ...user("排队消息"), queued: true }]} />);
+  expect(screen.getByRole("button", { name: "撤回排队消息" })).toHaveClass("size-11");
+  expect(screen.getByRole("button", { name: "立即发" })).toHaveClass("min-h-11", "min-w-11");
+});

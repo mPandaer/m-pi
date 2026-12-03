@@ -14,7 +14,8 @@ import { chatProcessEntries, chatProcessEvents, deployChatProcess, STOP_LATE_EVE
 import type { PiLine } from "../src/server/rpc/client.js";
 
 const HOST = "127.0.0.1";
-const PORT = 4173;
+const isolated = process.argv.includes("--isolated");
+const PORT = isolated ? 0 : 4173;
 const PASSWORD = "correct horse battery";
 const PROJECT_NAME = "m-pi-e2e-project";
 const STATIC_ROOT = fileURLToPath(new URL("../dist/client", import.meta.url));
@@ -25,7 +26,7 @@ if (!existsSync(STATIC_ROOT)) {
 }
 
 const tempDir = mkdtempSync(join(tmpdir(), "m-pi-e2e-"));
-const PROJECT_PATH = `/tmp/${PROJECT_NAME}`;
+const PROJECT_PATH = isolated ? join(tempDir, PROJECT_NAME) : `/tmp/${PROJECT_NAME}`;
 // 假 pi 的每会话历史文件（persistHistory）落在本次运行的临时目录里：
 // 既不会与别的运行或真实会话混在一起，也能随 tempDir 一起清掉。
 const fakeSessionDir = join(tempDir, "fake-sessions");
@@ -108,14 +109,6 @@ const scenario = {
       response: { levels: ["low", "medium", "high"] },
     },
     { match: "set_thinking_level", repeat: true, responseDelayMs: 450 },
-    {
-      // 发送确认迟迟不回：客户端停在「未确认发送」提示区，直到 15s 超时给出结果。
-      // 回执推迟到 40s，给超时后的布局断言留出余量（手机输入区还有附件、提示区与子代理行）。
-      match: "prompt",
-      matchMessage: "未确认发送样例",
-      response: { disposition: "accepted" },
-      responseDelayMs: 40000,
-    },
     {
       match: "get_session_stats",
       repeat: true,
@@ -664,7 +657,7 @@ try {
   // 供外部工具读取；specs 直接使用固定路径。
   writeFileSync(join(tempDir, "project-path.txt"), `${PROJECT_PATH}\n`);
   process.stdout.write(`m-pi e2e server: ${origin} (project ${PROJECT_NAME})\n`);
-  process.send?.({ origin });
+  process.send?.({ origin, projectPath: PROJECT_PATH });
 } catch (error) {
   await shutdown();
   throw error;

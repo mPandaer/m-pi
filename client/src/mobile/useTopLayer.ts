@@ -24,6 +24,8 @@ export type TopLayer =
   | { kind: "project-actions"; project: Project }
   | { kind: "project-picker" }
   | { kind: "model" }
+  | { kind: "palette"; sessionId: string }
+  | { kind: "add-project" }
   | { kind: "path"; path: string }
   | ({ kind: "image" } & ImagePreview)
   | { kind: "logout" };
@@ -39,6 +41,7 @@ export interface TopLayerControl {
    */
   open(next: Exclude<TopLayer, { kind: "none" }>): void;
   close(): void;
+  closePalette(): void;
 }
 
 /**
@@ -55,16 +58,25 @@ export function useTopLayer(blocked: boolean): TopLayerControl {
   const open = useCallback<TopLayerControl["open"]>((next) => {
     if (blocked) return;
     // 路径 sheet 与图片预览自带遮罩，只读内容不该被下一层直接顶掉；关掉它才能继续操作。
-    setLayer((current) => (current.kind === "path" || current.kind === "image" ? current : next));
+    setLayer((current) => {
+      if (current.kind === "path" || current.kind === "image") return current;
+      // 移动文本光标只触发非模态面板，不能抢走其他浮层。
+      if (next.kind === "palette" && current.kind !== "none") return current;
+      return next;
+    });
   }, [blocked]);
 
   // 关闭函数保持引用稳定：浮层的卸载逻辑把它放进 effect 依赖，变引用会反复重挂。
   const close = useCallback(() => setLayer(NO_TOP_LAYER), []);
+  const closePalette = useCallback(() => {
+    setLayer((current) => current.kind === "palette" ? NO_TOP_LAYER : current);
+  }, []);
 
   return {
     // 渲染处同样按 blocked 互斥，盖住上面这个 effect 执行前的那一帧。
     layer: blocked ? NO_TOP_LAYER : layer,
     open,
     close,
+    closePalette,
   };
 }

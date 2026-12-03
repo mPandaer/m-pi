@@ -4,6 +4,8 @@ import { ApiError } from "../core/api.js";
 export interface LoginPageProps {
   onSubmit(password: string): Promise<void>;
   onSuccess(): void;
+  autoFocus?: boolean;
+  frameClassName?: string;
 }
 
 function errorMessage(error: unknown): string {
@@ -12,7 +14,7 @@ function errorMessage(error: unknown): string {
   return "登录失败，请重试";
 }
 
-export function LoginPage({ onSubmit, onSuccess }: LoginPageProps) {
+export function LoginPage({ onSubmit, onSuccess, autoFocus = true, frameClassName = "flex min-h-[var(--mpi-app-height,100dvh)] justify-center" }: LoginPageProps) {
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,7 +35,7 @@ export function LoginPage({ onSubmit, onSuccess }: LoginPageProps) {
   }
 
   return (
-    <main className="flex min-h-[var(--mpi-app-height,100dvh)] items-center justify-center overscroll-none bg-neutral-950 p-6 text-neutral-100">
+    <main className={`${frameClassName} items-center overscroll-none bg-neutral-950 p-6 text-neutral-100`}>
       <form
         onSubmit={handleSubmit}
         className="w-full max-w-sm space-y-5 rounded-xl border border-neutral-800 bg-neutral-900 p-8 shadow-lg"
@@ -51,7 +53,7 @@ export function LoginPage({ onSubmit, onSuccess }: LoginPageProps) {
             id="login-password"
             type="password"
             autoComplete="current-password"
-            autoFocus
+            autoFocus={autoFocus}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             disabled={pending}

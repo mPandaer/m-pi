@@ -39,6 +39,7 @@ export interface VirtualEntriesProps {
   /** 撤回一条排队消息。 */
   onWithdraw?: (entryId: string) => void;
   /** 自定义行渲染；缺省用桌面的 ChatRowView（手机端换成执行过程卡）。 */
+  copyAlwaysVisible?: boolean;
   renderRow?: (row: ChatRow) => ReactNode;
 }
 
@@ -57,6 +58,7 @@ export function VirtualEntries({
   onWindowChange,
   onPromote,
   onWithdraw,
+  copyAlwaysVisible,
   renderRow,
 }: VirtualEntriesProps) {
   const seeded = useRef(initialMeasurements !== undefined);
@@ -158,6 +160,7 @@ export function VirtualEntries({
                 sessionId={sessionId}
                 expanded={expanded}
                 onToggle={onToggle}
+                {...(copyAlwaysVisible === undefined ? {} : { copyAlwaysVisible })}
                 {...(onOpenPath === undefined ? {} : { onOpenPath })}
                 {...(onOpenImage === undefined ? {} : { onOpenImage })}
                 {...(onPromote === undefined ? {} : { onPromote })}

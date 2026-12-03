@@ -25,13 +25,14 @@ const TONE_STROKE: Record<Tone, string> = {
 
 export interface ContextRingProps {
   usage?: ContextUsage | null;
+  targetClassName?: string;
 }
 
 function nonNegativeFinite(value: number | null): number | null {
   return value !== null && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-export function ContextRing({ usage }: ContextRingProps): JSX.Element | null {
+export function ContextRing({ usage, targetClassName = "size-[22px]" }: ContextRingProps): JSX.Element | null {
   const tooltipId = useId();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -106,7 +107,7 @@ export function ContextRing({ usage }: ContextRingProps): JSX.Element | null {
           setExplicit(null);
         }}
         onClick={() => setExplicit((value) => value === true ? false : true)}
-        className="inline-flex size-[22px] items-center justify-center rounded-full text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--mpi-focus)]"
+        className={`inline-flex ${targetClassName} items-center justify-center rounded-full text-[var(--mpi-muted)] transition hover:bg-[var(--mpi-hover)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--mpi-focus)]`}
       >
         <svg aria-hidden="true" viewBox="0 0 22 22" className={`size-[18px] ${waiting ? "opacity-40" : ""}`}>
           <circle cx="11" cy="11" r={radius} fill="none" stroke="var(--mpi-border)" strokeWidth="2" />

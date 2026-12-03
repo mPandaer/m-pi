@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ExtensionRequest, SessionSnapshot } from "../../../src/shared/session.js";
 import type { SessionSummary } from "../../../src/shared/types.js";
@@ -117,6 +117,7 @@ beforeEach(() => {
     needsAction: {},
   });
   useSessionStore.setState({
+    modelStates: new Map(),
     views: new Map(),
     visibleId: null,
     hot: [],
@@ -138,6 +139,7 @@ beforeEach(() => {
 afterEach(() => {
   // 选壳只看 innerWidth，不还原会让后续用例按上一个用例的宽度跑。
   setViewport(originalInnerWidth);
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -149,8 +151,7 @@ it("手机壳跟随可视视口高度，并渲染标题与状态", () => {
   // jsdom 会把 var() 回退解析成像素值，所以按声明值断言壳高度。
   expect(shell.style.height).toBe("var(--mpi-app-height, 100dvh)");
   expect(shell.style.top).toBe("var(--mpi-app-top, 0px)");
-  expect(shell.style.paddingBottom).toBe("env(safe-area-inset-bottom, 0px)");
-  expect(shell).toHaveClass("fixed", "inset-0", "overflow-hidden", "mpi-workspace");
+  expect(shell).toHaveClass("fixed", "inset-0", "overflow-hidden", "mpi-workspace", "mpi-mobile-safe-area");
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("m-pi");
   expect(screen.getByRole("button", { name: "打开项目列表" })).toHaveClass("h-11", "w-11");
   expect(screen.getByRole("button", { name: "会话操作" })).toHaveClass("h-11", "w-11");
@@ -357,4 +358,138 @@ it("切走会话后图片预览收起，顶层不留旧图", () => {
   // 顶层已清空：⋯ 照常打开新会话的动作表。
   fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
   expect(screen.getByRole("dialog", { name: OTHER_SESSION.title })).toBeInTheDocument();
+});
+
+
+it("断线时说明禁用原因，仍可编辑草稿；恢复后重新启用排队与停止", () => {
+  useAppStore.setState({ sessions: [SESSION], selectedSessionId: SESSION.id });
+  const snapshot = viewWithPath();
+  setVisibleView({ ...snapshot, state: { ...snapshot.state, status: "running" } });
+  render(<MobileShell />);
+  act(() => useSessionStore.setState({ connection: "reconnecting" }));
+
+  expect(screen.getByText(/连接断开，正在重连/)).toBeInTheDocument();
+  const input = screen.getByRole("textbox", { name: "输入消息" });
+  fireEvent.change(input, { target: { value: "草稿" } });
+  expect(input).toHaveValue("草稿");
+  const queue = screen.getByRole("button", { name: "排队发送" });
+  const stop = screen.getByRole("button", { name: "停止" });
+  for (const button of [queue, stop]) {
+    expect(button).toBeDisabled();
+    expect(button).toHaveAccessibleDescription(/发送、排队与停止暂不可用/);
+  }
+  act(() => {
+    setVisibleView({ ...snapshot, state: { ...snapshot.state, status: "running" } });
+    useSessionStore.setState({ connection: "open" });
+  });
+  expect(screen.queryByText(/连接断开，正在重连/)).toBeNull();
+  expect(queue).toBeEnabled();
+  expect(stop).toBeEnabled();
+
+  act(() => {
+    setVisibleView(snapshot);
+    useSessionStore.setState({ connection: "reconnecting" });
+  });
+  const send = screen.getByRole("button", { name: "发送" });
+  expect(send).toBeDisabled();
+  expect(send).toHaveAccessibleDescription(/发送、排队与停止暂不可用/);
+});
+
+it("接管和协议版本不匹配给出刷新入口", () => {
+  render(<MobileShell />);
+  act(() => useSessionStore.setState({ connection: "taken-over" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("已在另一处打开");
+  expect(screen.getByRole("button", { name: "刷新" })).toBeEnabled();
+
+  act(() => useSessionStore.setState({ connection: "open", protocol: "mismatch" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("前后端协议版本不一致");
+  expect(screen.getByRole("button", { name: "刷新" })).toBeEnabled();
+});
+
+it("未读反映在页面标题，快照到达且页面可见一秒后标已读", async () => {
+  vi.useFakeTimers();
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  const unread = { ...SESSION, lastReadAt: null };
+  const request = vi.fn(async (url: RequestInfo | URL) => {
+    if (url === "/api/projects") return Response.json({ projects: [] });
+    if (url === "/api/sessions") return Response.json({ sessions: [unread] });
+    if (url === "/api/sessions/s1/read") return Response.json({ session: SESSION });
+    if (url === "/api/sessions/s1/model-state") return Response.json({ models: [], current: null });
+    throw new Error(`Unexpected request: ${String(url)}`);
+  });
+  vi.stubGlobal("fetch", request);
+  useAppStore.setState({ sessions: [unread], selectedSessionId: SESSION.id });
+  setVisibleView(viewWithPath());
+  render(<MobileShell />);
+  expect(document.title).toBe("(1) m-pi");
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(request.mock.calls.some(([url]) => url === "/api/sessions/s1/read")).toBe(false);
+  visibility.mockReturnValue("visible");
+  fireEvent(document, new Event("visibilitychange"));
+  await act(() => vi.advanceTimersByTimeAsync(999));
+  expect(document.title).toBe("(1) m-pi");
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(request.mock.calls.filter(([url]) => url === "/api/sessions/s1/read")).toHaveLength(1);
+  expect(document.title).toBe("m-pi");
+});
+
+it("抽屉提供列表加载错误及重试入口，成功后清除错误", async () => {
+  let attempts = 0;
+  vi.stubGlobal("fetch", async (url: RequestInfo | URL) => {
+    if (url === "/api/projects" && ++attempts === 1) throw new Error("列表暂不可用");
+    return Response.json(url === "/api/projects" ? { projects: [] } : { sessions: [] });
+  });
+  render(<MobileShell />);
+  fireEvent.click(screen.getByRole("button", { name: "打开项目列表" }));
+  const drawer = within(screen.getByTestId("mobile-drawer"));
+  expect(await drawer.findByRole("alert")).toHaveTextContent("列表暂不可用");
+  fireEvent.click(drawer.getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(drawer.queryByRole("alert")).toBeNull());
+  expect(attempts).toBe(2);
+});
+
+it("打开模型选择器替换命令面板，Esc 只关闭当前浮层", () => {
+  useAppStore.setState({ sessions: [SESSION], selectedSessionId: SESSION.id });
+  setVisibleView(viewWithPath());
+  useSessionStore.setState({ modelStates: new Map([[SESSION.id, {
+    models: [], current: { provider: "test", modelId: "m" }, thinkingLevels: [], currentThinkingLevel: null,
+  }]]) });
+  render(<MobileShell />);
+  const input = screen.getByRole("textbox", { name: "输入消息" });
+  fireEvent.change(input, { target: { value: "/" } });
+  expect(screen.getByRole("listbox", { name: "命令面板" })).toBeInTheDocument();
+  const chip = screen.getByTestId("composer-model");
+  chip.focus();
+  fireEvent.click(chip);
+  expect(screen.getByRole("dialog", { name: "模型与思考强度" })).toBeInTheDocument();
+  expect(screen.queryByRole("listbox", { name: "命令面板" })).toBeNull();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("listbox", { name: "命令面板" })).toBeNull();
+  expect(chip).toHaveFocus();
+});
+
+it("扩展请求挤掉命令面板，关闭后面板不会重新打开", () => {
+  useAppStore.setState({ sessions: [SESSION], selectedSessionId: SESSION.id });
+  setVisibleView(viewWithPath());
+  render(<MobileShell />);
+  const input = screen.getByRole("textbox", { name: "输入消息" });
+  fireEvent.change(input, { target: { value: "/" } });
+  expect(screen.getByRole("listbox", { name: "命令面板" })).toBeInTheDocument();
+  act(() => setVisibleView(viewWithPath([{ requestId: "ext-1", kind: "confirm", message: "确认" }])));
+  expect(screen.getByRole("dialog", { name: "需要确认" })).toBeInTheDocument();
+  expect(screen.queryByRole("listbox", { name: "命令面板" })).toBeNull();
+  act(() => setVisibleView(viewWithPath()));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("listbox", { name: "命令面板" })).toBeNull();
+});
+
+it.each([[390, false], [1280, true]])("登录页宽度 %i 时按外壳指定初始焦点", async (width, autofocus) => {
+  setViewport(width);
+  vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+  useAuthStore.setState({ status: "anonymous" });
+  render(<App />);
+  const password = await screen.findByLabelText("口令");
+  if (autofocus) expect(password).toHaveFocus();
+  else expect(password).not.toHaveFocus();
 });

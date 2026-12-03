@@ -203,6 +203,7 @@ export function ChatView({
                 {...(seed === undefined ? {} : { initialMeasurements: seed })}
                 expanded={expanded}
                 onToggle={toggleRow}
+                copyAlwaysVisible={false}
                 scrollRef={scrollRef}
                 isTouchScrolling={isTouchScrolling}
                 controllerRef={virtualRef}
@@ -226,6 +227,7 @@ export function ChatView({
                       sessionId={sessionId}
                       expanded={expanded}
                       onToggle={toggleRow}
+                      copyAlwaysVisible={false}
                       onOpenPath={handleOpenPath}
                       onOpenImage={handleOpenImage}
                       {...(onPromote === undefined ? {} : { onPromote })}

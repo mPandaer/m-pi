@@ -20,6 +20,7 @@ export interface ActionSheetProps {
   children?: ReactNode;
   /** 底部关闭键的文字；默认「取消」。只读浮层用「关闭」。 */
   cancelLabel?: string;
+  footerAction?: ReactNode;
   onClose(): void;
 }
 
@@ -29,7 +30,7 @@ export interface ActionSheetProps {
  * 关闭后焦点回到打开它的元素（手机上没有键盘时靠这一条找回位置）。
  * 危险操作用 `initialFocus="cancel"`：长按 Enter 先落在「取消」上，不会直接确认。
  */
-export function ActionSheet({ open, title, items, initialFocus = "first", children, cancelLabel = "取消", onClose }: ActionSheetProps) {
+export function ActionSheet({ open, title, items, initialFocus = "first", children, cancelLabel = "取消", footerAction, onClose }: ActionSheetProps) {
   const restoreFocus = useRef<HTMLElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -44,25 +45,27 @@ export function ActionSheet({ open, title, items, initialFocus = "first", childr
       ? document.activeElement
       : null;
 
-    const buttons = (): HTMLButtonElement[] => {
+    const controls = (): HTMLElement[] => {
       const sheet = sheetRef.current;
-      return sheet === null ? [] : Array.from(sheet.querySelectorAll("button"));
+      return sheet === null ? [] : Array.from(sheet.querySelectorAll<HTMLElement>(
+        "button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled)",
+      ));
     };
-    const list = buttons();
-    (initialFocus === "cancel" ? list[list.length - 1] : list[0])?.focus();
+    const list = controls();
+    (initialFocus === "cancel" ? sheetRef.current?.querySelector<HTMLButtonElement>("[data-sheet-cancel]") : list[0])?.focus();
 
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
         onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
-      const list = buttons();
+      const list = controls();
       const first = list[0];
       const last = list[list.length - 1];
       if (first === undefined || last === undefined) return;
       const active = document.activeElement;
-      const inside = active instanceof HTMLButtonElement && list.includes(active);
+      const inside = active instanceof HTMLElement && list.includes(active);
       if (event.shiftKey && (active === first || !inside)) {
         event.preventDefault();
         last.focus();
@@ -95,7 +98,7 @@ export function ActionSheet({ open, title, items, initialFocus = "first", childr
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="absolute inset-x-0 bottom-0 z-50 flex max-h-[84%] flex-col rounded-t-2xl border-t border-[var(--mpi-border)] bg-[var(--mpi-surface)]"
+        className="absolute inset-x-0 bottom-0 z-50 flex max-h-[84%] flex-col rounded-t-2xl border-t border-[var(--mpi-border)] bg-[var(--mpi-surface)] pb-[env(safe-area-inset-bottom)]"
       >
         <div aria-hidden="true" className="mx-auto my-2 h-1 w-9 shrink-0 rounded-full bg-[#55585e]" />
         <h2 className="shrink-0 px-4 pb-2 text-sm font-semibold text-[var(--mpi-strong)]">{title}</h2>
@@ -117,14 +120,16 @@ export function ActionSheet({ open, title, items, initialFocus = "first", childr
             </button>
           ))}
         </div>
-        <div className="shrink-0 border-t border-[var(--mpi-border)] p-3">
+        <div className="flex shrink-0 gap-2 border-t border-[var(--mpi-border)] p-3">
           <button
             type="button"
+            data-sheet-cancel=""
             onClick={onClose}
             className="min-h-12 w-full rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-canvas)] text-[15px] text-[var(--mpi-strong)] active:bg-[var(--mpi-hover)]"
           >
             {cancelLabel}
           </button>
+          {footerAction}
         </div>
       </div>
     </>

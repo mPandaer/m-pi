@@ -1,4 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+import type { ServerMessage } from "../src/shared/ws.js";
 import { realpathSync } from "node:fs";
 import { ensureProject, login, newSession, prepareOnDesktop, reloadInMobile, PROJECT_NAME, PROJECT_PATH } from "./helpers/workspace.js";
 
@@ -391,71 +395,113 @@ test.describe("移动端固定壳", () => {
     expect(await input.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   });
 
-  test("横屏 740×300 下 6 行草稿、4 张附件、子代理行与未确认发送提示区并存，发送键仍完整可见", async ({ page }) => {
-    await prepareOnDesktop(page);
-    await newSession(page);
-    await reloadInMobile(page, { width: 740, height: 300 });
+  test("横屏 740×300 下附件、子代理行与提示共存，发送键完整可见", async ({ page }) => {
+    await page.setViewportSize({ width: 740, height: 300 });
+    // Chromium 桌面模拟的 env 值为 0，注入横屏刘海/底部手势区的实际尺寸复核布局。
+    await page.addInitScript(() => {
+      const applyInsets = () => {
+        const style = document.createElement("style");
+        style.textContent = `.mpi-mobile-safe-area {
+          --mpi-safe-top: 18px !important; --mpi-safe-bottom: 12px !important;
+          --mpi-safe-left: 34px !important; --mpi-safe-right: 24px !important;
+        }`;
+        document.head.append(style);
+      };
+      document.addEventListener("DOMContentLoaded", applyInsets, { once: true });
+    });
+    await page.routeWebSocket("**/ws", (client) => {
+      const server = client.connectToServer();
+      server.onMessage((message) => {
+        if (typeof message !== "string") return client.send(message);
+        const frame = JSON.parse(message) as ServerMessage;
+        if (frame.type === "snapshot") {
+          frame.state.subagents = [{ id: "a1", agent: "explorer" }];
+          client.send(JSON.stringify(frame));
+        } else client.send(message);
+      });
+    });
+    await login(page);
+    await ensureProjectOnMobile(page);
+    const id = await newSessionFromPicker(page);
+    try {
+      const composer = page.getByTestId("composer");
+      const input = page.getByLabel("输入消息");
+      await input.fill(Array.from({ length: 10 }, (_, index) => `第 ${index + 1} 行`).join("\n"));
+      await expect(page.getByRole("button", { name: "添加图片" })).toBeEnabled();
+      // 第五张附件立即触发提示，布局与共享库都不依赖任何延迟回执。
+      await page.setInputFiles('input[type="file"]', pngFiles(5));
+      await expect(composer.getByTestId("composer-attachments").locator("img")).toHaveCount(4);
+      await expect(composer.getByTestId("composer-notice")).toContainText("一条消息最多 4 张图片");
+      await expect(composer.getByTestId("subagent-hint")).toBeInViewport({ ratio: 1 });
 
-    const input = page.getByLabel("输入消息");
-    await input.fill(Array.from({ length: 6 }, (_, index) => `第 ${index + 1} 行`).join("\n"));
-    const attachments = page.getByTestId("composer-attachments");
-    await page.setInputFiles('input[type="file"]', pngFiles(4));
-    await expect(attachments.locator("img")).toHaveCount(4);
+      const send = composer.getByRole("button", { name: "发送" });
+      await expect(send).toBeInViewport({ ratio: 1 });
+      await expect(send).toBeEnabled();
+      const header = await page.getByRole("heading", { level: 1 }).locator("..").boundingBox();
+      const sendBox = (await send.boundingBox())!;
+      expect(header!.y).toBe(18);
+      expect(header!.x).toBe(34);
+      expect(header!.x + header!.width).toBe(740 - 24);
+      expect(sendBox.y + sendBox.height).toBeLessThanOrEqual(300 - 12);
+      for (const button of [send, composer.getByRole("button", { name: "移除图片" }).first()]) {
+        const box = (await button.boundingBox())!;
+        expect(box.height).toBeGreaterThanOrEqual(44);
+        expect(box.width).toBeGreaterThanOrEqual(44);
+      }
+      expect(await input.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+      const panel = await openDrawer(page);
+      const close = (await panel.getByRole("button", { name: "关闭项目列表" }).boundingBox())!;
+      expect(close.y).toBe(18);
+      // aria-hidden flips before the 200 ms slide-in animation completes.
+      await expect.poll(async () => Math.round((await panel.boundingBox())!.x)).toBe(34);
+      expect(await page.evaluate(() => document.scrollingElement!.scrollTop)).toBe(0);
+    } finally {
+      const status = await page.evaluate(async (sessionId) => (await fetch(`/api/sessions/${sessionId}`, { method: "DELETE" })).status, id);
+      expect([204, 404]).toContain(status);
+    }
+  });
 
-    const composer = page.getByTestId("composer");
-    await expect.poll(async () => {
-      const box = await composer.boundingBox();
-      return Math.round(box!.y + box!.height);
-    }).toBe(300);
-
-    const [composerBox, attachmentsBox, sendBox] = await Promise.all([
-      composer.boundingBox(),
-      attachments.boundingBox(),
-      composer.getByRole("button", { name: "发送" }).boundingBox(),
-    ]);
-    // 附件预览行限高（一行缩略图），多张图横向滚动，不把工具行顶出可视区。
-    expect(attachmentsBox!.height).toBeLessThanOrEqual(68);
-    // 输入框随可用高度收缩，发送键始终完整落在可视区内。
-    expect(sendBox!.height).toBeGreaterThanOrEqual(40);
-    expect(sendBox!.y + sendBox!.height).toBeLessThanOrEqual(300);
-    expect(Math.round(composerBox!.y)).toBeGreaterThanOrEqual(44);
-
-    // 再叠一层「未确认发送」提示区（文案 + 「清除未确认的发送」按钮）：它也要进收缩预算。
-    const draft = ["未确认发送样例", ...Array.from({ length: 5 }, (_, index) => `第 ${index + 2} 行`)].join("\n");
-    await input.fill(draft);
-    await composer.getByRole("button", { name: "发送" }).tap();
-    // e2e 假 pi 压着这条 prompt 的回执，客户端 15s 后把发送转成「结果未知」。
-    const notice = page.getByTestId("composer-notice");
-    await expect(notice).toContainText("等待发送确认超时", { timeout: 25_000 });
-    await expect(composer.getByRole("button", { name: "清除未确认的发送" })).toBeVisible();
-    // 提示出现后草稿与附件都还在（未确认前不清空），可视高度却一样是 300。
-    expect(await input.inputValue()).toBe(draft);
-    await expect(attachments.locator("img")).toHaveCount(4);
-
-    await expect.poll(async () => {
-      const box = await composer.boundingBox();
-      return Math.round(box!.y + box!.height);
-    }).toBe(300);
-
-    // 输入区上方还有子代理提示行：它与草稿、附件、提示区一起进收缩预算。
-    const hint = composer.getByTestId("subagent-hint");
-    await expect(hint).toBeVisible();
-    const [hintBox, noticeBox, noticeComposerBox, noticeSendBox, noticeMetrics] = await Promise.all([
-      hint.boundingBox(),
-      notice.boundingBox(),
-      composer.boundingBox(),
-      composer.getByRole("button", { name: "发送", exact: true }).boundingBox(),
-      input.evaluate((element) => ({ scrollHeight: element.scrollHeight, clientHeight: element.clientHeight })),
-    ]);
-    expect(hintBox!.y + hintBox!.height).toBeLessThanOrEqual(300);
-    // 提示区自己完整落在可视区内，且不把发送键顶出去。
-    expect(noticeBox!.height).toBeGreaterThanOrEqual(40);
-    expect(noticeBox!.y + noticeBox!.height).toBeLessThanOrEqual(300);
-    expect(noticeSendBox!.height).toBeGreaterThanOrEqual(40);
-    expect(noticeSendBox!.y + noticeSendBox!.height).toBeLessThanOrEqual(300);
-    expect(Math.round(noticeComposerBox!.y)).toBeGreaterThanOrEqual(44);
-    // 裁掉的高度由输入框内部滚动承担，而不是甩到壳外。
-    expect(noticeMetrics.scrollHeight).toBeGreaterThan(noticeMetrics.clientHeight);
+  test("空库从抽屉浏览目录、添加项目、新建会话并发送消息", async ({ page }) => {
+    const server = fork(fileURLToPath(new URL("./server.ts", import.meta.url)), ["--isolated"], {
+      execArgv: ["--import", "tsx"], stdio: ["ignore", "ignore", "inherit", "ipc"],
+    });
+    const exited = once(server, "exit");
+    try {
+      const { origin, projectPath } = await Promise.race([
+        once(server, "message").then(([message]) => message as { origin: string; projectPath: string }),
+        exited.then(([code]) => { throw new Error(`Isolated e2e server exited (${code})`); }),
+      ]);
+      await page.goto(origin);
+      const password = page.getByLabel("口令");
+      await expect(password).toBeVisible();
+      await expect(password).not.toBeFocused();
+      await password.fill("correct horse battery");
+      await page.getByRole("button", { name: "登录" }).tap();
+      const panel = await openDrawer(page);
+      await expect(panel.getByText("还没有项目")).toBeVisible();
+      await panel.getByRole("button", { name: "添加项目" }).tap();
+      const sheet = page.getByRole("dialog", { name: "添加项目" });
+      const path = sheet.getByLabel("项目路径");
+      await path.fill(projectPath.slice(0, projectPath.lastIndexOf("/")));
+      await sheet.getByRole("button", { name: PROJECT_NAME, exact: true }).tap();
+      await expect(path).toHaveValue(projectPath);
+      await sheet.getByRole("button", { name: "添加项目" }).tap();
+      await expect(sheet).toHaveCount(0);
+      await panel.getByRole("button", { name: "新建会话" }).tap();
+      await page.getByRole("dialog", { name: "在哪个项目里新建？" }).getByRole("button", { name: new RegExp(`^${PROJECT_NAME}`) }).tap();
+      await expect(panel).toHaveAttribute("aria-hidden", "true");
+      const input = page.getByLabel("输入消息");
+      await input.fill("你好");
+      await input.press("Enter");
+      await expect(input).toHaveValue("你好\n");
+      await expect(page.getByTestId("mobile-chat-feed").getByText("开始新的对话")).toBeVisible();
+      await input.fill("你好");
+      await page.getByRole("button", { name: "发送" }).tap();
+      await expect(page.getByTestId("mobile-chat-feed").getByText("流式回复")).toBeVisible();
+    } finally {
+      server.kill();
+      await exited;
+    }
   });
 
   test("模型选择器在 740×260 下标题、chips、搜索框、模型列表与 footer 都能滚到", async ({ page }) => {
@@ -533,6 +579,14 @@ test.describe("桌面内容列", () => {
     await page.keyboard.press("Enter");
     await expect(feed.getByText("流式回复", { exact: true })).toBeVisible();
     await expect(input).toBeEditable();
+    const userCopy = feed.getByTestId("user-copy");
+    const replyCopy = feed.getByRole("button", { name: "复制回复" }).locator("../..");
+    await expect(userCopy).toHaveCSS("opacity", "0");
+    await expect(replyCopy).toHaveCSS("opacity", "0");
+    await userCopy.locator("..").hover();
+    await expect(userCopy).toHaveCSS("opacity", "1");
+    await replyCopy.getByRole("button", { name: "复制回复" }).focus();
+    await expect(replyCopy).toHaveCSS("opacity", "1");
 
     const [composer, chat, chatPane] = await Promise.all([
       page.getByTestId("composer-column").boundingBox(),

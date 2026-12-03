@@ -32,6 +32,8 @@ export function MobileCommandPalette({ commands, query, onPick, onClose }: Mobil
     function handleKeyDown(event: KeyboardEvent): void {
       // 中文输入法组合期间的 Esc 属于输入法。
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
       onClose();
     }
     document.addEventListener("keydown", handleKeyDown, true);
@@ -54,7 +56,7 @@ export function MobileCommandPalette({ commands, query, onPick, onClose }: Mobil
         bottom: "var(--mpi-palette-bottom, 0px)",
         maxHeight: "var(--mpi-palette-max-height, 45dvh)",
       }}
-      className="fixed left-3 right-3 z-20 overflow-y-auto overscroll-contain rounded-xl border border-[var(--mpi-border)] bg-[var(--mpi-surface)] py-1 shadow-[0_12px_30px_rgba(0,0,0,0.5)]"
+      className="fixed left-[calc(0.75rem+var(--mpi-safe-left,0px))] right-[calc(0.75rem+var(--mpi-safe-right,0px))] z-20 overflow-y-auto overscroll-contain rounded-xl border border-[var(--mpi-border)] bg-[var(--mpi-surface)] py-1 shadow-[0_12px_30px_rgba(0,0,0,0.5)]"
     >
       {groups.length === 0 ? (
         <p className="px-3 py-2 text-sm text-[var(--mpi-muted)]">没有匹配的命令</p>

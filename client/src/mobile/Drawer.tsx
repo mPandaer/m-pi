@@ -18,6 +18,9 @@ export interface DrawerProps {
   onOpenSettings(): void;
   /** 手机壳的单一浮层状态：抽屉里的动作表与项目列表都开在这一层上。 */
   topLayer: TopLayerControl;
+  listError: string | null;
+  loadingLists: boolean;
+  reloadLists(): Promise<void>;
 }
 
 function pad(value: number): string {
@@ -50,6 +53,9 @@ export function Drawer({
   onCreateSessionIn,
   onOpenSettings,
   topLayer,
+  listError,
+  loadingLists,
+  reloadLists,
 }: DrawerProps) {
   const projects = useAppStore((state) => state.projects);
   const sessions = useAppStore((state) => state.sessions);
@@ -88,7 +94,7 @@ export function Drawer({
         aria-label="项目与会话"
         aria-hidden={!open}
         inert={!open}
-        style={{ width: "min(320px, 84vw)" }}
+        style={{ width: "min(320px, 84vw)", top: "var(--mpi-safe-top)", bottom: "var(--mpi-safe-bottom)" }}
         className={`absolute inset-y-0 left-0 z-40 flex flex-col border-r border-[var(--mpi-border)] bg-[var(--mpi-sidebar)] transition-transform duration-200 motion-reduce:transition-none ${
           open ? "translate-x-0" : "-translate-x-full"
         }`}
@@ -116,6 +122,13 @@ export function Drawer({
           // 96px 让滚动到底的最后一行越过浮动「＋」；再加安全区，横屏缩短时同一行仍可点。
           style={{ paddingBottom: "calc(96px + env(safe-area-inset-bottom, 0px))" }}
         >
+          {listError === null ? null : (
+            <div className="flex items-center justify-between gap-2 px-2 text-xs text-[var(--mpi-danger)]">
+              <span role="alert" className="min-w-0 break-words">{listError}</span>
+              <button type="button" disabled={loadingLists} onClick={() => void reloadLists()}
+                className="min-h-11 min-w-11 shrink-0 text-[var(--mpi-focus)]">重试</button>
+            </div>
+          )}
           {projects.length === 0 ? (
             <p className="px-2 py-8 text-center text-sm text-[var(--mpi-muted)]">还没有项目</p>
           ) : (
@@ -174,8 +187,13 @@ export function Drawer({
             })
           )}
 
-          {/* 与设计草图一致：设置排在列表末尾，靠列表底部留白避开浮动「＋」。 */}
+          {/* 列表末尾留白，避开浮动「＋」。 */}
           <div className="mt-2 border-t border-[var(--mpi-border)] pt-1">
+            <button type="button" onClick={() => topLayer.open({ kind: "add-project" })}
+              className="flex min-h-11 w-full items-center gap-2 rounded-md px-1 text-left text-[13px] text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]">
+              <span aria-hidden="true" className="w-4 shrink-0 text-center">＋</span>
+              添加项目
+            </button>
             <button
               type="button"
               onClick={onOpenSettings}
@@ -190,18 +208,22 @@ export function Drawer({
         <button
           type="button"
           aria-label="新建会话"
-          onClick={() => topLayer.open({ kind: "project-picker" })}
+          onClick={() => topLayer.open(projects.length === 0 ? { kind: "add-project" } : { kind: "project-picker" })}
           className="absolute bottom-4 right-4 z-10 flex size-14 items-center justify-center rounded-full bg-[var(--mpi-action)] text-2xl leading-none text-white shadow-lg active:bg-[#3c68bf]"
         >
           ＋
         </button>
       </aside>
 
-      <ProjectActions
-        project={topLayer.layer.kind === "project-actions" ? topLayer.layer.project : null}
-        onClose={topLayer.close}
-        onCreateSessionIn={onCreateSessionIn}
-      />
+      {topLayer.layer.kind === "project-actions" || topLayer.layer.kind === "add-project" ? (
+        <ProjectActions
+          key={topLayer.layer.kind === "project-actions" ? topLayer.layer.project.path : "add"}
+          project={topLayer.layer.kind === "project-actions" ? topLayer.layer.project : null}
+          onClose={topLayer.close}
+          onCreateSessionIn={createSessionIn}
+          reloadLists={reloadLists}
+        />
+      ) : null}
       <ProjectPicker
         open={topLayer.layer.kind === "project-picker"}
         projects={projects}
@@ -236,7 +258,7 @@ function SessionRowItem({
         type="button"
         onClick={() => onSelect(session.id)}
         aria-current={selected ? "true" : undefined}
-        className="flex min-w-0 flex-1 flex-col items-start py-2 pl-2 text-left"
+        className="flex min-h-11 min-w-0 flex-1 flex-col items-start py-2 pl-2 text-left"
       >
         <span className="flex w-full items-center gap-1.5">
           <span

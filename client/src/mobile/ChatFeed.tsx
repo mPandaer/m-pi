@@ -167,6 +167,7 @@ export function ChatFeed({
         expanded={open}
         onToggle={toggle}
         copyAlwaysVisible
+        largeTargets
         onOpenImage={handleOpenImage}
         {...(onOpenPath === undefined ? {} : { onOpenPath })}
         {...(onPromote === undefined ? {} : { onPromote })}
@@ -229,7 +230,7 @@ export function ChatFeed({
                 <button
                   type="button"
                   onClick={onReconnect}
-                  className="shrink-0 rounded border border-red-800 px-2 py-1 text-xs text-red-100 transition active:bg-red-900"
+                  className="min-h-11 min-w-11 shrink-0 rounded border border-red-800 px-2 py-1 text-xs text-red-100 transition active:bg-red-900"
                 >
                   重新连接
                 </button>

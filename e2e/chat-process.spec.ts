@@ -1073,6 +1073,32 @@ test.describe("手机触屏跨门槛", () => {
       await cdp.detach();
     }
   });
+
+  test("跨过虚拟化门槛后接近底部，二次追加仍贴底", async ({ page }) => {
+    await prepareOnDesktop(page);
+    const sessionId = await newTrackedSession(page);
+    await send(page, "触屏虚拟化门槛尾部样例");
+    await expect(page.getByTestId("chat-scroll").getByText(/门槛历史 198/)).toBeVisible();
+    await reloadInMobile(page);
+    const feed = page.getByTestId("mobile-chat-feed");
+    const release = (gate: string) => page.evaluate(async ({ id, gate }) => (
+      await fetch(`/api/_e2e/release/${id}/${gate}`, { method: "POST" })
+    ).ok, { id: sessionId, gate });
+    const distance = () => feed.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+    await expect(feed.getByTestId("chat-entries")).toBeVisible();
+    await feed.getByRole("button", { name: /执行中/ }).tap();
+    await scrollToBottom(page, "mobile-chat-feed");
+    expect(await release("threshold")).toBe(true);
+    await expect(feed.getByTestId("virtual-entries")).toBeAttached();
+    await expect(feed.getByText("门槛新增末行", { exact: true })).toBeInViewport();
+    await expect.poll(distance).toBeLessThanOrEqual(2);
+    await scrollTo(page, await feed.evaluate((el) => el.scrollHeight - el.clientHeight - 12), "mobile-chat-feed");
+    expect(await distance()).toBeGreaterThan(2);
+    expect(await distance()).toBeLessThan(24);
+    expect(await release("threshold-next")).toBe(true);
+    await expect(feed.getByText("门槛再次追加末行", { exact: true })).toBeInViewport();
+    await expect.poll(distance).toBeLessThanOrEqual(2);
+  });
 });
 
 /**

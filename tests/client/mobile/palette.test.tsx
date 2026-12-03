@@ -94,8 +94,10 @@ it("外接键盘按 Esc 收起面板", () => {
   const input = setup();
 
   fireEvent.change(input, { target: { value: "/" } });
+  screen.getByRole("option", { name: /\/new/ }).focus();
   fireEvent.keyDown(document, { key: "Escape" });
   expect(palette()).not.toBeInTheDocument();
+  expect(input).toHaveFocus();
 });
 
 it("面板按来源分组，点选过的命令进入最近使用", () => {
