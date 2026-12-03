@@ -1,5 +1,6 @@
 import type { ChatEntry, TurnState } from "@shared/session.js";
 import { readToolResult } from "@shared/tool-result.js";
+import { toolActivity } from "./process-activity.js";
 
 /** 主对话里的一行：普通条目、执行过程摘要，或一轮运行的状态记录。 */
 export type ChatRow = EntryRow | ProcessRow | InterruptionRow;
@@ -19,6 +20,8 @@ export interface ProcessRow {
   kind: "process";
   id: string;
   turnId: string;
+  /** 按提问合并的卡片：该提问覆盖的全部轮次；单轮卡片省略。 */
+  turnIds?: string[];
   state: TurnState;
   /** 按 `toolCallId` 合并后的工具次数。 */
   toolCount: number;
@@ -63,11 +66,20 @@ function countTools(members: readonly ChatEntry[]): { toolCount: number; failedC
   return { toolCount, failedCount };
 }
 
+/** 逐轮卡片只用工具名；按提问合并的卡片换成能读出动作与对象的 toolActivity。 */
+function toolNameProgress(entry: ChatEntry): string {
+  return `正在运行 ${entry.toolName ?? "工具"}`;
+}
+
 /**
  * 运行中的进度提示只写可从事件确认的状态：
  * 执行中的工具名、思考中的助手消息，其余归为「处理中」。
  */
-function progressOf(state: TurnState, members: readonly ChatEntry[]): string | null {
+function progressOf(
+  state: TurnState,
+  members: readonly ChatEntry[],
+  toolProgress: (entry: ChatEntry) => string = toolNameProgress,
+): string | null {
   if (state === "stopping") return "正在停止";
   if (state !== "running") return null;
   let runningTool: ChatEntry | undefined;
@@ -76,7 +88,7 @@ function progressOf(state: TurnState, members: readonly ChatEntry[]): string | n
     if (entry.type === "tool" && entry.toolPhase === "running") runningTool = entry;
     if (entry.type === "assistant" && entry.pending === true) pendingAssistant = entry;
   }
-  if (runningTool !== undefined) return `正在运行 ${runningTool.toolName ?? "工具"}`;
+  if (runningTool !== undefined) return toolProgress(runningTool);
   // 只有收到思考内容才算「正在思考」：message_start 建出的空 pending 助手不代表思考。
   if (
     pendingAssistant !== undefined
@@ -245,5 +257,135 @@ export function projectChatRows(
     pushEntryRow(entry);
   }
   flushInterruption();
+  return rows;
+}
+
+/** 段内收进卡内的条目：工具、思考，以及最后一条结论之前的过渡正文。 */
+function promptDetail(entry: ChatEntry, finalAssistant: ChatEntry | undefined): boolean {
+  if (hasProcessDetail(entry)) return true;
+  return entry !== finalAssistant && entry.type === "assistant" && entry.text !== "";
+}
+
+/** 一段提问的结论：最后一条不以工具调用结束的助手正文。 */
+function finalAssistantOf(members: readonly ChatEntry[]): ChatEntry | undefined {
+  let final: ChatEntry | undefined;
+  for (const entry of members) {
+    if (entry.type !== "assistant" || entry.text === "") continue;
+    if (entry.assistantEnd === "tool") continue;
+    final = entry;
+  }
+  return final;
+}
+
+/** 该段涉及的全部轮次，按出现顺序去重；用户条目确认归属后也带 turnId。 */
+function segmentTurnIds(user: ChatEntry, members: readonly ChatEntry[]): string[] {
+  const ids: string[] = [];
+  const add = (turnId: string | undefined): void => {
+    if (turnId !== undefined && !ids.includes(turnId)) ids.push(turnId);
+  };
+  add(user.turnId);
+  for (const entry of members) add(entry.type === "turn" ? entry.id : entry.turnId);
+  return ids;
+}
+
+/** 卡的状态跟随段内最后一轮：一次提问结束后不残留更早轮次的状态。 */
+function segmentState(members: readonly ChatEntry[]): TurnState {
+  let state: TurnState = "completed";
+  for (const entry of members) {
+    if (entry.type === "turn") state = entry.turnState ?? "completed";
+  }
+  return state;
+}
+
+/** 没有轮次归属证据时原样展示；空助手占位（message_start）跳过。 */
+function pushPlainRow(rows: ChatRow[], entry: ChatEntry): void {
+  if (entry.type === "turn") {
+    const interruption = interruptionOf(entry);
+    if (interruption !== null) rows.push(interruption);
+    return;
+  }
+  if (entry.type === "assistant" && entry.text === "" && (entry.thinking ?? "") === "") return;
+  rows.push({ kind: "entry", id: entry.id, entry });
+}
+
+/**
+ * 一段提问的执行过程：卡紧跟提问，结论在卡后，其余系统/压缩/中断行按时间序跟上。
+ * 没有 turn 证据时无法确定卡的 id，退回逐条展示而不是丢弃内容。
+ */
+function projectPromptSegment(
+  user: ChatEntry,
+  members: readonly ChatEntry[],
+  expanded: ReadonlySet<string>,
+): ChatRow[] {
+  const rows: ChatRow[] = [{ kind: "entry", id: user.id, entry: user }];
+  const turnIds = segmentTurnIds(user, members);
+  const firstTurnId = turnIds[0];
+  if (firstTurnId === undefined) {
+    for (const entry of members) pushPlainRow(rows, entry);
+    return rows;
+  }
+
+  const state = segmentState(members);
+  const finalAssistant = finalAssistantOf(members);
+  const details = members.filter((entry) => promptDetail(entry, finalAssistant));
+  const id = `process-prompt-${firstTurnId}`;
+  const isExpanded = expanded.has(id);
+  // 没有过程明细的提问（纯问答）不产生卡。
+  if (details.length > 0) {
+    rows.push({
+      kind: "process",
+      id,
+      turnId: firstTurnId,
+      turnIds,
+      state,
+      ...countTools(details),
+      progress: progressOf(state, members, toolActivity),
+      expanded: isExpanded,
+    });
+    if (isExpanded) {
+      for (const entry of details) {
+        rows.push({ kind: "entry", id: `${id}:${entry.id}`, entry, processId: id, thinkingInProcess: true });
+      }
+    }
+  }
+  if (finalAssistant !== undefined) {
+    rows.push({ kind: "entry", id: finalAssistant.id, entry: finalAssistant, thinkingInProcess: true });
+  }
+  for (const entry of members) {
+    if (entry.type === "turn") {
+      const interruption = interruptionOf(entry);
+      if (interruption !== null) rows.push(interruption);
+    } else if (entry.type === "system" || entry.type === "compaction") {
+      rows.push({ kind: "entry", id: entry.id, entry });
+    }
+  }
+  return rows;
+}
+
+/**
+ * 按提问合并的投影：一次提问一张执行过程卡，跨该段全部轮次合并工具与过渡正文；
+ * 桌面 ChatView 仍用逐轮展开的 projectChatRows。
+ */
+export function projectPromptRows(
+  entries: readonly ChatEntry[],
+  expanded: ReadonlySet<string>,
+): ChatRow[] {
+  const rows: ChatRow[] = [];
+  let index = 0;
+  // 第一条提问之前的内容没有卡可归属，按时间序原样展示。
+  while (index < entries.length && entries[index]?.type !== "user") {
+    const entry = entries[index];
+    if (entry === undefined) break;
+    pushPlainRow(rows, entry);
+    index += 1;
+  }
+  while (index < entries.length) {
+    const user = entries[index];
+    if (user === undefined) break;
+    index += 1;
+    const start = index;
+    while (index < entries.length && entries[index]?.type !== "user") index += 1;
+    rows.push(...projectPromptSegment(user, entries.slice(start, index), expanded));
+  }
   return rows;
 }
