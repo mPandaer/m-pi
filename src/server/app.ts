@@ -6,11 +6,13 @@ import { SESSION_COOKIE, verifySessionToken } from "./auth.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import { HttpError, sendError } from "./http-errors.js";
+import { magpiePublicOrigin, magpieRequestHostname, type MagpieRuntime } from "./magpie/status.js";
 import { loadPiCatalog } from "./providers/pi-catalog.js";
 import { createModelProbe } from "./providers/probe.js";
 import { createProviderService, type ProviderService } from "./providers/service.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerFsRoutes } from "./routes/fs.js";
+import { registerMagpieRoutes } from "./routes/magpie.js";
 import { registerProjectRoutes } from "./routes/projects.js";
 import { registerProviderRoutes } from "./routes/providers.js";
 import { registerSessionRoutes } from "./routes/sessions.js";
@@ -25,6 +27,7 @@ export interface AppDeps {
   now: () => number;
   staticRoot: string;
   manager: SessionManager;
+  magpieRuntime?: MagpieRuntime;
   /** 仅供测试注入出站队列参数。 */
   outboundOptions?: OutboundOptions;
   /** 仅供测试注入替身；缺省时由 `buildApp` 创建真实服务。 */
@@ -97,10 +100,20 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     sendError(reply, 500, "internal", "服务器内部错误");
   });
 
-  app.addHook("onSend", async (_request, reply, payload) => {
+  app.addHook("onSend", async (request, reply, payload) => {
     const contentType = reply.getHeader("content-type");
     if (typeof contentType === "string" && contentType.startsWith("text/html")) {
-      reply.header("content-security-policy", CONTENT_SECURITY_POLICY);
+      const { magpie } = deps.config;
+      const proxyPort = deps.magpieRuntime?.proxyPort;
+      const frameSources = new Set<string>();
+      if (magpie && typeof proxyPort === "number") {
+        const hostname = magpieRequestHostname(request.headers.host ?? "");
+        if (hostname) frameSources.add(`http://${hostname}:${proxyPort}`);
+        const publicOrigin = magpiePublicOrigin(magpie.publicOrigin);
+        if (publicOrigin) frameSources.add(publicOrigin.origin);
+      }
+      const frameSrc = frameSources.size > 0 ? `; frame-src ${[...frameSources].join(" ")}` : "";
+      reply.header("content-security-policy", CONTENT_SECURITY_POLICY + frameSrc);
     }
     reply.header("x-content-type-options", "nosniff");
     reply.header("referrer-policy", "no-referrer");
@@ -117,6 +130,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   registerAuthRoutes(app, deps);
   registerFsRoutes(app, deps);
+  registerMagpieRoutes(app, deps);
   registerProjectRoutes(app, deps);
   const builtinCatalog = () => loadPiCatalog({
     piAgentDir: deps.config.piAgentDir,
