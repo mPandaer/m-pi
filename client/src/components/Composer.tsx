@@ -14,8 +14,12 @@ import type { ModelAnchor } from "./ModelPicker.js";
 const DRAFT_PREFIX = "m-pi:draft:";
 const IMAGE_MODEL_NOTICE = "当前模型不支持图片，请移除图片或切换到支持图片的模型";
 
+interface AttachmentSlot {
+  attachment?: Attachment;
+}
+
 interface AttachmentScope {
-  pending: number;
+  slots: AttachmentSlot[];
 }
 
 function supportsImages(modelState: ModelState | undefined): boolean {
@@ -157,7 +161,7 @@ export function Composer({
 
   // 在提交阶段同步作废旧会话的发送和压缩，不能等到被动 effect 清理。
   useLayoutEffect(() => {
-    attachmentScope.current = { pending: 0 };
+    attachmentScope.current = { slots: [] };
     composingRef.current = false;
     dismissedRef.current = null;
     pendingCaretRef.current = null;
@@ -283,18 +287,21 @@ export function Composer({
     );
   }
 
-  function updateAttachments(next: Attachment[]): void {
-    attachmentsRef.current = next;
-    setAttachments(next);
+  function updateAttachments(scope: AttachmentScope): void {
+    const ready = scope.slots.flatMap(({ attachment }) => attachment === undefined ? [] : [attachment]);
+    attachmentsRef.current = ready;
+    setAttachments(ready);
   }
 
   function removeAttachments(removed: readonly Attachment[]): void {
-    const remaining = attachmentsRef.current.filter((attachment) => {
-      if (!removed.includes(attachment)) return true;
+    const scope = attachmentScope.current;
+    if (scope === null) return;
+    scope.slots = scope.slots.filter(({ attachment }) => {
+      if (attachment === undefined || !removed.includes(attachment)) return true;
       URL.revokeObjectURL(attachment.previewUrl);
       return false;
     });
-    updateAttachments(remaining);
+    updateAttachments(scope);
     setNotice((previous) => previous === IMAGE_MODEL_NOTICE ? null : previous);
   }
 
@@ -309,28 +316,29 @@ export function Composer({
       setNotice(IMAGE_MODEL_NOTICE);
       return;
     }
-    const remaining = MAX_IMAGES_PER_MESSAGE - attachmentsRef.current.length - scope.pending;
+    const remaining = MAX_IMAGES_PER_MESSAGE - scope.slots.length;
     const accepted = files.slice(0, remaining);
     setNotice(files.length > remaining ? "一条消息最多 4 张图片" : null);
-    // 先同步预留整个批次，再开始解码，避免粘贴与拖放重复占用名额。
-    scope.pending += accepted.length;
-    for (const file of accepted) void addImage(file, scope);
+    // 开始解码前按导入顺序同步预留整个批次。并行压缩只填回各自的位置。
+    const slots = accepted.map((): AttachmentSlot => ({}));
+    scope.slots.push(...slots);
+    accepted.forEach((file, index) => { void addImage(file, scope, slots[index]); });
   }
 
-  async function addImage(file: File, scope: AttachmentScope): Promise<void> {
+  async function addImage(file: File, scope: AttachmentScope, slot: AttachmentSlot): Promise<void> {
     try {
       const attachment = await compressImage(file);
       if (attachmentScope.current !== scope) {
         URL.revokeObjectURL(attachment.previewUrl);
         return;
       }
-      updateAttachments([...attachmentsRef.current, attachment]);
+      slot.attachment = attachment;
+      updateAttachments(scope);
     } catch (error) {
       if (attachmentScope.current === scope) {
+        scope.slots = scope.slots.filter((candidate) => candidate !== slot);
         setNotice(error instanceof Error ? error.message : "图片处理失败");
       }
-    } finally {
-      scope.pending -= 1;
     }
   }
 
@@ -388,9 +396,9 @@ export function Composer({
         sent = true;
       },
       sendPrompt: (promptText) => {
-        // 已知 pi 命令仍走原有的纯文本 prompt 路径，附件留给下一条普通消息。
-        if (tokenCommand === undefined) {
-          if (scope.pending > 0) {
+        // 扩展命令保留纯文本调用，技能和模板展开为提示词，可以随 prompt 带图。
+        if (tokenCommand?.source !== "extension") {
+          if (scope.slots.some(({ attachment }) => attachment === undefined)) {
             setNotice("正在处理图片，请稍后发送");
             return;
           }

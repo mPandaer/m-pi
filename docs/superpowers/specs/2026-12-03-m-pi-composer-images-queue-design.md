@@ -179,8 +179,9 @@ interface ChatEntry {
 
 ### 输入区（`Composer.tsx`）
 
-- 附件状态：`attachments: Array<{ id: string; blob: Blob; previewUrl: string; width: number; height: number }>`，切换会话时清空并 `revokeObjectURL`。
-- 发送：`text.trim() === ""` 但 `attachments.length > 0` 时也允许；发送时把 Blob 转 base64 一并交给 store。
+- 附件状态：`attachments: Array<{ id: string; blob: Blob; previewUrl: string; width: number; height: number }>`，切换会话时清空并 `revokeObjectURL`。并行压缩前按导入顺序预留位置，缩略图和发送都沿用此顺序。
+- 发送：`text.trim() === ""` 但 `attachments.length > 0` 时也允许；发送时把 Blob 转 base64 一并交给 store。技能和提示模板仍走 `prompt` 并随请求发送图片，应用命令和扩展命令保留暂存图片。
+- HTML 的图片 CSP 为 `img-src 'self' data: blob:`，用于附件缩略图及 `Image` 备用解码所需的对象 URL。
 - 运行中不再 `readOnly`；`send()` 的 `running` 提前返回改成带 `send` 语义的分支（排队）。
 - 回形针按钮：模型不支持图片时 `disabled` + `title` 说明。
 - 压缩逻辑抽到 `client/src/lib/image-attach.ts`：`compressImage(file)`、`validateAttachment`、`blobToBase64`，纯函数便于单测（canvas 由注入的实现提供）。

@@ -452,8 +452,39 @@ it("两批压缩重叠时为第一批预留名额，仅追加四张", async () =
   await act(async () => pending.resolve());
 
   expect(imageAttachMock.compressImage).toHaveBeenCalledTimes(4);
-  expect(screen.getAllByAltText("已添加的图片")).toHaveLength(4);
+  expect(screen.getAllByAltText("已添加的图片").map((img) => img.getAttribute("src"))).toEqual([
+    "blob:test-first-a", "blob:test-first-b", "blob:test-first-c", "blob:test-second-a",
+  ]);
   expect(screen.getByRole("status")).toHaveTextContent("一条消息最多 4 张图片");
+});
+
+it("同批图片逆序压缩完成时，缩略图和发送仍按导入顺序", async () => {
+  setCurrentModel(visionModel);
+  const { container, onSend } = setup();
+  const firstPage = new File(["1"], "page-1.png", { type: "image/png" });
+  const secondPage = new File(["2"], "page-2.png", { type: "image/png" });
+  const pending = deferred<void>();
+  const compress = imageAttachMock.compressImage.getMockImplementation()!;
+  imageAttachMock.compressImage.mockImplementationOnce(async (file: File) => {
+    await pending.promise;
+    return compress(file);
+  });
+
+  const fileInput = container.querySelector('input[type="file"]')!;
+  fireEvent.change(fileInput, { target: { files: [firstPage, secondPage] } });
+  expect(await screen.findByAltText("已添加的图片")).toHaveAttribute("src", "blob:test-page-2.png");
+  const send = screen.getByRole("button", { name: "发送" });
+  fireEvent.click(send);
+  expect(onSend).not.toHaveBeenCalled();
+
+  await act(async () => pending.resolve());
+  const previews = screen.getAllByAltText("已添加的图片").map((img) => img.getAttribute("src"));
+  await act(async () => { fireEvent.click(send); });
+  expect(onSend).toHaveBeenCalledExactlyOnceWith("", [
+    { mimeType: "image/png", data: "MQ==" },
+    { mimeType: "image/png", data: "Mg==" },
+  ]);
+  expect(previews).toEqual(["blob:test-page-1.png", "blob:test-page-2.png"]);
 });
 
 it("发送编码期间由 ChatView 切换到已就绪的新会话，旧图文不会调用发送", async () => {
@@ -564,6 +595,31 @@ it("编码期间切换到纯文本模型会阻止提交", async () => {
 
   expect(onSend).not.toHaveBeenCalled();
   expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();
+});
+
+it.each([
+  { label: "技能", source: "skill", name: "/skill:describe" },
+  { label: "提示模板", source: "prompt", name: "/review" },
+] as const)("从面板选择「$label」并按 Enter 提交时带上图片", async ({ source, name }) => {
+  setCurrentModel(visionModel);
+  const onRunCommand = vi.fn();
+  const { textarea, onSend } = setup({ commands: [{ name, source }], onRunCommand });
+  pasteImage(textarea, new File(["1"], "scan.png", { type: "image/png" }));
+  await screen.findByAltText("已添加的图片");
+
+  fireEvent.change(textarea, { target: { value: "/" } });
+  fireEvent.click(screen.getByRole("option", { name }));
+  expect(textarea.value).toBe(`${name} `);
+  expect(onSend).not.toHaveBeenCalled();
+  const prompt = `${textarea.value}看这张图`;
+  fireEvent.change(textarea, { target: { value: prompt } });
+  await act(async () => { fireEvent.keyDown(textarea, { key: "Enter" }); });
+
+  expect(onSend).toHaveBeenCalledExactlyOnceWith(prompt, [{ mimeType: "image/png", data: "MQ==" }]);
+  expect(onRunCommand).not.toHaveBeenCalled();
+  expect(textarea.value).toBe("");
+  expect(screen.queryByAltText("已添加的图片")).not.toBeInTheDocument();
+  expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:test-scan.png");
 });
 
 it("暂存图片时手输 /model 仍打开模型选择器并保留附件", async () => {
