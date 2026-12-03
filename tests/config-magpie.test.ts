@@ -60,9 +60,16 @@ describe("validateMagpie", () => {
     const config = { ...ok, gatewayUrl: "https://127.0.0.1:3440", proxyPort: 9000, publicOrigin: "https://example.com:9000" };
     expect(validateMagpie(config, 8787)).toEqual(config);
   });
-  it("将 publicOrigin 的单个尾部斜杠规范化掉", () => {
-    expect(validateMagpie({ ...ok, publicOrigin: "https://example.com/" }, 8787)?.publicOrigin)
-      .toBe("https://example.com");
+  it.each([
+    ["https://example.com", "https://example.com"],
+    ["https://example.com/", "https://example.com"],
+    ["https://example.com/.", "https://example.com"],
+    ["https://example.com/path/..", "https://example.com"],
+    ["https://example.com/?", "https://example.com"],
+    ["https://example.com/#", "https://example.com"],
+    ["http://192.168.9.101:8788", "http://192.168.9.101:8788"],
+  ])("将 publicOrigin %s 规范化为 %s", (publicOrigin, origin) => {
+    expect(validateMagpie({ ...ok, publicOrigin }, 8787)?.publicOrigin).toBe(origin);
   });
   it("拒绝非法对象、越界默认端口和非整数端口", () => {
     expect(() => validateMagpie([], 8787)).toThrow(/magpie/);
@@ -74,10 +81,19 @@ describe("validateMagpie", () => {
     expect(validateMagpie({ ...ok, publicOrigin: null }, 8787)).not.toHaveProperty("publicOrigin");
   });
   it.each([
-    9000, [], "", "ftp://example.com", "https://example.com/path", "https://example.com/path/..", "https://example.com/?q=1",
-    "https://example.com/#hash", "https://user:secret@example.com/", "https://example.com/?", "https://example.com/#",
-  ].map((publicOrigin) => ({ publicOrigin })))("拒绝非法 publicOrigin：$publicOrigin", ({ publicOrigin }) => {
-    expect(() => validateMagpie({ ...ok, publicOrigin }, 8787)).toThrow(/publicOrigin/);
+    9000, [], "", "https://example.com/foo", "https://example.com/?x=1", "https://example.com/#f",
+    "https://user:pw@example.com", "ftp://example.com", "not a url",
+  ].map((publicOrigin) => ({ publicOrigin })))("拒绝非法 publicOrigin 且不回显 URL：$publicOrigin", ({ publicOrigin }) => {
+    let caught: unknown;
+    try {
+      validateMagpie({ ...ok, publicOrigin }, 8787);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ConfigError);
+    const { message } = caught as ConfigError;
+    expect(message).toContain("publicOrigin");
+    expect(message).not.toMatch(/example\.com|user:pw|not a url/);
   });
 });
 

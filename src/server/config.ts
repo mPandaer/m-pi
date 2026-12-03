@@ -159,11 +159,15 @@ export function isLoopbackOrPrivateHost(hostname: string): boolean {
 }
 
 function magpieHttpUrl(value: unknown, field: string, path: string): { value: string; url: URL } {
-  if (typeof value !== "string") throw invalid(path, `${field} 必须是 http(s) URL`);
-  const url = URL.parse(value);
-  if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
-    throw invalid(path, `${field} 必须是 http(s) URL`);
+  const detail = `${field} 必须是 http(s) URL`;
+  if (typeof value !== "string") throw invalid(path, detail);
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw invalid(path, detail);
   }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw invalid(path, detail);
   return { value, url };
 }
 
@@ -186,11 +190,11 @@ function validateMagpieConfig(raw: unknown, mainPort: number, path: string): Mag
   }
   let publicOrigin: string | undefined;
   if (raw.publicOrigin !== undefined && raw.publicOrigin !== null) {
-    const { value, url } = magpieHttpUrl(raw.publicOrigin, "magpie.publicOrigin", path);
-    if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value)) {
+    const { url } = magpieHttpUrl(raw.publicOrigin, "magpie.publicOrigin", path);
+    if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" || url.pathname !== "/") {
       throw invalid(path, "magpie.publicOrigin 只能包含协议、主机和可选端口");
     }
-    publicOrigin = url.origin;
+    publicOrigin = `${url.protocol}//${url.host}`;
   }
   return { pageUrl: page.value, pageKey: raw.pageKey, gatewayUrl, proxyPort, ...(publicOrigin === undefined ? {} : { publicOrigin }) };
 }
