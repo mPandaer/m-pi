@@ -1,0 +1,55 @@
+import type { ReactNode } from "react";
+import type { SessionStatus } from "@shared/session.js";
+
+export interface SessionScreenProps {
+  title: string;
+  status: SessionStatus;
+  /** 会话异常退出的原因；非空时顶栏显示“出错”。 */
+  error?: string | null;
+  onOpenDrawer?(): void;
+  onSessionActions?(): void;
+  children?: ReactNode;
+}
+
+/** 手机端会话屏：一行顶栏 + 内容区。内容区由调用方填充。 */
+export function SessionScreen({
+  title,
+  status,
+  error = null,
+  onOpenDrawer,
+  onSessionActions,
+  children,
+}: SessionScreenProps) {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--mpi-border)] px-2">
+        <button
+          type="button"
+          aria-label="打开项目列表"
+          onClick={onOpenDrawer}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-lg text-[var(--mpi-text)] transition active:bg-[var(--mpi-hover)]"
+        >
+          ☰
+        </button>
+        <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-[var(--mpi-strong)]">
+          {title}
+        </h1>
+        {status === "running" ? (
+          <span className="shrink-0 text-xs text-[var(--mpi-muted)]">运行中</span>
+        ) : null}
+        {error !== null && error !== "" ? (
+          <span className="shrink-0 text-xs text-[var(--mpi-danger)]">出错</span>
+        ) : null}
+        <button
+          type="button"
+          aria-label="会话操作"
+          onClick={onSessionActions}
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-lg text-[var(--mpi-text)] transition active:bg-[var(--mpi-hover)]"
+        >
+          ⋯
+        </button>
+      </header>
+      <main className="min-h-0 flex-1 overflow-hidden">{children}</main>
+    </div>
+  );
+}
