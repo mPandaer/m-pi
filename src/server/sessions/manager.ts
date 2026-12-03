@@ -173,8 +173,8 @@ interface RpcSession {
   promoteId?: string;
   /** 等待或持有 prompt lock 的出队任务，同时只允许一个。 */
   draining?: boolean;
-  /** 失败条目暂停自动出队，直到撤回该条或指定一条立即发。 */
-  pausedQueueEntryId?: string;
+  /** 失败条目及其提示保留到用户恢复出队，跨 pi 进程重开。 */
+  queuePause?: { entryId: string; error: string };
   /** 最近一次成功解析的上下文占用；从未取到时不设置。 */
   contextUsage?: ContextUsage | null;
   subagents?: SubagentInfo[];
@@ -391,7 +391,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       lastActivityAt: row?.lastActivityAt ?? session.createdAt,
       lastCompletedAt: row?.lastCompletedAt ?? null,
       lastReadAt: row?.lastReadAt ?? null,
-      error: view.error,
+      error: session.queuePause?.error ?? view.error,
       needsAction: view.pendingExtensions.length > 0,
       contextUsage: session.contextUsage ?? null,
       subagents: session.subagents ?? [],
@@ -1272,7 +1272,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
     session.view.currentTurnId !== null || session.view.turnCandidate?.started === true;
 
   const canDrain = (session: RpcSession): boolean =>
-    session.queue.size > 0 && session.pausedQueueEntryId === undefined && !hasActiveTurn(session)
+    session.queue.size > 0 && session.queuePause === undefined && !hasActiveTurn(session)
     && !session.closing && !session.replayingStartup && !shuttingDown && sessions.get(session.id) === session
     && !removingSessions.has(session.id) && !removingProjects.has(session.projectPath);
 
@@ -1287,8 +1287,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         // 重开会重建视图，此时条目仍在队列里，会被重新投影回视图。
         await ensureRunning(session.id);
       } catch (error) {
-        session.pausedQueueEntryId = selected.entryId;
-        session.view.error = errorMessage(error);
+        session.queuePause = { entryId: selected.entryId, error: errorMessage(error) };
         emitOps(session, true);
         return;
       }
@@ -1307,12 +1306,14 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       try {
         proc = await dispatchPrompt(session, item.entryId, item.text, item.images);
       } catch (error) {
-        session.pausedQueueEntryId = item.entryId;
+        session.queuePause = {
+          entryId: item.entryId,
+          error: error instanceof RpcClientClosedError ? "排队消息发送状态未知" : errorMessage(error),
+        };
         session.queue.requeueFront(item);
         const requeued = queuedViewEntry(item);
         upsertViewEntry(session, requeued);
         session.pendingOps.push({ op: "entry.upsert", entry: { ...requeued } });
-        session.view.error = error instanceof RpcClientClosedError ? "排队消息发送状态未知" : errorMessage(error);
         emitOps(session, true);
         return;
       }
@@ -1346,8 +1347,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const item = session.queue.remove(entryId);
       if (item === undefined) throw new Error("排队消息不存在");
       if (session.promoteId === entryId) session.promoteId = undefined;
-      const resumesDrain = session.pausedQueueEntryId === entryId;
-      if (resumesDrain) session.pausedQueueEntryId = undefined;
+      const resumesDrain = session.queuePause?.entryId === entryId;
+      if (resumesDrain) session.queuePause = undefined;
       session.view.entries = session.view.entries.filter((entry) => entry.id !== entryId);
       session.pendingOps.push({ op: "entry.remove", id: entryId });
       emitOps(session, true);
@@ -1360,7 +1361,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       const session = requireSession(sessionId);
       if (session.queue.get(entryId) === undefined) throw new Error("排队消息不存在");
       session.promoteId = entryId;
-      session.pausedQueueEntryId = undefined;
+      session.queuePause = undefined;
       if (hasActiveTurn(session)) {
         // 运行中：先停掉当前轮，收尾后优先发这一条。
         await closeAfterOpening(session, { reason: "user_stop" });
@@ -1549,7 +1550,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         if (running && send === "direct") {
           const entryId = enqueuePrompt(session, text, clientMessageId, images);
           session.promoteId = entryId;
-          session.pausedQueueEntryId = undefined;
+          session.queuePause = undefined;
           await closeAfterOpening(session, { reason: "user_stop" });
           return;
         }

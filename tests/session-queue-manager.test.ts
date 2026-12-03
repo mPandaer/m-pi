@@ -165,6 +165,9 @@ it.each([false, true])("后续出队必须等第一条排队消息收尾（先�
   }
   release("reply");
   await waitForDrain();
+  // 第一次屏障等回执释放锁，并用 RPC 往返等出队的 finally 完成。
+  // 再等一轮定时器和锁，确保 finally 排定的补查也先于下方断言。
+  await waitForDrain();
   expect(promptTexts()).toEqual(["先跑测试", "队首"]);
   expect(entry("user-c3")).toMatchObject({ queued: true });
   if (!startWithReply) {
@@ -213,8 +216,8 @@ it.each(["withdraw", "promote"])("出队拒绝后暂停，直到用户恢复（%
   }
 });
 
-it("关闭未收到回执的出队请求会还原同 ID 的排队气泡与图片", async () => {
-  const { manager, sessionId, entry, release, waitForPrompt, promptTexts } = await context([
+it("关闭未收到回执的出队请求会还原排队气泡，重开后仍提示发送状态未知", async () => {
+  const { manager, sessionId, entry, snapshot, release, waitForPrompt, waitForDrain, promptTexts } = await context([
     firstTurn,
     { match: "prompt", responseGate: "never" },
   ]);
@@ -225,10 +228,14 @@ it("关闭未收到回执的出队请求会还原同 ID 的排队气泡与图片
   await manager.closeSession(sessionId);
   const queued = { id: "user-c2", queued: true, text: "尚未确认", images: [{ mimeType: "image/png", bytes: 3 }] };
   expect(entry("user-c2")).toMatchObject(queued);
-  await manager.open(sessionId);
+  expect(snapshot().state.error).toBe("排队消息发送状态未知");
+  const reopened = await manager.open(sessionId);
+  expect(reopened.state.error).toBe("排队消息发送状态未知");
   expect(entry("user-c2")).toMatchObject(queued);
+  await waitForDrain();
   expect(promptTexts()).toEqual(["先跑测试", "尚未确认"]);
   await expect(manager.withdrawQueued(sessionId, "user-c2")).resolves.toEqual({ text: "尚未确认", imageCount: 1 });
+  expect(snapshot().state.error).toBeNull();
 });
 
 it("pi 接受出队消息后元数据写入失败，不回滚已发送的消息", async () => {
