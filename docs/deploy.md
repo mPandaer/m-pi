@@ -155,6 +155,7 @@ V1 不内置 TLS，默认 `secureCookie: false`。只有在**前方有反向代�
 
 - 不要在反向代理里做路径改写；`/`、`/api`、`/ws` 都由同一个服务处理，WebSocket 需要透传 `Upgrade`。
 - 不要把端口直接暴露到公网；即使有 TLS，V1 的访问边界仍是 VPN。
+- 本版本的 magpie iframe 不支持前方终止 TLS 的 HTTPS 部署，详见 [magpie 集成](#12-magpie-集成可选)。
 
 ## 7. 数据与备份
 
@@ -279,3 +280,64 @@ npm run smoke:pi:model
 - 配置权限为 `600`；监听 `127.0.0.1:8787`，验收通过 `ssh -L 18787:127.0.0.1:8787` 隧道访问。
 - `TimeoutStopSec=20`：有会话时 `systemctl stop` 约 0.05s 完成，停止后无 `pi --mode rpc` 或 Node 服务残留进程。
 - 真实 pi 1.7.0 的隔离冒烟、模型冒烟与 `pi --resume`/终端继续均通过，详见 [acceptance.md](acceptance.md)。
+
+## 12. magpie 集成（可选）
+
+magpie 管理模型与供应商。m-pi 的设置页嵌入 magpie 界面，对 pi 配置只读。未配置 magpie 或 magpie 停止时，m-pi 仍可启动和使用会话。通过 magpie 新增的模型在新建或重开 pi 进程后生效。
+
+### 升级前备份
+
+如果已有 `~/.pi/agent/models.json`，升级前先备份到只有服务账户能读的位置。若配置了 `PI_CODING_AGENT_DIR`，则备份该目录下的文件。文件可能含有明文 API key。原有供应商仍由 pi 读取，m-pi 不再写入或接管该文件。
+
+### 启动与配置
+
+安装 magpie 后，按下面的样例创建 `/etc/systemd/system/magpie.service`。用与 m-pi 相同的普通账户运行，以便 magpie 与 pi 使用同一个 agent 配置目录。替换账户、路径与 `MAGPIE_WEB_KEY` 占位值（至少 16 个字符），页面端口只绑定回环地址。
+
+```ini
+[Unit]
+Description=magpie
+After=network.target
+
+[Service]
+User=lwh
+Environment=HOME=/home/lwh
+Environment=MAGPIE_WEB_KEY=…
+ExecStart=/usr/local/bin/magpie serve --web=127.0.0.1:3430
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now magpie
+```
+
+以 m-pi 服务账户运行以下命令。从标准输入提供与 `MAGPIE_WEB_KEY` 相同的密钥。示例使用仅服务账户可读的密钥文件，避免把密钥放入命令参数。
+
+```bash
+cd /opt/m-pi
+npm run set-magpie -- --page-url http://127.0.0.1:3430 --page-key - < /path/to/page-key
+sudo systemctl restart m-pi
+```
+
+命令写入 `~/.config/m-pi/config.json`。如果服务指定了 `M_PI_CONFIG`，为命令设置相同路径。修改 `magpie` 配置后需要重启 m-pi，修改 `MAGPIE_WEB_KEY` 后也要重启 magpie 并更新 m-pi 中保存的密钥。
+
+浏览器应通过同一主机名访问 m-pi 和反代。主端口为 `8787` 时，反代端口默认为 `8788`，监听所有 IPv4 地址。防火墙应将两个端口限制在 VPN 或指定访问范围内，上游 `3430` 不应对外开放。**任何能登录 m-pi 的人都能在设置页修改 magpie 的供应商与密钥。**
+
+### 通过 SSH 隧道访问
+
+1. 将服务端 `~/.config/m-pi/config.json` 的 `host` 设为 `127.0.0.1`。两条转发都指向服务端回环地址。
+2. 从客户端转发主端口和反代端口。
+
+   ```bash
+   ssh -N -L 18787:127.0.0.1:8787 -L 18788:127.0.0.1:8788 <user>@<server>
+   ```
+
+3. 保持 `magpie.pageUrl` 为服务端上游 `http://127.0.0.1:3430`，将 `magpie.publicOrigin` 设为 `http://127.0.0.1:18788` 后重启 m-pi。默认 iframe 地址使用请求主机名和服务端反代端口，即未在客户端转发的 `127.0.0.1:8788`。
+4. 浏览器打开 `http://127.0.0.1:18787`。`publicOrigin` 必须与浏览器打开的页面使用同一主机名（这里是 `127.0.0.1`），因为登录 Cookie 按主机作用且使用 `SameSite=Lax`。
+
+### HTTPS 限制
+
+本版本不支持在前方终止 TLS 的 HTTPS 部署里使用 magpie iframe。内置反代是 HTTP，浏览器会拦截混合内容，`Secure` 登录 Cookie 也不会随普通 HTTP 请求发送。在 `secureCookie: true` 的部署中，设置页会提示暂不支持嵌入，会话功能照常。

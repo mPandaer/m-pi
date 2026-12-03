@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { buildApp } from "../src/server/app.js";
 import type { Config } from "../src/server/config.js";
 import { openDatabase } from "../src/server/db.js";
+import { startMagpieProxy, type MagpieProxy } from "../src/server/magpie/proxy.js";
+import { startFakeMagpie, FAKE_MAGPIE_PAGE_KEY } from "./helpers/fake-magpie.js";
 import { hashPassword } from "../src/server/password.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
 import { chatProcessEntries, chatProcessEvents, deployChatProcess, STOP_LATE_EVENT_DELAY_MS } from "../tests/fixtures/chat-process.js";
@@ -96,7 +98,6 @@ const scenario = {
         models: [
           { provider: "anthropic", id: "claude-sonnet-4", name: "Claude Sonnet 4" },
           { provider: "openai", id: "gpt-5", name: "GPT-5" },
-          // 设置页保存后的供应商也应出现在模型选择器里。
           { provider: "e2e-relay", id: "e2e-model", name: "E2E Model" },
         ],
       },
@@ -462,6 +463,15 @@ function writeSubagentRoster(agents: string[]): void {
 }
 writeSubagentRoster(defaultSubagents);
 
+let fakeMagpie = await startFakeMagpie();
+const magpie = {
+  pageUrl: fakeMagpie.url,
+  pageKey: FAKE_MAGPIE_PAGE_KEY,
+  gatewayUrl: fakeMagpie.url,
+  proxyPort: 0,
+};
+const magpieRuntime = { proxyPort: null as number | null };
+
 const config: Config = {
   host: HOST,
   port: PORT,
@@ -473,6 +483,7 @@ const config: Config = {
   logDir,
   secureCookie: false,
   piAgentDir: agentDir,
+  magpie,
 };
 
 const db = openDatabase(dbPath);
@@ -490,6 +501,25 @@ const app = buildApp({
   now: () => Date.now(),
   staticRoot: STATIC_ROOT,
   manager,
+  magpieRuntime,
+});
+
+// 仅 e2e：由内核分配反代端口，供浏览器用例独立校验状态、认证和 CSP。
+app.get("/__e2e/magpie-proxy", async (_request, reply) => {
+  const { proxyPort } = magpieRuntime;
+  if (proxyPort === null) return reply.code(503).send();
+  return { proxyPort };
+});
+app.get("/api/_e2e/magpie/hits", async () => ({ port: fakeMagpie.port, hits: fakeMagpie.hits }));
+app.post("/api/_e2e/magpie/stop", async () => {
+  await fakeMagpie.close();
+  return { stopped: true };
+});
+app.post("/api/_e2e/magpie/start", async () => {
+  // 恢复原端口，避免改变已启动反代的上游地址与 cookie 名。
+  await fakeMagpie.close();
+  fakeMagpie = await startFakeMagpie(fakeMagpie.port);
+  return { started: true };
 });
 
 /**
@@ -531,11 +561,7 @@ app.post<{ Params: { roster: string } }>("/api/_e2e/subagents/:roster", async (r
   return { updated: true };
 });
 
-const origin = await app.listen({ host: HOST, port: PORT });
-// 供外部工具读取；specs 直接使用固定路径。
-writeFileSync(join(tempDir, "project-path.txt"), `${PROJECT_PATH}\n`);
-process.stdout.write(`m-pi e2e server: ${origin} (project ${PROJECT_NAME})\n`);
-
+let magpieProxy: MagpieProxy | undefined;
 let closing: Promise<void> | undefined;
 function shutdown(): Promise<void> {
   closing ??= (async () => {
@@ -545,9 +571,13 @@ function shutdown(): Promise<void> {
       try {
         await app.close();
       } finally {
-        db.close();
-        rmSync(tempDir, { recursive: true, force: true });
-        rmSync(PROJECT_PATH, { recursive: true, force: true });
+        try {
+          await Promise.all([magpieProxy?.close(), fakeMagpie.close()]);
+        } finally {
+          db.close();
+          rmSync(tempDir, { recursive: true, force: true });
+          rmSync(PROJECT_PATH, { recursive: true, force: true });
+        }
       }
     }
   })();
@@ -559,4 +589,22 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     void shutdown().catch(() => undefined).finally(() => process.exit(0));
   });
 }
-process.send?.({ origin });
+try {
+  const origin = await app.listen({ host: HOST, port: PORT });
+  magpieProxy = await startMagpieProxy({
+    pageUrl: magpie.pageUrl,
+    pageKey: magpie.pageKey,
+    port: magpie.proxyPort,
+    host: HOST,
+    cookieSecret: config.cookieSecret,
+    now: () => Date.now(),
+  });
+  magpieRuntime.proxyPort = magpieProxy.port;
+  // 供外部工具读取；specs 直接使用固定路径。
+  writeFileSync(join(tempDir, "project-path.txt"), `${PROJECT_PATH}\n`);
+  process.stdout.write(`m-pi e2e server: ${origin} (project ${PROJECT_NAME})\n`);
+  process.send?.({ origin });
+} catch (error) {
+  await shutdown();
+  throw error;
+}
