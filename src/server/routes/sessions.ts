@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { ModelProviderInfo } from "../../shared/session.js";
 import type { AppDeps } from "../app.js";
 import { HttpError } from "../http-errors.js";
+import { readPiProviderNames } from "../pi-config.js";
 import { getProject } from "../repositories/projects.js";
 import {
   getSession,
@@ -24,7 +25,7 @@ function sessionId(params: unknown): string {
   return typeof id === "string" ? id : "";
 }
 
-export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void {
+export function registerSessionRoutes(app: FastifyInstance, deps: Pick<AppDeps, "config" | "db" | "manager">): void {
   app.get("/api/sessions", async () => {
     return { sessions: listSessions(deps.db) };
   });
@@ -60,18 +61,14 @@ export function registerSessionRoutes(app: FastifyInstance, deps: AppDeps): void
       throw new HttpError(404, "not-found", "会话不存在");
     }
     const state = await deps.manager.getModelState(id);
-    const names = (await deps.providerService?.getProviderNames()) ?? new Map<string, string>();
+    const names = readPiProviderNames(deps.config.piAgentDir);
     const seen = new Set<string>();
     const providers: ModelProviderInfo[] = [];
     for (const model of state.models) {
       if (seen.has(model.provider)) continue;
       seen.add(model.provider);
       const name = names.get(model.provider);
-      providers.push(
-        name === undefined
-          ? { id: model.provider, managed: false }
-          : { id: model.provider, name, managed: true },
-      );
+      providers.push({ id: model.provider, ...(name === undefined ? {} : { name }), managed: false });
     }
     return { ...state, providers };
   });

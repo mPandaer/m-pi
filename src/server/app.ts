@@ -143,8 +143,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     probe: createModelProbe(deps.config),
     builtinCatalog,
   });
-  // model-state 接口需要 providerService 补充供应商名称与托管标记。
-  registerSessionRoutes(app, { ...deps, providerService });
+  registerSessionRoutes(app, { config: deps.config, db: deps.db, manager: deps.manager });
   registerProviderRoutes(app, { ...deps, providerService, loadBuiltinCatalog: builtinCatalog });
   registerSettingsRoutes(app, deps);
   registerWsRoutes(app, deps);
