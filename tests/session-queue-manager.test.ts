@@ -10,6 +10,7 @@ import { OutboundQueue } from "../src/server/ws/outbound.js";
 import { openDatabase } from "../src/server/db.js";
 import { insertProject } from "../src/server/repositories/projects.js";
 import { RpcClient } from "../src/server/rpc/client.js";
+import * as piProcess from "../src/server/rpc/process.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
 
 const fakePi = fileURLToPath(new URL("./fixtures/fake-pi.mjs", import.meta.url));
@@ -392,6 +393,34 @@ it("队列图片出队前重新检查模型，切回视觉模型后可继续", a
   await manager.promoteQueued(sessionId, "user-c2");
   await waitForPrompt(2);
   expect(promptTexts()).toEqual(["先跑测试", "排队图片"]);
+});
+
+it("RPC 客户端关闭但进程存活时暂停图片出队，不再自动重试", async () => {
+  const spawn = vi.spyOn(piProcess, "spawnPi");
+  try {
+    const { manager, sessionId, entry, snapshot, release, promptTexts } = await context();
+    await manager.prompt(sessionId, "先跑测试", "c1");
+    await manager.prompt(sessionId, "排队图片", "c2", { images: [{ mimeType: "image/png", data: "AQID" }] });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const proc = spawn.mock.results[0]!.value as piProcess.PiProcess;
+    // 注入真实 stdin 错误处理路径，保留子进程，让已安排的收尾事件照常到达。
+    proc.child.stdin.emit("error", new Error("测试 stdin 写入失败"));
+    const send = vi.spyOn(proc.client, "send");
+    release("settle");
+    const checks = () => send.mock.calls.filter(([method]) => method === "get_state").length;
+    await vi.waitFor(() => expect(checks()).toBeGreaterThan(0));
+    // 允许下一拍的出队定时器运行，若重复排定则计数会继续上升。
+    await nextTimer(30);
+    expect({ reason: snapshot().state.error, checks: checks() }).toEqual({ reason: "RPC 客户端已关闭", checks: 1 });
+    expect(proc.exited).toBe(false);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(entry("user-c2")?.queued).toBe(true);
+    expect(promptTexts()).toEqual(["先跑测试"]);
+    await expect(manager.withdrawQueued(sessionId, "user-c2")).resolves.toEqual({ text: "排队图片", imageCount: 1 });
+    expect(snapshot().state.error).toBeNull();
+  } finally {
+    spawn.mockRestore();
+  }
 });
 
 it.each(["closeSession", "abort"] as const)("出队查模型时 %s，重开后自动发送图片", async (close) => {

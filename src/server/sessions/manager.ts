@@ -1354,9 +1354,8 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       try {
         await checkImageCapability(session, selected.images);
       } catch (error) {
-        // 尚未投递 prompt。进程关闭后可安全重试，保留原队列及优先级。
-        if (error instanceof RpcClientClosedError || session.closing
-          || session.proc !== checkedProc || checkedProc.exited) return;
+        // 尚未投递 prompt。进程更替后可安全重试，仍存活的进程若 RPC 已关闭则暂停。
+        if (session.closing || session.proc !== checkedProc || checkedProc.exited) return;
         session.queuePause = { entryId: selected.entryId, error: errorMessage(error) };
         emitOps(session, true);
         return;
@@ -1407,7 +1406,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         console.error("pi 会话排队出队失败", error);
       }).finally(() => {
         session.draining = false;
-        // handled 或很快结束的轮次可能在持锁时已空闲，补一次检查。
+        // handled 或很快结束的轮次可能在持锁时已空闲，补一次检查。canDrain 会拦住已暂停的队列。
         scheduleQueueDrain(session);
       });
     }, 0);
