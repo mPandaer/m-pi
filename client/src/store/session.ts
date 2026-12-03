@@ -253,6 +253,7 @@ export type QueueFeedback =
 
 interface PendingQueueReceipt {
   sessionId: string;
+  entryId: string;
   kind: "withdraw" | "promote";
   focus: boolean;
   blobs: readonly Blob[];
@@ -386,7 +387,8 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
     function retireQueueRequests(): void {
       for (const [requestId, pending] of pendingQueueReceipts) {
-        takeQueueReceipt(requestId);
+        if (pending.kind === "promote") takeQueueReceipt(requestId);
+        else clearTimeout(pending.timer);
         addQueueFeedback(pending.sessionId, { notice: "连接已断开，排队操作结果未知" });
       }
     }
@@ -398,14 +400,16 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         addQueueFeedback(sessionId, { notice: "连接不可用，排队操作未发送" });
         return;
       }
+      if ([...pendingQueueReceipts.values()].some((pending) =>
+        pending.sessionId === sessionId && pending.entryId === entryId && pending.kind === kind)) return;
       const requestId = `queue-${newClientMessageId()}`;
       const timer = setTimeout(() => {
-        takeQueueReceipt(requestId);
+        if (kind === "promote") takeQueueReceipt(requestId);
         addQueueFeedback(sessionId, { notice: "等待排队操作回执超时，结果未知" });
       }, QUEUE_REQUEST_TIMEOUT_MS);
       // 删除气泡的补丁可能先于回执到达，单独保留 Blob 直至本次撤回结束。
       const blobs = kind === "withdraw" ? localImageBlobs(entryId) ?? [] : [];
-      pendingQueueReceipts.set(requestId, { sessionId, kind, blobs, timer, focus: true });
+      pendingQueueReceipts.set(requestId, { sessionId, entryId, kind, blobs, timer, focus: true });
       if (!getSocket().send({ type: `queue.${kind}`, sessionId, entryId, requestId })) {
         takeQueueReceipt(requestId);
         addQueueFeedback(sessionId, { notice: "连接不可用，排队操作未发送" });
@@ -708,6 +712,11 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         switch (message.type) {
           case "hello": {
             set({ protocol: "ready" });
+            for (const [requestId, receipt] of pendingQueueReceipts) {
+              if (receipt.kind !== "withdraw") continue;
+              const { sessionId, entryId } = receipt;
+              getSocket().send({ type: "queue.withdraw", sessionId, entryId, requestId, recoverOnly: true });
+            }
             if (get().hot.length > 0) sendWatch();
             return;
           }

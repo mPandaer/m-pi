@@ -429,3 +429,27 @@ it("显式关闭后无需重新订阅就能收到自动出队的回复", async (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+it("撤回提交后在新连接按原请求恢复结果，未知请求不会删除气泡", async () => {
+  const { ctx, server, socket, session } = await setup({ running: true });
+  try {
+    const request = { type: "queue.withdraw", sessionId: session.id, entryId: "user-c2", requestId: "r1" };
+    socket.send(JSON.stringify({ type: "prompt", sessionId: session.id, text: "恢复草稿", clientMessageId: "c2" }));
+    await nextPromptReceipt(socket, "c2");
+    socket.send(JSON.stringify({ ...request, recoverOnly: true }));
+    expect(await nextOfType(socket, "commandResult")).toMatchObject({ requestId: "r1", ok: false });
+    expect(ctx.manager.getSnapshot(session.id)?.entries.find(({ id }) => id === "user-c2")?.queued).toBe(true);
+    socket.send(JSON.stringify(request));
+    const result = await nextOfType(socket, "commandResult");
+    expect(result).toMatchObject({ requestId: "r1", ok: true, data: { text: "恢复草稿" } });
+    socket.close();
+    const recovered = openWs(`${server.url.replace("http", "ws")}/ws`, await login(ctx.app));
+    await nextMessage(recovered);
+    recovered.send(JSON.stringify({ ...request, recoverOnly: true }));
+    expect(await nextOfType(recovered, "commandResult")).toEqual(result);
+  } finally {
+    await server.close();
+    await ctx.close();
+  }
+});

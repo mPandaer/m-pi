@@ -24,6 +24,9 @@ export interface WsHub {
 
 const MAX_HOT = 5;
 const MAX_TRACKED_INVALIDATIONS = 64;
+const MAX_WITHDRAW_RESULTS = 128;
+const WITHDRAW_RESULT_TTL_MS = 5 * 60_000;
+type WithdrawResult = { ok: true; data: { text: string; imageCount: number } } | { ok: false; error: string };
 
 interface Invalidation {
   sessionId: string;
@@ -64,6 +67,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
   const manager = deps.manager;
   let active: ConnectionState | null = null;
   const compacting = new Set<string>();
+  const withdrawals = new Map<string, { result: Promise<WithdrawResult>; expiresAt: number }>();
 
   function send(state: ConnectionState, message: ServerMessage): void {
     if (state.socket.readyState !== state.socket.OPEN) return;
@@ -327,15 +331,39 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     sessionId: string,
     entryId: string,
     requestId: string,
+    recoverOnly: boolean,
   ): Promise<void> {
-    try {
-      const data = await manager.withdrawQueued(sessionId, entryId);
-      if (active !== state) return;
-      send(state, { type: "commandResult", sessionId, requestId, ok: true, data });
-    } catch (error) {
-      if (active !== state) return;
-      send(state, { type: "commandResult", sessionId, requestId, ok: false, error: errorMessage(error) });
+    const now = Date.now();
+    for (const [key, receipt] of withdrawals) {
+      if (receipt.expiresAt <= now) withdrawals.delete(key);
     }
+    const key = JSON.stringify([sessionId, entryId, requestId]);
+    let receipt = withdrawals.get(key);
+    if (receipt === undefined) {
+      if (recoverOnly) {
+        send(state, { type: "commandResult", sessionId, requestId, ok: false, error: "撤回结果未知或已过期" });
+        return;
+      }
+      if (withdrawals.size >= MAX_WITHDRAW_RESULTS) {
+        const completed = [...withdrawals].find(([, value]) => Number.isFinite(value.expiresAt));
+        if (completed === undefined) {
+          send(state, { type: "commandResult", sessionId, requestId, ok: false, error: "待处理撤回请求过多" });
+          return;
+        }
+        withdrawals.delete(completed[0]);
+      }
+      const pending = {
+        expiresAt: Infinity,
+        result: manager.withdrawQueued(sessionId, entryId).then<WithdrawResult, WithdrawResult>(
+          (data) => ({ ok: true, data }),
+          (error: unknown) => ({ ok: false, error: errorMessage(error) }),
+        ).finally(() => { pending.expiresAt = Date.now() + WITHDRAW_RESULT_TTL_MS; }),
+      };
+      withdrawals.set(key, pending);
+      receipt = pending;
+    }
+    const result = await receipt.result;
+    if (active === state) send(state, { type: "commandResult", sessionId, requestId, ...result });
   }
 
   async function handlePromoteQueued(
@@ -856,7 +884,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
             sendInvalid(state);
             return;
           }
-          void handleWithdrawQueued(state, message.sessionId, message.entryId, message.requestId);
+          void handleWithdrawQueued(state, message.sessionId, message.entryId, message.requestId, message.recoverOnly === true);
           return;
         }
         case "queue.promote": {

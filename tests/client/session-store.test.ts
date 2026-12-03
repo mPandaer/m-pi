@@ -838,7 +838,7 @@ it("promoteQueued 发送 queue.promote 且带 requestId", () => {
 });
 
 
-it("重连后的迟到队列回执不回填草稿，也不覆盖当前应用命令结果", () => {
+it("重连按原 requestId 恢复撤回回执，不覆盖当前应用命令结果", () => {
   const sent: ClientMessage[] = [];
   const { store, status } = createStoreWithStatus(sent);
   setStoreView(store, makeSnapshot(1));
@@ -849,16 +849,18 @@ it("重连后的迟到队列回执不回填草稿，也不覆盖当前应用命�
   status.current?.("reconnecting");
   expect(store.getState().takeQueueFeedback("s1")).toEqual([{ notice: "连接已断开，排队操作结果未知" }]);
   status.current?.("open");
+  store.getState().handleMessage({ type: "hello", protocolVersion: 3 });
+  expect(sent).toContainEqual({ ...withdraw, recoverOnly: true });
   store.getState().runCommand("/help", "");
   const command = sent.find((message) => message.type === "runCommand")!;
   store.getState().handleMessage({ type: "commandResult", sessionId: "s1", requestId: command.requestId, ok: true });
   const validResult = store.getState().commandResult;
   store.getState().handleMessage({
     type: "commandResult", sessionId: "s1", requestId: withdraw.requestId, ok: true,
-    data: { text: "过期回执", imageCount: 0 },
+    data: { text: "恢复的草稿", imageCount: 0 },
   });
   expect(store.getState().commandResult).toBe(validResult);
-  expect(localStorage.getItem("m-pi:draft:s1")).toBeNull();
+  expect(localStorage.getItem("m-pi:draft:s1")).toBe("恢复的草稿");
 });
 
 it.each(["withdrawQueued", "promoteQueued"] as const)("%s 未连接或发送失败时提示且忽略回执", (action) => {
@@ -927,4 +929,27 @@ it("派发时按执行顺序移动稳定 id，等待气泡始终在末尾", () =
   })).toBe("ok");
   expect(view.entries.map((entry) => entry.id)).toEqual(["a-final", "c", "tool-c", "b"]);
   expect(view.entriesById.get("tool-c")?.turnId).toBe(view.entriesById.get("c")?.turnId);
+});
+
+
+it("撤回提示超时后仍接收迟到的成功并仅回填一次", () => {
+  vi.useFakeTimers();
+  try {
+    const sent: ClientMessage[] = [];
+    const store = createStore(sent);
+    setStoreView(store, makeSnapshot());
+    store.setState({ connection: "open" });
+    localStorage.removeItem("m-pi:draft:s1");
+    store.getState().withdrawQueued("user-c2");
+    const request = sent.find((message) => message.type === "queue.withdraw")!;
+    vi.advanceTimersByTime(QUEUE_REQUEST_TIMEOUT_MS);
+    expect(store.getState().takeQueueFeedback("s1")[0]).toMatchObject({ notice: expect.stringContaining("超时") });
+    const response = { type: "commandResult" as const, sessionId: "s1", requestId: request.requestId,
+      ok: true, data: { text: "迟到的草稿", imageCount: 0 } };
+    store.getState().handleMessage(response);
+    store.getState().handleMessage(response);
+    expect(localStorage.getItem("m-pi:draft:s1")).toBe("迟到的草稿");
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -13,6 +13,7 @@ import { CommandPalette } from "./CommandPalette.js";
 import { ContextRing } from "./composer/ContextRing.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 
+const IMAGE_LIMIT_NOTICE = "一条消息最多 4 张图片";
 const IMAGE_MODEL_NOTICE = "当前模型不支持图片，请移除图片或切换到支持图片的模型";
 
 interface AttachmentSlot {
@@ -139,7 +140,10 @@ export function Composer({
   const canSend = !stopping && connected && !creatingSession;
   const canSubmit = canSend && !awaitingSubmission;
   const inputToken = firstToken(text);
-  const canActivateSend = canSend && (canSubmit || findCommand(inputToken)?.source === "app" || isTuiOnly(inputToken));
+  const inputSource = findCommand(inputToken)?.source;
+  const hasOverflow = attachments.length > MAX_IMAGES_PER_MESSAGE;
+  const canActivateSend = canSend && ((canSubmit && (!hasOverflow || inputSource === "extension"))
+    || inputSource === "app" || isTuiOnly(inputToken));
   const sendState = useRef({ canSubmit, onSend });
   useLayoutEffect(() => {
     sendState.current = { canSubmit, onSend };
@@ -239,7 +243,8 @@ export function Composer({
       const draft = readDraft(sessionId);
       draftRef.current = { text: draft };
       setText(draft);
-      const restored = restoreAttachments(scope, feedback.blobs);
+      const restored = restoreAttachments(scope, feedback.blobs, true);
+      if (scope.slots.length > MAX_IMAGES_PER_MESSAGE) setNotice(IMAGE_LIMIT_NOTICE);
       const missing = feedback.imageCount - restored.length;
       if (missing > 0) setNotice(`${missing} 张图片已丢弃`);
       if (feedback.focus && useSessionStore.getState().visibleId === sessionId) {
@@ -348,8 +353,35 @@ export function Composer({
     setAttachments(ready);
   }
 
-  function restoreAttachments(scope: AttachmentScope, blobs: readonly Blob[]): Attachment[] {
-    const restored = blobs.slice(0, MAX_IMAGES_PER_MESSAGE - scope.slots.length)
+  function renderAttachmentList(items: Attachment[], testId: string): JSX.Element | null {
+    if (items.length === 0) return null;
+    return (
+      <ul data-testid={testId} aria-label={testId === "composer-recovered-images" ? "超出本条上限的撤回图片" : undefined}
+        className="flex flex-wrap gap-2 px-2 pt-2">
+        {items.map((attachment) => (
+        <li key={attachment.id} className="relative">
+          <img
+            src={attachment.previewUrl}
+            alt="已添加的图片"
+            className="size-16 rounded object-cover"
+          />
+          <button
+            type="button"
+            aria-label="移除图片"
+            title="移除图片"
+            onClick={() => removeAttachments([attachment])}
+            className="absolute right-0 top-0 inline-flex size-5 items-center justify-center rounded-full bg-black/70 text-xs leading-none text-white transition hover:bg-black/90"
+          >
+            ×
+          </button>
+        </li>
+        ))}
+      </ul>
+    );
+  }
+
+  function restoreAttachments(scope: AttachmentScope, blobs: readonly Blob[], allowOverflow = false): Attachment[] {
+    const restored = (allowOverflow ? blobs : blobs.slice(0, Math.max(0, MAX_IMAGES_PER_MESSAGE - scope.slots.length)))
       .map((blob) => makeAttachment(blob, blob.type as ImageInput["mimeType"]));
     if (restored.length > 0) {
       scope.slots.push(...restored.map((attachment) => ({ attachment })));
@@ -367,7 +399,8 @@ export function Composer({
       return false;
     });
     updateAttachments(scope);
-    setNotice((previous) => previous === IMAGE_MODEL_NOTICE ? null : previous);
+    setNotice((previous) => previous === IMAGE_MODEL_NOTICE
+      || (previous === IMAGE_LIMIT_NOTICE && scope.slots.length <= MAX_IMAGES_PER_MESSAGE) ? null : previous);
   }
 
   function imageFilesFrom(list: FileList | File[]): File[] {
@@ -381,9 +414,9 @@ export function Composer({
       setNotice(IMAGE_MODEL_NOTICE);
       return;
     }
-    const remaining = MAX_IMAGES_PER_MESSAGE - scope.slots.length;
+    const remaining = Math.max(0, MAX_IMAGES_PER_MESSAGE - scope.slots.length);
     const accepted = files.slice(0, remaining);
-    setNotice(files.length > remaining ? "一条消息最多 4 张图片" : null);
+    setNotice(files.length > remaining ? IMAGE_LIMIT_NOTICE : null);
     // 开始解码前按导入顺序同步预留整个批次。并行压缩只填回各自的位置。
     const slots = accepted.map((): AttachmentSlot => ({}));
     scope.slots.push(...slots);
@@ -480,6 +513,10 @@ export function Composer({
         if (!canSubmit) return;
         // 扩展命令保留纯文本调用，技能和模板展开为提示词，可以随 prompt 带图。
         if (tokenCommand?.source !== "extension") {
+          if (scope.slots.length > MAX_IMAGES_PER_MESSAGE) {
+            setNotice(IMAGE_LIMIT_NOTICE);
+            return;
+          }
           if (scope.slots.some(({ attachment }) => attachment === undefined)) {
             setNotice("正在处理图片，请稍后发送");
             return;
@@ -525,7 +562,7 @@ export function Composer({
         return;
       }
       if (attachmentScope.current !== scope) return;
-      if (draftRef.current !== draft || !submittedAttachments.every((image) => attachmentsRef.current.includes(image))) {
+      if (draftRef.current !== draft || submittedAttachments !== attachmentsRef.current) {
         setNotice("草稿或待发送图片已修改，请重新发送");
         return;
       }
@@ -618,28 +655,8 @@ export function Composer({
             onClose={closePalette}
           />
         ) : null}
-        {attachments.length === 0 ? null : (
-          <ul data-testid="composer-attachments" className="flex flex-wrap gap-2 px-2 pt-2">
-            {attachments.map((attachment) => (
-              <li key={attachment.id} className="relative">
-                <img
-                  src={attachment.previewUrl}
-                  alt="已添加的图片"
-                  className="size-16 rounded object-cover"
-                />
-                <button
-                  type="button"
-                  aria-label="移除图片"
-                  title="移除图片"
-                  onClick={() => removeAttachments([attachment])}
-                  className="absolute right-0 top-0 inline-flex size-5 items-center justify-center rounded-full bg-black/70 text-xs leading-none text-white transition hover:bg-black/90"
-                >
-                  ×
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+        {renderAttachmentList(attachments.slice(0, MAX_IMAGES_PER_MESSAGE), "composer-attachments")}
+        {hasOverflow ? renderAttachmentList(attachments.slice(MAX_IMAGES_PER_MESSAGE), "composer-recovered-images") : null}
         <textarea
           ref={textareaRef}
           value={text}

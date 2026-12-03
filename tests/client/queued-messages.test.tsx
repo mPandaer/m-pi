@@ -720,3 +720,25 @@ it("HTTP 图片加载失败时显示图片数量占位", () => {
   expect(screen.getByText("含 1 张图片")).toBeInTheDocument();
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
 });
+
+
+it("已有四张时单独保留撤回图片，移除一张才允许发送", async () => {
+  const { composer, receive, withdraw } = sessionHarness();
+  const store = useSessionStore.getState();
+  const blob = new Blob(["gif"], { type: "image/gif" });
+  const id = store.sendMessage("撤回", [{ mimeType: "image/gif", data: "eA==" }], "queue", [blob]) as string;
+  receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2,
+    ops: [{ op: "entry.upsert", entry: { ...queuedImage("撤回"), id } }] });
+  const view = render(composer());
+  const file = () => new File(["gif"], "a.gif", { type: "image/gif" });
+  fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file(), file(), file(), file()] } });
+  await waitFor(() => expect(screen.getAllByAltText("已添加的图片")).toHaveLength(4));
+  withdraw(id, { text: "撤回", imageCount: 1 });
+  expect(screen.getByTestId("composer-recovered-images")).toBeInTheDocument();
+  expect(screen.getAllByAltText("已添加的图片")).toHaveLength(5);
+  expect(screen.getByRole("button", { name: "排队发送" })).toBeDisabled();
+  fireEvent.click(screen.getAllByRole("button", { name: "移除图片" })[0]!);
+  expect(screen.queryByTestId("composer-recovered-images")).not.toBeInTheDocument();
+  expect(screen.getAllByAltText("已添加的图片")).toHaveLength(4);
+  expect(screen.getByRole("button", { name: "排队发送" })).toBeEnabled();
+});

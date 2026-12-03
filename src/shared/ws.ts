@@ -29,7 +29,7 @@ export type ClientMessage =
   | { type: "resync"; sessionId: string; knownRevision?: number; token?: number }
   | { type: "entry.sync"; sessionId: string; id: string }
   | { type: "prompt"; sessionId: string; text: string; clientMessageId?: string; images?: ImageInput[]; send?: PromptSendMode }
-  | { type: "queue.withdraw"; sessionId: string; entryId: string; requestId: string }
+  | { type: "queue.withdraw"; sessionId: string; entryId: string; requestId: string; recoverOnly?: boolean }
   | { type: "queue.promote"; sessionId: string; entryId: string; requestId: string }
   | { type: "abort"; sessionId: string }
   | { type: "runCommand"; sessionId: string; requestId: string; name: string; args?: string }
