@@ -3,7 +3,7 @@ import { act, fireEvent, render, renderHook, screen, within } from "@testing-lib
 import type { RefObject } from "react";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { ChatEntry } from "@shared/session.js";
-import { VirtualEntries } from "../../client/src/desktop/VirtualEntries.js";
+import { VirtualEntries } from "../../client/src/core/ui/VirtualEntries.js";
 import { projectChatRows } from "../../client/src/core/chat-rows.js";
 import { ChatView } from "../../client/src/desktop/ChatView.js";
 import { resetChatDisclosure, setChatDisclosure } from "../../client/src/core/chat-disclosure.js";

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionSummary } from "../../../src/shared/types.js";
 import { App } from "../../../client/src/App.js";
@@ -169,7 +169,9 @@ it("顶栏在最新一轮已停止时显示已停止", () => {
   });
   render(<MobileShell />);
 
-  expect(screen.getByText("已停止")).toBeInTheDocument();
+  // 顶栏状态与对话流末尾的中断行都会写“已停止”，这里只断言顶栏。
+  const header = screen.getByRole("heading", { level: 1 }).closest("header")!;
+  expect(within(header).getByText("已停止")).toBeInTheDocument();
 });
 
 it("按窗口宽度选壳：390 用手机壳，1024 用桌面壳", () => {

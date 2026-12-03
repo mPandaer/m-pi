@@ -223,3 +223,63 @@ it("卡之前没有提问的条目按时间序原样展示", () => {
   );
   expect(rows.map(describeRow)).toEqual(["compaction:c1", "system:s1", "assistant:a1", "user:u1", "assistant:a2"]);
 });
+
+it("连续两条提问各自成段，各出一张卡", () => {
+  const rows = projectPromptRows(
+    [
+      user("u1", "第一问"),
+      turn("t1"),
+      tool("x1", "bash", "t1", { arguments: { command: "pnpm test" } }),
+      ai("a1", "第一答"),
+      user("u2", "第二问"),
+      turn("t2"),
+      tool("x2", "edit", "t2", { arguments: { path: "client/src/mobile/ChatFeed.tsx" } }),
+      ai("a2", "第二答"),
+    ],
+    new Set(),
+  );
+  expect(rows.map(describeRow)).toEqual([
+    "user:u1",
+    "card:1",
+    "assistant:a1",
+    "user:u2",
+    "card:1",
+    "assistant:a2",
+  ]);
+  expect(rows.flatMap((row) => row.kind === "process" ? [row.id] : []))
+    .toEqual(["process-prompt-t1", "process-prompt-t2"]);
+});
+
+it("结论带思考时，卡内只保留它的思考，正文不重复", () => {
+  const entries: ChatEntry[] = [
+    user("u1", "想清楚再动手"),
+    turn("t1"),
+    tool("x1", "bash", "t1", { arguments: { command: "pnpm test" } }),
+    {
+      id: "a1",
+      type: "assistant",
+      text: "结论正文",
+      thinking: "先想清楚再回答",
+      assistantEnd: "final",
+      turnId: "t1",
+    },
+  ];
+  const rows = projectPromptRows(entries, new Set(["process-prompt-t1"]));
+  const mainRow = rows.find((row) => row.kind === "entry" && row.id === "a1");
+  const cardRow = rows.find((row) => row.kind === "entry" && row.id === "process-prompt-t1:a1");
+  expect(mainRow?.kind === "entry" ? mainRow.thinkingInProcess : undefined).toBe(true);
+  expect(cardRow?.kind === "entry" ? cardRow.thinkingOnly : undefined).toBe(true);
+  expect(cardRow?.kind === "entry" ? cardRow.entry.thinking : undefined).toBe("先想清楚再回答");
+});
+
+it("段内没有 turn 证据时退回逐条展示，不丢内容", () => {
+  const rows = projectPromptRows(
+    [
+      user("u1", "继续"),
+      ai("a1", "没有轮次的回答"),
+      { id: "x1", type: "tool", text: "bash", toolCallId: "call-x1", toolName: "bash", details: { arguments: { command: "pnpm test" } } },
+    ],
+    new Set(),
+  );
+  expect(rows.map(describeRow)).toEqual(["user:u1", "assistant:a1", "tool:x1"]);
+});

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { realpathSync } from "node:fs";
-import { ensureProject, login, newSession, PROJECT_NAME, PROJECT_PATH } from "./helpers/workspace.js";
+import { ensureProject, login, newSession, prepareOnDesktop, reloadInMobile, PROJECT_NAME, PROJECT_PATH } from "./helpers/workspace.js";
 
 /** 手机视口下的项目预置：共享数据库里可能已有该项目，用接口补齐后刷新壳。 */
 async function ensureProjectOnMobile(page: Page): Promise<void> {
@@ -115,6 +115,67 @@ test.describe("移动端固定壳", () => {
     await page.touchscreen.tap(viewport.width - 12, viewport.height / 2);
     await expect(drawer(page)).toHaveAttribute("aria-hidden", "true");
     await expect(page.getByRole("button", { name: "打开项目列表" })).toBeFocused();
+  });
+
+  test("对话区贴顶、发消息后滚到底，页面本身不滚动", async ({ page }) => {
+    // 输入区属于后续任务：先在桌面宽度发出多轮消息，再切手机视口重载。
+    await prepareOnDesktop(page);
+    await newSession(page);
+    for (let turn = 0; turn < 6; turn += 1) {
+      await page.getByLabel("输入消息").fill("执行过程样例");
+      await page.getByTestId("composer").getByRole("button", { name: "发送" }).click();
+      await expect(page.getByTestId("chat-scroll").getByText("修复完成。"))
+        .toHaveCount(turn + 1, { timeout: 15_000 });
+    }
+    await reloadInMobile(page, viewport);
+
+    const feed = page.getByTestId("mobile-chat-feed");
+    await expect(feed).toBeVisible();
+    await expect(feed.getByText("修复完成。")).toHaveCount(6);
+
+    // 对话区紧接会话头：没有留下未实现的输入区空隙，也没有页面级滚动。
+    const header = page.getByRole("heading", { level: 1 }).locator("xpath=..");
+    const [headerBox, feedBox] = await Promise.all([header.boundingBox(), feed.boundingBox()]);
+    expect(Math.abs(feedBox!.y - (headerBox!.y + headerBox!.height))).toBeLessThanOrEqual(1);
+    await expect.poll(async () => Math.abs((await header.boundingBox())!.y)).toBeLessThan(8);
+
+    const distance = () => feed.evaluate((element) =>
+      element.scrollHeight - element.scrollTop - element.clientHeight);
+    // 重载后自动贴在最新消息；上滚出现胶囊，点一下回到底部。
+    await expect.poll(distance).toBeLessThanOrEqual(2);
+    await expect(feed.getByText("修复完成。").last()).toBeVisible();
+    await feed.evaluate((element) => { element.scrollTop = 0; });
+    const back = page.getByRole("button", { name: "回到底部" });
+    await expect(back).toBeVisible();
+    await back.tap();
+    await expect.poll(distance).toBeLessThanOrEqual(2);
+
+    const documentScroll = await page.evaluate(() => ({
+      top: document.scrollingElement!.scrollTop,
+      height: document.scrollingElement!.scrollHeight,
+      clientHeight: document.scrollingElement!.clientHeight,
+    }));
+    expect(documentScroll.top).toBe(0);
+    expect(documentScroll.height).toBeLessThanOrEqual(viewport.height + 1);
+    expect(documentScroll.height).toBe(documentScroll.clientHeight);
+  });
+
+  test("长会话用虚拟列表，重载后仍贴在最新消息", async ({ page }) => {
+    await prepareOnDesktop(page);
+    await newSession(page);
+    await page.getByLabel("输入消息").fill("长对话滚动样例");
+    await page.getByTestId("composer").getByRole("button", { name: "发送" }).click();
+    await expect(page.getByTestId("chat-scroll").getByText("历史消息 205"))
+      .toBeVisible({ timeout: 15_000 });
+    await reloadInMobile(page, viewport);
+
+    const feed = page.getByTestId("mobile-chat-feed");
+    await expect(feed.getByTestId("virtual-entries")).toBeAttached();
+    await expect(feed.getByText("历史消息 205", { exact: true })).toBeVisible();
+    const distance = await feed.evaluate((element) =>
+      element.scrollHeight - element.scrollTop - element.clientHeight);
+    expect(distance).toBeLessThanOrEqual(2);
+    await expect(feed.getByRole("button", { name: /执行完成/ })).toBeVisible();
   });
 
   test("可视视口独立缩小时，会话头、抽屉与遮罩跟随可视边界", async ({ page }) => {

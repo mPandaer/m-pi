@@ -14,6 +14,8 @@ export interface EntryRow {
   processId?: string;
   /** 思考已归入执行过程，正文行不再重复展示。 */
   thinkingInProcess?: boolean;
+  /** 卡内只展示这条消息的思考：正文留在主对话，两边各出现一次。 */
+  thinkingOnly?: boolean;
 }
 
 export interface ProcessRow {
@@ -344,7 +346,15 @@ function projectPromptSegment(
     });
     if (isExpanded) {
       for (const entry of details) {
-        rows.push({ kind: "entry", id: `${id}:${entry.id}`, entry, processId: id, thinkingInProcess: true });
+        rows.push({
+          kind: "entry",
+          id: `${id}:${entry.id}`,
+          entry,
+          processId: id,
+          thinkingInProcess: true,
+          // 结论的正文留在主对话；卡内只需要它的思考。
+          ...(entry === finalAssistant ? { thinkingOnly: true } : {}),
+        });
       }
     }
   }

@@ -1,8 +1,8 @@
 import { elementScroll, useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import type { RefObject } from "react";
-import type { ChatRow } from "../core/chat-rows.js";
-import { ChatRowView, type ChatRowViewProps } from "../core/ui/ChatEntryView.js";
+import type { ReactNode, RefObject } from "react";
+import type { ChatRow } from "../chat-rows.js";
+import { ChatRowView, type ChatRowViewProps } from "./ChatEntryView.js";
 
 /** 超过该条数启用虚拟滚动；门槛按原始条目规模判断，不随折叠变化。 */
 export const VIRTUAL_THRESHOLD = 200;
@@ -38,6 +38,8 @@ export interface VirtualEntriesProps {
   onPromote?: (entryId: string) => void;
   /** 撤回一条排队消息。 */
   onWithdraw?: (entryId: string) => void;
+  /** 自定义行渲染；缺省用桌面的 ChatRowView（手机端换成执行过程卡）。 */
+  renderRow?: (row: ChatRow) => ReactNode;
 }
 
 export function VirtualEntries({
@@ -55,6 +57,7 @@ export function VirtualEntries({
   onWindowChange,
   onPromote,
   onWithdraw,
+  renderRow,
 }: VirtualEntriesProps) {
   const seeded = useRef(initialMeasurements !== undefined);
   const virtualizer = useVirtualizer({
@@ -149,16 +152,18 @@ export function VirtualEntries({
             className="absolute left-0 top-0 w-full pb-3"
             style={{ transform: `translateY(${item.start}px)` }}
           >
-            <ChatRowView
-              row={row}
-              sessionId={sessionId}
-              expanded={expanded}
-              onToggle={onToggle}
-              {...(onOpenPath === undefined ? {} : { onOpenPath })}
-              {...(onOpenImage === undefined ? {} : { onOpenImage })}
-              {...(onPromote === undefined ? {} : { onPromote })}
-              {...(onWithdraw === undefined ? {} : { onWithdraw })}
-            />
+            {renderRow === undefined ? (
+              <ChatRowView
+                row={row}
+                sessionId={sessionId}
+                expanded={expanded}
+                onToggle={onToggle}
+                {...(onOpenPath === undefined ? {} : { onOpenPath })}
+                {...(onOpenImage === undefined ? {} : { onOpenImage })}
+                {...(onPromote === undefined ? {} : { onPromote })}
+                {...(onWithdraw === undefined ? {} : { onWithdraw })}
+              />
+            ) : renderRow(row)}
           </div>
         );
       })}

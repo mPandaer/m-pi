@@ -49,6 +49,11 @@ export interface ProcessEntryDetailProps {
   expanded: boolean;
   onToggle(open: boolean): void;
   onOpenPath?: (path: string) => void;
+  /**
+   * 按提问合并的投影只把过渡正文放进卡内，此时子行正文都该显示；
+   * 逐轮投影里最终答复留在主对话，只补思考。
+   */
+  showTransitionText?: boolean;
 }
 
 /** 执行过程里的子行：思考、调用工具前的进度文字，或一张可控的工具卡。 */
@@ -57,6 +62,7 @@ export function ProcessEntryDetail({
   expanded,
   onToggle,
   onOpenPath,
+  showTransitionText = false,
 }: ProcessEntryDetailProps) {
   if (entry.type === "tool") {
     return (
@@ -78,8 +84,7 @@ export function ProcessEntryDetail({
           </p>
         </div>
       ) : null}
-      {/* 只有确认以工具调用结束的正文才随过程展示；最终答复留在主对话。 */}
-      {assistantTextInProcess(entry) && entry.text !== "" ? (
+      {entry.text !== "" && (showTransitionText || assistantTextInProcess(entry)) ? (
         <Markdown text={entry.text} onOpenPath={onOpenPath} />
       ) : null}
     </div>

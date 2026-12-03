@@ -4,6 +4,7 @@ import type { SessionStatus } from "@shared/session.js";
 import { useWorkspaceSession } from "../core/hooks/useWorkspaceSession.js";
 import { useAppStore } from "../core/store/app.js";
 import { useSessionStore } from "../core/store/session.js";
+import { ChatFeed } from "./ChatFeed.js";
 import { Drawer } from "./Drawer.js";
 import { SessionScreen } from "./SessionScreen.js";
 import { SessionActions } from "./sheets/SessionActions.js";
@@ -21,6 +22,9 @@ export function MobileShell() {
   const view = useSessionStore((state) =>
     state.visibleId === null ? null : state.views.get(state.visibleId) ?? null,
   );
+  const promoteQueued = useSessionStore((state) => state.promoteQueued);
+  const withdrawQueued = useSessionStore((state) => state.withdrawQueued);
+  const reconnectSession = useSessionStore((state) => state.reconnectSession);
 
   useWorkspaceSession(selectedSessionId);
 
@@ -74,7 +78,26 @@ export function MobileShell() {
         {...(selectedSession === undefined
           ? {}
           : { onSessionActions: () => setActionsSession(selectedSession) })}
-      />
+      >
+        {selectedSession === undefined ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-[var(--mpi-muted)]">
+            打开项目列表，选择或新建会话
+          </div>
+        ) : syncedView === null ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-[var(--mpi-muted)]">
+            正在加载会话…
+          </div>
+        ) : (
+          <ChatFeed
+            sessionId={syncedView.sessionId}
+            entries={syncedView.entries}
+            error={syncedView.state.error}
+            onReconnect={() => reconnectSession(syncedView.sessionId)}
+            onPromote={promoteQueued}
+            onWithdraw={withdrawQueued}
+          />
+        )}
+      </SessionScreen>
       <Drawer
         open={drawerOpen}
         onClose={closeDrawer}

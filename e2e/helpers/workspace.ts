@@ -44,3 +44,20 @@ export async function newSession(page: Page, projectName = PROJECT_NAME): Promis
   await expect(page.getByTestId("chat-scroll").getByText("开始新的对话", { exact: true })).toBeVisible();
   await expect(page.getByLabel("输入消息")).toBeVisible();
 }
+
+/** 手机壳按窗口宽度一次性选壳：先在桌面宽度准备会话与消息。 */
+export async function prepareOnDesktop(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await login(page);
+  await ensureProject(page);
+}
+
+/** 切到手机视口并重载：同一次加载内不换壳，重载才会选出手机壳。 */
+export async function reloadInMobile(
+  page: Page,
+  viewport: { width: number; height: number } = { width: 390, height: 760 },
+): Promise<void> {
+  await page.setViewportSize(viewport);
+  await page.reload();
+  await expect(page.getByTestId("mobile-shell")).toBeVisible();
+}

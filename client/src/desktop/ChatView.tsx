@@ -18,8 +18,8 @@ import { Composer } from "./Composer.js";
 import { PathFloat } from "../core/ui/PathFloat.js";
 import { SubagentActivity } from "../core/ui/SubagentActivity.js";
 import type { ModelAnchor } from "./ModelPicker.js";
-import { VirtualEntries, VIRTUAL_THRESHOLD } from "./VirtualEntries.js";
-import type { VirtualEntriesController } from "./VirtualEntries.js";
+import { VirtualEntries, VIRTUAL_THRESHOLD } from "../core/ui/VirtualEntries.js";
+import type { VirtualEntriesController } from "../core/ui/VirtualEntries.js";
 
 export interface ChatViewProps {
   /** 当前 entries/draft 所属的会话 id。 */
