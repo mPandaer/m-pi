@@ -284,6 +284,16 @@ export function Composer({
     setNotice(null);
   }
 
+  function clearUnknownSubmission(): void {
+    if (submission === undefined || !useSessionStore.getState().clearUnknownSubmission(sessionId, submission.entryId)) return;
+    if (submittedRef.current?.entryId === submission.entryId) {
+      removeAttachments(submittedRef.current.attachments);
+      submittedRef.current = null;
+    }
+    setNotice("已放弃确认，消息可能已经发出");
+    focusAtEnd();
+  }
+
   function focusAtEnd(): void {
     const element = textareaRef.current;
     if (element === null) return;
@@ -589,8 +599,8 @@ export function Composer({
   }
 
   const actionNotice = modelSupportsImages && notice === IMAGE_MODEL_NOTICE ? null : notice;
-  const visibleNotice = actionNotice ?? unknownNotice
-    ?? (!modelSupportsImages && attachments.length > 0 ? IMAGE_MODEL_NOTICE : null);
+  const visibleNotice = actionNotice
+    ?? (unknownNotice === null && !modelSupportsImages && attachments.length > 0 ? IMAGE_MODEL_NOTICE : null);
 
   return (
     <div ref={composerRef} data-testid="composer" className="flex min-h-0 flex-col py-3">
@@ -665,9 +675,22 @@ export function Composer({
           onKeyDown={handleKeyDown}
           className="mpi-composer-input block min-h-0 max-h-52 w-full resize-none overflow-y-auto bg-transparent px-3 py-2 text-sm text-[var(--mpi-strong)] outline-none placeholder:text-[var(--mpi-muted)] read-only:text-[var(--mpi-muted)]"
         />
-        {visibleNotice === null ? null : (
-          <div role="status" className="px-3 pb-1 text-xs text-amber-400">
-            {visibleNotice}
+        {unknownNotice === null && visibleNotice === null ? null : (
+          <div className="px-3 pb-1 text-xs">
+            <div role="status" className="text-amber-400">
+              {visibleNotice === null ? null : <div>{visibleNotice}</div>}
+              {unknownNotice === null ? null : <div>{unknownNotice}</div>}
+            </div>
+            {unknownNotice === null ? null : (
+              <button
+                type="button"
+                aria-label="清除未确认的发送"
+                onClick={clearUnknownSubmission}
+                className="min-h-6 rounded text-[var(--mpi-focus)] underline underline-offset-2 hover:text-[var(--mpi-strong)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)]"
+              >
+                清除未确认的发送
+              </button>
+            )}
           </div>
         )}
         {/* 上下文提示以整行定位，模型 chip 再宽也不会把提示推到屏幕左侧之外。 */}

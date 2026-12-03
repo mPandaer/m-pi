@@ -5,6 +5,7 @@ import type { SessionSummary } from "@shared/types.js";
 import type { ClientMessage } from "@shared/ws.js";
 import { useAppStore } from "../../client/src/store/app.js";
 import { chatDisclosureFor, resetChatDisclosure, setChatDisclosure } from "../../client/src/lib/chat-disclosure.js";
+import { localImageBlobs, localImageUrls } from "../../client/src/lib/session-images.js";
 import { createSessionStore, QUEUE_REQUEST_TIMEOUT_MS, useSessionStore, viewFromSnapshot, type SessionView } from "../../client/src/store/session.js";
 import type { ConnectionStatus, SessionSocket, SocketHandlers } from "../../client/src/lib/socket.js";
 
@@ -276,6 +277,62 @@ it("热会话最多 5 个，优先淘汰非 running 的最久未用", () => {
   expect(watch?.type).toBe("watch");
   if (watch?.type === "watch") {
     expect(watch.sessions.some((item) => item.sessionId === "f")).toBe(true);
+  }
+});
+
+it("淘汰一个热视图保留两个会话的待确认提交和其他会话的排队图片", () => {
+  let urlSequence = 0;
+  vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:test-${++urlSequence}`);
+  const revokeUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+  const sent: ClientMessage[] = [];
+  const store = createStore(sent);
+  const session = store.getState();
+  const images = [{ mimeType: "image/gif" as const, data: "eA==" }];
+  const snapshot = makeSnapshot();
+  store.setState({ connection: "open" });
+
+  function sendQueuedAndPending(sessionId: string) {
+    session.subscribe(sessionId);
+    session.handleMessage({ ...snapshot, sessionId, type: "snapshot", protocolVersion: 3 });
+    const queuedBlob = new Blob([`${sessionId}-queued`], { type: "image/gif" });
+    const queuedId = session.sendMessage("", images, "queue", [queuedBlob]) as string;
+    const queued: ChatEntry = { id: queuedId, type: "user", text: "", queued: true, images: [{ mimeType: "image/gif", bytes: queuedBlob.size }] };
+    session.handleMessage({ type: "patch", sessionId, protocolVersion: 3, baseRevision: 1, revision: 2, ops: [{ op: "entry.upsert", entry: queued }] });
+    const pendingBlob = new Blob([`${sessionId}-pending`], { type: "image/gif" });
+    const pendingId = session.sendMessage("", images, "queue", [pendingBlob]) as string;
+    return { queued, queuedBlob, pendingId, pendingBlob };
+  }
+
+  try {
+    const evicted = sendQueuedAndPending("s1");
+    const retained = sendQueuedAndPending("s2");
+    const [retainedUrl] = localImageUrls(retained.queued.id)!;
+    for (const id of ["s3", "s4", "s5", "s6"]) {
+      session.subscribe(id);
+      session.handleMessage({ ...snapshot, sessionId: id, type: "snapshot", protocolVersion: 3 });
+    }
+    expect(store.getState().views.has("s1")).toBe(false);
+    expect(store.getState().views.has("s2")).toBe(true);
+    expect(sent.filter((message) => message.type === "watch").at(-1)?.sessions.map(({ sessionId }) => sessionId))
+      .toEqual(["s2", "s3", "s4", "s5"]);
+    expect(store.getState().submissions.get("s1")).toMatchObject({ entryId: evicted.pendingId, outcome: "pending" });
+    expect(localImageBlobs(evicted.pendingId)).toEqual([evicted.pendingBlob]);
+    expect(store.getState().submissions.get("s2")).toMatchObject({ entryId: retained.pendingId, outcome: "pending" });
+    expect(localImageBlobs(retained.pendingId)).toEqual([retained.pendingBlob]);
+    expect(localImageBlobs(retained.queued.id)).toEqual([retained.queuedBlob]);
+    expect(localImageUrls(retained.queued.id)).toEqual([retainedUrl]);
+    expect(revokeUrl).not.toHaveBeenCalledWith(retainedUrl);
+
+    session.subscribe("s1");
+    session.handleMessage({ ...snapshot, type: "snapshot", protocolVersion: 3, revision: 3, entries: [
+      evicted.queued, { ...evicted.queued, id: evicted.pendingId },
+    ] });
+    expect(store.getState().submissions.get("s1")?.outcome).toBe("accepted");
+    expect(localImageBlobs(evicted.pendingId)).toEqual([evicted.pendingBlob]);
+    expect(localImageUrls(evicted.pendingId)).toHaveLength(1);
+    expect(localImageBlobs(evicted.queued.id)).toBeUndefined();
+  } finally {
+    session.disconnect();
   }
 });
 

@@ -350,6 +350,55 @@ it("空闲直发超时后，同请求的迟到拒绝替换结果未知提示", (
   expect(useSessionStore.getState().error).toBeNull();
 });
 
+it("重连快照缺行后可显式清除未知提交，再发送普通消息", () => {
+  const { composer, receive, sent, snapshot, status } = sessionHarness();
+  const store = useSessionStore.getState();
+  const blob = new Blob(["gif"], { type: "image/gif" });
+  const entryId = store.sendMessage("", [{ mimeType: "image/gif", data: "eA==" }], undefined, [blob]) as string;
+  render(composer("s1", vi.fn(), "completed-read"));
+  expect(screen.queryByRole("button", { name: "清除未确认的发送" })).not.toBeInTheDocument();
+  status("reconnecting");
+  status("open");
+  receive({ ...snapshot, type: "snapshot", protocolVersion: 3 });
+
+  const oldPrompt = sent.find((message) => message.type === "prompt")!;
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "下一条消息" } });
+  expect(store.sendMessage("下一条消息")).toBe(false);
+  expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent(/发送状态未知/);
+  expect(localImageBlobs(entryId)).toEqual([blob]);
+  expect(useSessionStore.getState().submissions.get("s1")?.blobs).toEqual([blob]);
+  const previewUrl = screen.getByAltText("已添加的图片").getAttribute("src");
+
+  fireEvent.click(screen.getByRole("button", { name: "清除未确认的发送" }));
+  expect(useSessionStore.getState().submissions.has("s1")).toBe(false);
+  expect(localImageBlobs(entryId)).toBeUndefined();
+  expect(localImageUrls(entryId)).toBeUndefined();
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith(previewUrl);
+  expect(screen.queryByAltText("已添加的图片")).not.toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("已放弃确认，消息可能已经发出");
+  expect(screen.queryByRole("button", { name: "清除未确认的发送" })).not.toBeInTheDocument();
+  expect(input).toHaveValue("下一条消息");
+  expect(input).toHaveFocus();
+  const send = screen.getByRole("button", { name: "发送" });
+  expect(send).toBeEnabled();
+  fireEvent.click(send);
+  const prompts = sent.filter((message) => message.type === "prompt");
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]).toMatchObject({ text: "下一条消息" });
+  expect(prompts[1]?.images).toBeUndefined();
+
+  receive({ type: "error", code: "internal", sessionId: "s1", requestId: oldPrompt.clientMessageId!, message: "迟到的拒绝" });
+  receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{
+    op: "entry.upsert", entry: { id: entryId, type: "user", text: "", images: [{ mimeType: "image/gif", bytes: 3 }] },
+  }] });
+  expect(useSessionStore.getState().submissions.get("s1")?.entryId).toBe(`user-${prompts[1]!.clientMessageId}`);
+  expect(useSessionStore.getState().error).toBeNull();
+  expect(localImageBlobs(entryId)).toBeUndefined();
+  expect(input).toHaveValue("下一条消息");
+});
+
 async function submitImageOnly(sent: ClientMessage[]) {
   fireEvent.paste(screen.getByRole("textbox"), {
     clipboardData: { files: [new File(["gif"], "test.gif", { type: "image/gif" })] },
@@ -446,7 +495,7 @@ it("从会话列表移除时清理未消费的撤回反馈和气泡 Blob", async
   }
 });
 
-it("热视图淘汰清理待确认的提交和气泡 Blob，未消费的撤回反馈继续保留", () => {
+it("热视图淘汰释放排队气泡的 Blob 和 URL，未消费的撤回反馈继续保留", () => {
   vi.useFakeTimers();
   const { composer, receive, withdraw } = sessionHarness();
   const store = useSessionStore.getState();
@@ -455,18 +504,17 @@ it("热视图淘汰清理待确认的提交和气泡 Blob，未消费的撤回�
   const queued = { ...queuedImage(""), id: store.sendMessage("", images, "queue", [blob]) as string };
   receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 1, revision: 2, ops: [{ op: "entry.upsert", entry: queued }] });
   withdraw(queued.id, { text: "撤回", imageCount: 1 });
-  const pendingId = store.sendMessage("", images, "queue", [blob]) as string;
-  expect(localImageBlobs(pendingId)).toEqual([blob]);
+  const [bubbleUrl] = localImageUrls(queued.id)!;
+  expect(localImageBlobs(queued.id)).toEqual([blob]);
   receive({ type: "patch", protocolVersion: 3, sessionId: "s1", baseRevision: 2, revision: 3, ops: [{ op: "state.patch", state: { status: "completed-read" } }] });
   store.touchHot("s1");
-  useSessionStore.setState({ visibleId: "s7" });
-  for (const session of ["s2", "s3", "s4", "s5", "s6", "s7"]) store.touchHot(session);
+  useSessionStore.setState({ visibleId: "s6" });
+  for (const session of ["s2", "s3", "s4", "s5", "s6"]) store.touchHot(session);
   expect(useSessionStore.getState().views.has("s1")).toBe(false);
-  expect(useSessionStore.getState().submissions.has("s1")).toBe(false);
-  expect(localImageBlobs(pendingId)).toBeUndefined();
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith(bubbleUrl);
   expect(localImageUrls(queued.id)).toBeUndefined();
+  expect(localImageBlobs(queued.id)).toBeUndefined();
   act(() => vi.advanceTimersByTime(61_000));
-  expect(localImageBlobs(queued.id)).toEqual([blob]);
   render(composer());
   expect(screen.getByRole("textbox")).toHaveValue("撤回");
   expect(screen.getByAltText("已添加的图片")).toBeInTheDocument();

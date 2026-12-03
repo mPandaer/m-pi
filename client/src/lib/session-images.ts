@@ -29,7 +29,7 @@ export function imageSrcs(sessionId: string, entry: ChatEntry): string[] {
     (entry.images ?? []).map((_, index) => `/api/sessions/${sessionId}/images/${entry.imageRef}/${index}`));
 }
 
-/** 未订阅的排队气泡暂不展示，保留 Blob 以便回到会话后撤回。 */
+/** 仅回收 URL，保留仍用于对账或撤回的 Blob。 */
 export function releaseLocalImageUrls(entryId: string): void {
   const local = localByEntry.get(entryId);
   if (local?.urls === undefined) return;

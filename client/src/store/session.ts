@@ -48,6 +48,8 @@ export interface SessionStore {
   commandResult: CommandResultState | null;
   submissions: Map<string, Submission>;
   takeSubmission(sessionId: string, entryId: string): void;
+  /** 用户放弃核对指定的未知提交，释放它持有的图片。 */
+  clearUnknownSubmission(sessionId: string, entryId: string): boolean;
   forgetSessionRequests(sessionId: string): void;
   queueFeedback: Map<string, QueueFeedback[]>;
   takeQueueFeedback(sessionId: string): QueueFeedback[];
@@ -358,13 +360,10 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         ? submission : undefined;
     }
 
-    function releaseSessionViewImages(sessionId: string, view: SessionView | undefined): void {
-      // 已结算的拒绝是待消费反馈，继续随会话保留。
-      if (awaitingSubmission(sessionId) !== undefined) forgetSubmission(sessionId);
+    function releaseSessionViewImages(sessionId: string, retainBlob: (entryId: string) => boolean): void {
       for (const [entryId, owner] of localImageEntries) {
         if (owner !== sessionId) continue;
-        // 已接受的队列项仍在服务端，保留撤回所需的 Blob，重新订阅时以快照核对。
-        if (view?.entriesById.get(entryId)?.queued === true) releaseLocalImageUrls(entryId);
+        if (retainBlob(entryId)) releaseLocalImageUrls(entryId);
         else forgetPromptImages(entryId);
       }
     }
@@ -671,6 +670,15 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         }
       },
 
+      clearUnknownSubmission(sessionId, entryId) {
+        const submission = get().submissions.get(sessionId);
+        if (submission?.entryId !== entryId || typeof submission.outcome !== "object"
+          || submission.outcome.status !== "unknown") return false;
+        forgetPromptImages(entryId);
+        forgetSubmission(sessionId);
+        return true;
+      },
+
       forgetSessionRequests(sessionId) {
         forgetSubmission(sessionId);
         takeQueueFeedback(sessionId);
@@ -781,7 +789,11 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
 
           case "session.invalidate": {
             if (message.reason === "process-closed") {
-              releaseSessionViewImages(message.sessionId, get().views.get(message.sessionId));
+              const { sessionId } = message;
+              const view = get().views.get(sessionId);
+              if (awaitingSubmission(sessionId) !== undefined) forgetSubmission(sessionId);
+              // 进程关闭后队列仍可恢复，保留撤回所需的 Blob。
+              releaseSessionViewImages(sessionId, (entryId) => view?.entriesById.get(entryId)?.queued === true);
               if (useAppStore.getState().forgetOptimistic(message.sessionId)) void refreshLists();
             }
             const stale = markStale(message.sessionId, true);
@@ -937,7 +949,9 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
           const idle = pool.filter((id) => views.get(id)?.state.status !== "running");
           const victim = (idle.length > 0 ? idle : pool)[0]!;
           hot.splice(hot.indexOf(victim), 1);
-          releaseSessionViewImages(victim, views.get(victim));
+          // 淘汰后收不到出队补丁，只保留仍需按条目 id 核对的提交图片。
+          const pendingEntryId = awaitingSubmission(victim)?.entryId;
+          releaseSessionViewImages(victim, (entryId) => entryId === pendingEntryId);
           views.delete(victim);
         }
         startTransition(() => set({ hot, views }));
