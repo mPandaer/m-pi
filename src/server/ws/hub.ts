@@ -290,7 +290,7 @@ export function createWsHub(deps: AppDeps, options?: OutboundOptions): WsHub {
     // 命令被当前会话状态禁用（运行中无法重载/压缩等）时直接提示，不排队也不发给模型。
     if (text.trimStart().startsWith("/")) {
       const commandName = firstToken(text);
-      const command = manager.getSnapshot(sessionId)?.commands.find((item) => item.name === commandName);
+      const command = manager.getSnapshot(sessionId)?.commands.find((item) => item.name === commandName || item.aliases?.includes(commandName));
       if (command?.disabledReason !== undefined) {
         send(state, {
           type: "error",

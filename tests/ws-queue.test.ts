@@ -339,3 +339,33 @@ it("队列已满时用原 clientMessageId 关联第六条的 error", async () =>
     await ctx.close();
   }
 });
+
+it("运行中按别名立即执行扩展，模板仍排队", async () => {
+  const scenario: { steps: object[] } = runningScenario();
+  scenario.steps.unshift({ match: "get_commands", response: { commands: [
+    { name: "now", source: "extension", aliases: ["instant"] },
+    { name: "template", source: "prompt" },
+  ] } }, { match: "prompt", matchMessage: "/now args", response: { disposition: "handled" } });
+  const { ctx, server, socket, session } = await setup({ scenario });
+  try {
+    await ctx.manager.prompt(session.id, "先跑测试", "c1");
+    const send = (text: string, clientMessageId: string) => socket.send(JSON.stringify({
+      type: "prompt", sessionId: session.id, text, clientMessageId, send: "queue",
+    }));
+    send("/instant args", "c2");
+    await nextPromptReceipt(socket, "c2");
+    let snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(snapshot.entries.find((entry) => entry.id === "user-c2")).toMatchObject({ text: "/instant args" });
+    expect(snapshot.entries.find((entry) => entry.id === "user-c2")?.queued).toBeUndefined();
+    expect(snapshot.entries.find((entry) => entry.id === "user-c2")?.turnId).toBeUndefined();
+    expect(snapshot.entries.some((entry) => entry.text === "命令已处理")).toBe(true);
+    expect(snapshot.state.status).toBe("running");
+    send("/template", "c3");
+    await nextPromptReceipt(socket, "c3");
+    snapshot = ctx.manager.getSnapshot(session.id)!;
+    expect(snapshot.entries.find((entry) => entry.id === "user-c3")?.queued).toBe(true);
+  } finally {
+    await server.close();
+    await ctx.close();
+  }
+});

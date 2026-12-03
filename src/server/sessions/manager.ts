@@ -779,7 +779,7 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       },
       onRequest: (id, type) => {
         if (!titleOnly) touch(session);
-        if (type === "prompt") session.promptRequestId = id;
+        if (type === "prompt" && session.awaitingPromptResponse) session.promptRequestId = id;
       },
       onExit: (code, signal) => {
         if (session.proc !== proc) return;
@@ -1586,11 +1586,17 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
       return withPromptLock(sessionId, async () => {
         const session = await ensureRunning(sessionId);
         const running = hasActiveTurn(session);
-        const images = options?.images;
+        const trimmed = text.trimStart();
+        const token = /^\S+/.exec(trimmed)?.[0];
+        const command = token?.startsWith("/") ? session.commands.find((item) =>
+          item.name === token || item.aliases?.includes(token)) : undefined;
+        if (command?.disabledReason !== undefined) throw new Error(command.disabledReason);
+        const extension = command?.source === "extension" ? command : undefined;
+        const images = extension === undefined ? options?.images : undefined;
         const send = options?.send ?? "auto";
 
         // 运行中默认排队；direct 才是「停掉当前轮立刻发这一条」。
-        if (running) {
+        if (running && extension === undefined) {
           const entryId = enqueuePrompt(session, text, clientMessageId, images);
           options?.onAccepted?.();
           if (send !== "direct") return;
@@ -1626,7 +1632,22 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         session.pendingOps.push({ op: "entry.upsert", entry: { ...userEntry } });
         let acceptedBy: PiProcess;
         try {
-          acceptedBy = await dispatchPrompt(session, entryId, text, images);
+          if (extension === undefined) {
+            acceptedBy = await dispatchPrompt(session, entryId, text, images);
+          } else {
+            // 此 RPC 的成功或失败都不参与普通 prompt 的轮次归属。
+            emitOps(session, true);
+            const result = await proc.client.send<{ disposition?: string }>("prompt", {
+              message: `${extension.name}${trimmed.slice(token!.length)}`,
+            });
+            if (result?.disposition === "handled" && session.proc === proc) {
+              const entry: ChatEntry = { id: `system-${randomUUID()}`, type: "system", text: "命令已处理" };
+              upsertViewEntry(session, entry);
+              session.pendingOps.push({ op: "entry.upsert", entry });
+              emitOps(session, true);
+            }
+            acceptedBy = proc;
+          }
         } catch (error) {
           // 主动关闭且 pi 未回执时，保留原调用语义，不确认发送。
           if (session.closing && error instanceof RpcClientClosedError) return;

@@ -489,7 +489,7 @@ export function Composer({
             return;
           }
         }
-        const result = submitSend(onSend, promptText, undefined, sendMode);
+        const result = submitSend(onSend, promptText, undefined, tokenCommand?.source === "extension" ? undefined : sendMode);
         if (result === false) {
           setNotice("未连接，消息未发送");
         } else if (typeof result === "string") {
