@@ -1349,15 +1349,19 @@ export function createSessionManager(options: ManagerOptions): SessionManager {
         return;
       }
       // 重建会回放启动事件。只有重开后仍空闲才允许发送。
-      if (!canDrain(session) || session.proc === undefined || session.proc.exited) return;
+      const checkedProc = session.proc;
+      if (!canDrain(session) || checkedProc === undefined || checkedProc.exited) return;
       try {
         await checkImageCapability(session, selected.images);
       } catch (error) {
+        // 尚未投递 prompt。进程关闭后可安全重试，保留原队列及优先级。
+        if (error instanceof RpcClientClosedError || session.closing
+          || session.proc !== checkedProc || checkedProc.exited) return;
         session.queuePause = { entryId: selected.entryId, error: errorMessage(error) };
         emitOps(session, true);
         return;
       }
-      if (!canDrain(session)) return;
+      if (!canDrain(session) || session.proc !== checkedProc || checkedProc.exited) return;
       const item = session.queue.take(selected.entryId);
       if (item === undefined) return;
       session.promoteId = undefined;

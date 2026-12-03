@@ -88,7 +88,7 @@ async function context(steps: object[] = [firstTurn, finishPrompt], scenario: ob
     // 让 fake pi 处理此前写入的命令，再读 prompt 记录。
     await manager.refreshCommands(session.id);
   };
-  return { db, manager, sessionId: session.id, entry, snapshot, release, waitForPrompt, waitForDrain,
+  return { db, dir, manager, sessionId: session.id, entry, snapshot, release, waitForPrompt, waitForDrain,
     promptTexts: () => readPromptMessages(promptsFile) };
 }
 
@@ -389,4 +389,42 @@ it("队列图片出队前重新检查模型，切回视觉模型后可继续", a
   await manager.promoteQueued(sessionId, "user-c2");
   await waitForPrompt(2);
   expect(promptTexts()).toEqual(["先跑测试", "排队图片"]);
+});
+
+it.each(["closeSession", "abort"] as const)("出队查模型时 %s，重开后自动发送图片", async (close) => {
+  const visionState = {
+    model: { id: "vision", provider: "test", input: ["text", "image"] },
+  };
+  const { dir, manager, sessionId, entry, snapshot, release, waitForPrompt, promptTexts } = await context([
+    // 建会话和接受图片时先正常回复，只有实际出队前的第三次检查被挂起。
+    { match: "get_state" },
+    { match: "get_state", response: visionState },
+    { match: "get_state", response: visionState, responseGate: "capability" },
+    firstTurn, finishPrompt,
+  ], { callsFile: "calls.jsonl" });
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "排队图片", "c2", { images: [{ mimeType: "image/png", data: "AQID" }] });
+  const rebuilt = vi.fn();
+  const unsubscribe = manager.subscribe((event) => {
+    if (event.type === "view-rebuilt") rebuilt(event.sessionId);
+  });
+  try {
+    release("settle");
+    await vi.waitFor(() => expect(snapshot().state.status).not.toBe("running"));
+    await vi.waitFor(() => {
+      const calls = readFileSync(join(dir, "calls.jsonl"), "utf8").split("\n").filter(Boolean)
+        .map((line) => JSON.parse(line) as { method: string });
+      expect(calls.filter(({ method }) => method === "get_state")).toHaveLength(3);
+    });
+    expect(promptTexts()).toEqual(["先跑测试"]);
+    expect(entry("user-c2")?.queued).toBe(true);
+    await manager[close](sessionId);
+    expect(snapshot().state.error).toBeNull();
+    await waitForPrompt(2);
+    expect(rebuilt).toHaveBeenCalledWith(sessionId);
+    expect(promptTexts()).toEqual(["先跑测试", "排队图片"]);
+    expect(entry("user-c2")?.queued).toBeUndefined();
+  } finally {
+    unsubscribe();
+  }
 });
