@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { PiLine, RpcClient } from "../rpc/client.js";
 import type { AssistantEnd, ChatEntry, ChatEntryType, PiEntry } from "../../shared/session.js";
 import { selectBranch } from "../../shared/session.js";
-import { readAssistantContent, readAssistantEnd } from "./content.js";
+import { readAssistantContent, readAssistantEnd, readImageBlocks } from "./content.js";
 import { findToolEntry, warnToolConflict } from "./tools.js";
 
 /** pi `get_state` 中的当前模型（完整 Model 的子集）。 */
@@ -146,7 +146,15 @@ function messageToChat(entry: PiEntry): ChatEntry | null {
     : "assistant";
   if (type === "system" && message !== null && message.display === false) return null;
 
-  return chatEntry(entry.id, type, entryText(entry, message), message);
+  const chat = chatEntry(entry.id, type, entryText(entry, message), message);
+  if (type === "user") {
+    const images = readImageBlocks(message?.content ?? entryRecord(entry).content);
+    if (images.length > 0) {
+      chat.images = images;
+      chat.imageRef = entry.id;
+    }
+  }
+  return chat;
 }
 
 function customMessageToChat(entry: PiEntry): ChatEntry | null {
@@ -154,7 +162,13 @@ function customMessageToChat(entry: PiEntry): ChatEntry | null {
   const display = message?.display ?? entryRecord(entry).display;
   if (display !== true) return null;
   const content = message?.content ?? entryRecord(entry).content;
-  return { id: entry.id, type: "system", text: contentText(content) };
+  const chat: ChatEntry = { id: entry.id, type: "system", text: contentText(content) };
+  const images = readImageBlocks(content);
+  if (images.length > 0) {
+    chat.images = images;
+    chat.imageRef = entry.id;
+  }
+  return chat;
 }
 
 function entryToChat(entry: PiEntry): ChatEntry | null {
