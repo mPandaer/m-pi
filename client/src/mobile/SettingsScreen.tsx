@@ -5,10 +5,13 @@ import { fetchMagpieStatus, fetchNewSessionDefault } from "../core/api.js";
 import { signOut } from "../core/store/auth.js";
 import { modelKey } from "../core/ui/ModelList.js";
 import { ActionSheet } from "./ActionSheet.js";
+import type { TopLayerControl } from "./useTopLayer.js";
 
 export interface SettingsScreenProps {
   onBack(): void;
   onOpenMagpie(): void;
+  /** 手机壳的单一浮层状态：退出确认是设置页唯一的浮层。 */
+  topLayer: TopLayerControl;
 }
 
 const GROUP_LABEL = "px-4 pt-4 pb-1 text-[11px] text-[var(--mpi-muted)]";
@@ -20,10 +23,9 @@ const ROW_VALUE = "shrink-0 text-xs text-[var(--mpi-muted)]";
  * 手机端设置页：整屏替换会话屏，不是 sheet。
  * 三组：模型（模型与供应商 / 新会话默认模型）、账号（退出登录）、关于（版本）。
  */
-export function SettingsScreen({ onBack, onOpenMagpie }: SettingsScreenProps) {
+export function SettingsScreen({ onBack, onOpenMagpie, topLayer }: SettingsScreenProps) {
   const [magpie, setMagpie] = useState<MagpieStatus | undefined>(undefined);
   const [defaults, setDefaults] = useState<NewSessionDefaults | null | undefined>(undefined);
-  const [logoutOpen, setLogoutOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,7 +94,7 @@ export function SettingsScreen({ onBack, onOpenMagpie }: SettingsScreenProps) {
           <div className={GROUP}>
             <button
               type="button"
-              onClick={() => setLogoutOpen(true)}
+              onClick={() => topLayer.open({ kind: "logout" })}
               className={`${ROW} text-[var(--mpi-danger)] active:bg-[var(--mpi-hover)]`}
             >
               退出登录
@@ -113,7 +115,7 @@ export function SettingsScreen({ onBack, onOpenMagpie }: SettingsScreenProps) {
       </div>
 
       <ActionSheet
-        open={logoutOpen}
+        open={topLayer.layer.kind === "logout"}
         title="退出登录"
         // 危险项不是默认焦点：打开后长按 Enter 只会取消。
         initialFocus="cancel"
@@ -122,11 +124,11 @@ export function SettingsScreen({ onBack, onOpenMagpie }: SettingsScreenProps) {
           danger: true,
           description: "退出后需要重新输入口令才能继续使用 m-pi。正在运行的会话不会中断。",
           onSelect: () => {
-            setLogoutOpen(false);
+            topLayer.close();
             void signOut();
           },
         }]}
-        onClose={() => setLogoutOpen(false)}
+        onClose={topLayer.close}
       />
     </div>
   );

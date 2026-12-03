@@ -466,6 +466,24 @@ it("WebSocket 拒绝发送时 sendMessage 返回 false", () => {
   expect(socket.send).toHaveBeenCalledWith(expect.objectContaining({ type: "prompt" }));
 });
 
+it("连接打开但 WebSocket 拒绝发送时 sendExtensionResponse 返回 false", () => {
+  const socket = { ...fakeSocket([]), send: vi.fn(() => false) };
+  const store = createSessionStore({ createSocket: () => socket });
+  setStoreView(store, makeSnapshot());
+  store.setState({ connection: "open" });
+
+  // 连接状态是 open，但这一帧没写出去：报成功会让 sheet 误判已回答并关掉重试。
+  expect(store.getState().sendExtensionResponse("r1", { confirmed: true })).toBe(false);
+  expect(socket.send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "extensionResponse",
+    sessionId: "s1",
+    requestId: "r1",
+  }));
+
+  socket.send.mockReturnValue(true);
+  expect(store.getState().sendExtensionResponse("r1", { confirmed: true })).toBe(true);
+});
+
 it("连接未打开时 sendMessage 返回 false 且不发送", () => {
   const sent: ClientMessage[] = [];
   const store = createStore(sent);

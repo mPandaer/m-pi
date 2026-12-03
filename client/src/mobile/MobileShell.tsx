@@ -1,5 +1,4 @@
 import { useRef, useState } from "react";
-import type { SessionSummary } from "@shared/types.js";
 import type { SessionStatus } from "@shared/session.js";
 import { useCommandResults } from "../core/hooks/useCommandResults.js";
 import { useWorkspaceSession } from "../core/hooks/useWorkspaceSession.js";
@@ -8,11 +7,15 @@ import { useSessionStore } from "../core/store/session.js";
 import { ChatFeed } from "./ChatFeed.js";
 import { Composer } from "./Composer.js";
 import { Drawer } from "./Drawer.js";
+import { ExtensionSheet } from "./ExtensionSheet.js";
 import { MagpieScreen } from "./MagpieScreen.js";
 import { ModelSheet } from "./ModelSheet.js";
 import { SessionScreen } from "./SessionScreen.js";
 import { SettingsScreen } from "./SettingsScreen.js";
 import { SessionActions } from "./sheets/SessionActions.js";
+import { useTopLayer } from "./useTopLayer.js";
+
+type Screen = "sessions" | "settings" | "magpie";
 
 /**
  * 手机壳：一屏固定布局，高度跟随 `useAppHeight` 写进根元素的
@@ -33,6 +36,7 @@ export function MobileShell() {
   const reconnectSession = useSessionStore((state) => state.reconnectSession);
   const sendMessage = useSessionStore((state) => state.sendMessage);
   const runCommand = useSessionStore((state) => state.runCommand);
+  const sendExtensionResponse = useSessionStore((state) => state.sendExtensionResponse);
   const abort = useSessionStore((state) => state.abort);
   const connection = useSessionStore((state) => state.connection);
   const stopRequest = useSessionStore((state) => state.stopRequest);
@@ -40,10 +44,8 @@ export function MobileShell() {
   useWorkspaceSession(selectedSessionId);
 
   // 设置与 magpie 是整屏替换会话屏的两级视图，不是浮层。
-  const [screen, setScreen] = useState<"sessions" | "settings" | "magpie">("sessions");
+  const [screen, setScreen] = useState<Screen>("sessions");
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [actionsSession, setActionsSession] = useState<SessionSummary | null>(null);
-  const [modelSheetOpen, setModelSheetOpen] = useState(false);
   const [commandNotice, setCommandNotice] = useState<string | null>(null);
   const openerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -69,6 +71,20 @@ export function MobileShell() {
   const error = syncedView !== null ? syncedView.state.error : selectedSession?.lastError ?? null;
   const stopped = syncedView !== null
     && syncedView.entries.findLast((entry) => entry.type === "turn")?.turnState === "stopped";
+  const pendingExtensionCount = syncedView?.pendingExtensions.length ?? 0;
+  // 扩展 sheet 只在会话屏挂载；设置页看不到它，就不能拿它挡设置页的浮层。
+  const extensionOnTop = screen === "sessions" && pendingExtensionCount > 0;
+  const topLayer = useTopLayer(extensionOnTop);
+
+  /**
+   * 换屏的唯一入口：抽屉与浮层只属于当前屏，换屏前一律收起。
+   * 少了这一步，设置页打开的退出确认会在返回会话、再进设置时自己重新弹出。
+   */
+  function goToScreen(next: Screen): void {
+    setDrawerOpen(false);
+    topLayer.close();
+    setScreen(next);
+  }
 
   function closeDrawer(): void {
     // 先把焦点移出抽屉再收起：焦点还留在 aria-hidden 子树里时浏览器会拒绝隐藏。
@@ -79,12 +95,6 @@ export function MobileShell() {
   async function createSessionIn(projectPath: string): Promise<void> {
     await createSession(projectPath);
     closeDrawer();
-  }
-
-  function openSettings(): void {
-    // 抽屉随会话屏一起卸载，不用再把焦点还给它。
-    setDrawerOpen(false);
-    setScreen("settings");
   }
 
   return (
@@ -99,9 +109,13 @@ export function MobileShell() {
       }}
     >
       {screen === "settings" ? (
-        <SettingsScreen onBack={() => setScreen("sessions")} onOpenMagpie={() => setScreen("magpie")} />
+        <SettingsScreen
+          onBack={() => goToScreen("sessions")}
+          onOpenMagpie={() => goToScreen("magpie")}
+          topLayer={topLayer}
+        />
       ) : screen === "magpie" ? (
-        <MagpieScreen onBack={() => setScreen("settings")} />
+        <MagpieScreen onBack={() => goToScreen("settings")} />
       ) : (
         <>
           <SessionScreen
@@ -113,7 +127,7 @@ export function MobileShell() {
             onOpenDrawer={() => setDrawerOpen(true)}
             {...(selectedSession === undefined
               ? {}
-              : { onSessionActions: () => setActionsSession(selectedSession) })}
+              : { onSessionActions: () => topLayer.open({ kind: "session-actions", session: selectedSession }) })}
           >
             {selectedSession === undefined ? (
               <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-[var(--mpi-muted)]">
@@ -138,7 +152,7 @@ export function MobileShell() {
                   status={status}
                   onSend={sendMessage}
                   onRunCommand={runCommand}
-                  onOpenModel={() => setModelSheetOpen(true)}
+                  onOpenModel={() => topLayer.open({ kind: "model" })}
                   commandNotice={commandNotice}
                   onDismissCommandNotice={() => setCommandNotice(null)}
                   onStop={() => { abort(); }}
@@ -158,12 +172,21 @@ export function MobileShell() {
               closeDrawer();
             }}
             onCreateSessionIn={createSessionIn}
-            onOpenSettings={openSettings}
+            onOpenSettings={() => goToScreen("settings")}
+            topLayer={topLayer}
           />
-          <SessionActions session={actionsSession} onClose={() => setActionsSession(null)} />
-          {modelSheetOpen && syncedView !== null ? (
-            <ModelSheet sessionId={syncedView.sessionId} onClose={() => setModelSheetOpen(false)} />
+          <SessionActions
+            session={topLayer.layer.kind === "session-actions" ? topLayer.layer.session : null}
+            onClose={topLayer.close}
+          />
+          {topLayer.layer.kind === "model" && syncedView !== null ? (
+            <ModelSheet sessionId={syncedView.sessionId} onClose={topLayer.close} />
           ) : null}
+          <ExtensionSheet
+            requests={syncedView?.pendingExtensions ?? []}
+            onRespond={sendExtensionResponse}
+            connection={connection}
+          />
         </>
       )}
     </div>

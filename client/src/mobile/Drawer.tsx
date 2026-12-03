@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { isUnread, type Project, type SessionSummary } from "@shared/types.js";
+import { isUnread, type SessionSummary } from "@shared/types.js";
 import type { SessionStatus } from "@shared/session.js";
 import { SESSION_STATUS_DOT, SESSION_STATUS_LABEL, sessionStatus } from "../core/session-status.js";
 import { useCollapsedProjects } from "../core/hooks/useCollapsedProjects.js";
 import { useAppStore } from "../core/store/app.js";
 import { ProjectActions } from "./sheets/ProjectActions.js";
 import { ProjectPicker } from "./sheets/ProjectPicker.js";
-import { SessionActions } from "./sheets/SessionActions.js";
+import type { TopLayerControl } from "./useTopLayer.js";
 
 export interface DrawerProps {
   open: boolean;
@@ -16,13 +16,9 @@ export interface DrawerProps {
   onCreateSessionIn(path: string): Promise<void>;
   /** 进入设置页；抽屉由调用方随会话屏一起收起。 */
   onOpenSettings(): void;
+  /** 手机壳的单一浮层状态：抽屉里的动作表与项目列表都开在这一层上。 */
+  topLayer: TopLayerControl;
 }
-
-type SheetState =
-  | { kind: "session"; session: SessionSummary }
-  | { kind: "project"; project: Project }
-  | { kind: "picker" }
-  | null;
 
 function pad(value: number): string {
   return value.toString().padStart(2, "0");
@@ -47,14 +43,20 @@ function formatRelativeTime(iso: string): string {
  * 手机端抽屉：项目折叠组 + 两行会话 + 行尾 ⋯ 动作表 + 末尾「设置」+ 右下浮动「＋」。
  * 关闭时整块 `inert` + `aria-hidden`，只剩滑出动画占位；焦点由调用方还给 `☰`。
  */
-export function Drawer({ open, onClose, onSelectSession, onCreateSessionIn, onOpenSettings }: DrawerProps) {
+export function Drawer({
+  open,
+  onClose,
+  onSelectSession,
+  onCreateSessionIn,
+  onOpenSettings,
+  topLayer,
+}: DrawerProps) {
   const projects = useAppStore((state) => state.projects);
   const sessions = useAppStore((state) => state.sessions);
   const selectedSessionId = useAppStore((state) => state.selectedSessionId);
   const needsAction = useAppStore((state) => state.needsAction);
   const { collapsed, toggle } = useCollapsedProjects();
 
-  const [sheet, setSheet] = useState<SheetState>(null);
   const [error, setError] = useState<string | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -62,20 +64,13 @@ export function Drawer({ open, onClose, onSelectSession, onCreateSessionIn, onOp
     if (open) closeButtonRef.current?.focus();
   }, [open]);
 
-  function closeSheet(): void {
-    setSheet(null);
-  }
-
   function createSessionIn(path: string): void {
-    setSheet(null);
+    topLayer.close();
     setError(null);
     void onCreateSessionIn(path).catch((cause: unknown) => {
       setError(cause instanceof Error && cause.message ? cause.message : "新建会话失败");
     });
   }
-
-  const sessionSheet = sheet?.kind === "session" ? sheet.session : null;
-  const projectSheet = sheet?.kind === "project" ? sheet.project : null;
 
   return (
     <>
@@ -153,7 +148,7 @@ export function Drawer({ open, onClose, onSelectSession, onCreateSessionIn, onOp
                     <button
                       type="button"
                       aria-label={`项目操作：${project.name}`}
-                      onClick={() => setSheet({ kind: "project", project })}
+                      onClick={() => topLayer.open({ kind: "project-actions", project })}
                       className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]"
                     >
                       ⋯
@@ -169,7 +164,7 @@ export function Drawer({ open, onClose, onSelectSession, onCreateSessionIn, onOp
                           selected={session.id === selectedSessionId}
                           needsAction={needsAction[session.id] === true}
                           onSelect={onSelectSession}
-                          onOpenActions={(target) => setSheet({ kind: "session", session: target })}
+                          onOpenActions={(target) => topLayer.open({ kind: "session-actions", session: target })}
                         />
                       ))}
                     </ul>
@@ -195,24 +190,23 @@ export function Drawer({ open, onClose, onSelectSession, onCreateSessionIn, onOp
         <button
           type="button"
           aria-label="新建会话"
-          onClick={() => setSheet({ kind: "picker" })}
+          onClick={() => topLayer.open({ kind: "project-picker" })}
           className="absolute bottom-4 right-4 z-10 flex size-14 items-center justify-center rounded-full bg-[var(--mpi-action)] text-2xl leading-none text-white shadow-lg active:bg-[#3c68bf]"
         >
           ＋
         </button>
       </aside>
 
-      <SessionActions session={sessionSheet} onClose={closeSheet} />
       <ProjectActions
-        project={projectSheet}
-        onClose={closeSheet}
+        project={topLayer.layer.kind === "project-actions" ? topLayer.layer.project : null}
+        onClose={topLayer.close}
         onCreateSessionIn={onCreateSessionIn}
       />
       <ProjectPicker
-        open={sheet?.kind === "picker"}
+        open={topLayer.layer.kind === "project-picker"}
         projects={projects}
         onPick={createSessionIn}
-        onClose={closeSheet}
+        onClose={topLayer.close}
       />
     </>
   );

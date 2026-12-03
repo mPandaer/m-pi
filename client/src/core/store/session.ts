@@ -75,7 +75,7 @@ export interface SessionStore {
   promoteQueued(entryId: string): void;
   /** 返回 false 表示没有发送：未连接、视图未同步或已有待确认的停止。 */
   abort(): boolean;
-  /** 返回 false 表示连接未打开，回答没有发出。 */
+  /** 返回 false 表示回答没有发出：连接未打开，或底层 socket 拒绝发送。 */
   sendExtensionResponse(requestId: string, response: unknown): boolean;
   /** 拉取并共享模型状态；失败时 reject。 */
   loadModelState(sessionId: string): Promise<ModelState>;
@@ -1063,13 +1063,14 @@ export function createSessionStore(options: SessionStoreOptions = {}) {
         const view = get().visibleId === null ? null : get().views.get(get().visibleId!);
         if (view === null || view === undefined) return false;
         if (get().connection !== "open") return false;
-        getSocket().send({
+        // 连接状态是 open 不代表这一帧一定能写出去：把真实结果交给调用方，
+        // 让 sheet 在发送失败时不进入「已回答」禁用态。
+        return getSocket().send({
           type: "extensionResponse",
           sessionId: view.sessionId,
           requestId,
           response,
         });
-        return true;
       },
 
       async loadModelState(sessionId) {
