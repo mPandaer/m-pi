@@ -287,11 +287,15 @@ magpie 管理模型与供应商。m-pi 的设置页嵌入 magpie 界面，对 pi
 
 ### 升级前备份
 
-如果已有 `~/.pi/agent/models.json`，升级前先备份到只有服务账户能读的位置。若配置了 `PI_CODING_AGENT_DIR`，则备份该目录下的文件。文件可能含有明文 API key。原有供应商仍由 pi 读取，m-pi 不再写入或接管该文件。
+先确认 m-pi 启动的 pi 实际使用哪个 agent 目录。m-pi 配置中的 `piAgentDir` 优先于服务环境中的 `PI_CODING_AGENT_DIR`，两者都未设置时使用服务账户的 `~/.pi/agent`。升级前，将该目录下实际使用的 `models.json` 备份到只有服务账户能读的位置，因为文件可能含有明文 API key。
+
+将 magpie 中 pi agent 的配置目录也指向同一路径。magpie 首次改写 `models.json` 和 `settings.json` 前会在原目录保存已有文件的副本 `models.json.before-magpie` 和 `settings.json.before-magpie`。原有供应商仍由 pi 读取，m-pi 对模型配置只读。
+
+旧版的 `~/.local/state/m-pi/models-state.json` 和 `~/.local/state/m-pi/backups/` 会保留在磁盘上，新版不再读取。确认不再需要旧备份后，可以手动删除。
 
 ### 启动与配置
 
-安装 magpie 后，按下面的样例创建 `/etc/systemd/system/magpie.service`。用与 m-pi 相同的普通账户运行，以便 magpie 与 pi 使用同一个 agent 配置目录。替换账户、路径与 `MAGPIE_WEB_KEY` 占位值（至少 16 个字符），页面端口只绑定回环地址。
+安装 magpie 后，按下面的样例创建 `/etc/systemd/system/magpie.service`。用与 m-pi 相同的普通账户运行，以便 magpie 与 pi 使用同一个 agent 配置目录。替换账户、路径与 `MAGPIE_WEB_KEY` 占位值（至少 16 个字符，仅限英文字母、数字和 `. _ ~ -`），页面端口只绑定回环地址。
 
 ```ini
 [Unit]

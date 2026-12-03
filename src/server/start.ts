@@ -58,6 +58,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
   const manager = createSessionManager({ config, db, now });
   const magpieRuntime: MagpieRuntime = { proxyPort: null };
   let app: FastifyInstance | undefined;
+  let magpieProxy: MagpieProxy | undefined;
   try {
     // 服务重启不恢复会话：先落库中断标记，再接受请求。
     manager.markInterruptedOnStartup();
@@ -70,13 +71,7 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
       manager,
       magpieRuntime,
     });
-    await app.listen({ host: options.host ?? config.host, port: options.port ?? config.port });
-    console.info(JSON.stringify({ event: "pi.background_protection", enabled: config.protectBackgroundWork === true }));
-
-    const address = app.server.address();
-    if (!address || typeof address === "string") throw new Error("无法确定服务监听地址");
-
-    let magpieProxy: MagpieProxy | undefined;
+    // 首个主站文档就需要知道反代的监听结果，才能发出正确的 CSP。
     const proxyPort = magpieProxyPort(config);
     if (config.magpie && proxyPort !== null) {
       try {
@@ -92,6 +87,12 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
         console.warn(`[m-pi] magpie 反代无法监听端口 ${proxyPort}；m-pi 仍可正常使用`);
       }
     }
+
+    await app.listen({ host: options.host ?? config.host, port: options.port ?? config.port });
+    console.info(JSON.stringify({ event: "pi.background_protection", enabled: config.protectBackgroundWork === true }));
+
+    const address = app.server.address();
+    if (!address || typeof address === "string") throw new Error("无法确定服务监听地址");
 
     const startedApp = app;
     let closing: Promise<void> | undefined;
@@ -121,6 +122,11 @@ export async function startServer(options: StartOptions = {}): Promise<RunningSe
       },
     };
   } catch (error) {
+    try {
+      await magpieProxy?.close();
+    } catch {
+      // 保留原始启动错误。
+    }
     try {
       await manager.shutdown();
     } catch {

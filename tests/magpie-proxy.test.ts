@@ -1,11 +1,11 @@
-// 非 HTML 的上游响应体按信任边界原样透传，不检查或清理其中的密钥。
+// 反代以滑动窗口检查每种响应体，安全的非 HTML 响应仍逐字节透传。
 import {
   createServer, request, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server,
 } from "node:http";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createSessionToken, SESSION_COOKIE, SESSION_TTL_MS } from "../src/server/auth.js";
-import { pageCookieName, startMagpieProxy, type MagpieProxy } from "../src/server/magpie/proxy.js";
+import { MAX_HTML_BYTES, pageCookieName, startMagpieProxy, type MagpieProxy } from "../src/server/magpie/proxy.js";
 import { magpieThemeCss, THEME_PATH } from "../src/server/magpie/theme.js";
 
 const host = "127.0.0.1";
@@ -16,6 +16,8 @@ const sessionCookie = `${SESSION_COOKIE}=${createSessionToken(cookieSecret, now)
 const html = '<!doctype html><html><head><title>模型</title></head><body></body></html>';
 const binary = Buffer.from([0, 255, 128, 10, 13]);
 const css = "body { color: red }";
+const largeJson = Buffer.from(JSON.stringify({ models: "模型".repeat(34_000) }));
+const fixtureKey = 'test page"key\\value';
 
 type Reply = { status: number; headers: IncomingHttpHeaders; body: Buffer };
 
@@ -48,6 +50,7 @@ describe("startMagpieProxy", () => {
   let upstreamCookie: string;
   let stalled: ReturnType<typeof Promise.withResolvers<void>>;
   let stalledUpstreamClosed: ReturnType<typeof Promise.withResolvers<void>>;
+  let releaseKey: ReturnType<typeof Promise.withResolvers<void>>;
   let earlyUpstreamClosed: ReturnType<typeof Promise.withResolvers<void>>;
   const hits: { method?: string; url?: string; headers: IncomingHttpHeaders; body: Buffer }[] = [];
 
@@ -56,6 +59,7 @@ describe("startMagpieProxy", () => {
     stalled = Promise.withResolvers<void>();
     stalledUpstreamClosed = Promise.withResolvers<void>();
     earlyUpstreamClosed = Promise.withResolvers<void>();
+    releaseKey = Promise.withResolvers<void>();
     upstream = createServer(async (req, res) => {
       if (req.url === "/early-response") {
         req.socket.once("close", () => earlyUpstreamClosed.resolve());
@@ -77,6 +81,43 @@ describe("startMagpieProxy", () => {
           body = JSON.stringify({ origin: req.headers.origin });
           contentType = "application/json";
           break;
+        case "/echo-json":
+          body = JSON.stringify({ key: receivedKey });
+          contentType = "application/json";
+          break;
+        case "/echo-encoded":
+          body = encodeURIComponent(receivedKey!);
+          contentType = "text/plain";
+          break;
+        case "/echo-split":
+        case "/echo-after-headers": {
+          const fragment = receivedKey!.slice(0, 8);
+          res.once("close", () => stalledUpstreamClosed.resolve());
+          if (req.url === "/echo-after-headers") {
+            res.write(".".repeat(2 * pageKey.length));
+            await releaseKey.promise;
+            if (res.destroyed) return;
+          }
+          // 不提供 Content-Type，并将密钥拆到两个 HTTP 数据块。
+          res.write(fragment);
+          res.write(receivedKey!.slice(fragment.length));
+          if (req.url === "/echo-split") res.end();
+          return;
+        }
+        case "/large-json":
+          body = largeJson;
+          contentType = "application/json";
+          break;
+        case "/large-html": {
+          res.writeHead(200, { "content-type": "text/html" });
+          const chunk = Buffer.alloc(64 * 1024, "x");
+          // 写到 5 MiB 或等到反代断开，任一情况都不主动结束响应。
+          res.once("close", () => stalledUpstreamClosed.resolve());
+          for (let bytes = 0; bytes < 5 * 1024 * 1024 && !res.destroyed; bytes += chunk.length) {
+            res.write(chunk);
+          }
+          return;
+        }
         case "/echo-html":
           body = html.replace("</body>", `${receivedKey}</body>`);
           contentType = "text/html";
@@ -128,7 +169,7 @@ describe("startMagpieProxy", () => {
           stalled.resolve();
           return;
         case "/stall-after-headers":
-          res.writeHead(200, { "content-type": "application/octet-stream" }).write(binary);
+          res.writeHead(200, { "content-type": "application/octet-stream" }).write(Buffer.alloc(64));
           return;
         case "/binary":
           body = binary;
@@ -162,13 +203,14 @@ describe("startMagpieProxy", () => {
     await startProxy();
   });
 
-  async function startProxy(timeoutMs?: number): Promise<void> {
+  async function startProxy(timeoutMs?: number, key = pageKey): Promise<void> {
     await proxy?.close();
-    proxy = await startMagpieProxy({ pageUrl: upstreamOrigin, pageKey, port: 0, host, cookieSecret, now: () => now, timeoutMs });
+    proxy = await startMagpieProxy({ pageUrl: upstreamOrigin, pageKey: key, port: 0, host, cookieSecret, now: () => now, timeoutMs });
     port = proxy.port;
   }
 
   afterEach(async () => {
+    releaseKey.resolve();
     upstream?.closeAllConnections();
     await proxy?.close();
     proxy = undefined;
@@ -217,14 +259,60 @@ describe("startMagpieProxy", () => {
     expect(hits[1]?.headers.cookie).toBe(`${upstreamCookie}=browser-key`);
   });
 
-  it.each(["/echo-html", "/echo-location"])("阻断上游 %s 回显的页面密钥", async (path) => {
+  it.each(["/echo-html", "/echo-json", "/echo-split", "/echo-location"])("阻断上游 %s 回显的页面密钥", async (path) => {
     const res = await send(port, path, { headers: { cookie: sessionCookie } });
     expect(res.status).toBe(502);
-    expect(res.body.toString()).toContain("magpie 回显了页面密钥，已阻断");
+    expect(res.body.toString()).toContain(path === "/echo-location"
+      ? "magpie 回显了页面密钥，已阻断" : "magpie 返回了无法检查的页面响应，已阻断");
     expect(res.body.toString()).not.toContain(pageKey);
     expect(res.headers.location).toBeUndefined();
     expect(res.headers["set-cookie"]).toBeUndefined();
   });
+
+  it.each([
+    ["/echo-encoded", encodeURIComponent(fixtureKey)],
+    ["/echo-json", JSON.stringify(fixtureKey).slice(1, -1)],
+  ])("阻断上游 %s 的编码密钥", async (path, encodedKey) => {
+    // 直接启动反代，覆盖配置层不再接受的特殊字符。
+    await startProxy(undefined, fixtureKey);
+    const res = await send(port, path, { headers: { cookie: sessionCookie } });
+    expect(hits[0]?.headers.cookie).toBe(`${upstreamCookie}=${fixtureKey}`);
+    expect(res.status).toBe(502);
+    expect(res.body.toString()).toContain("magpie 返回了无法检查的页面响应，已阻断");
+    expect(res.body.toString()).not.toContain(encodedKey);
+  });
+
+  it("响应开始后发现密钥时断开两端，客户端未收到密钥片段", async () => {
+    const chunks: Buffer[] = [];
+    let status: number | undefined;
+    const reply = new Promise<void>((resolve, reject) => {
+      const req = request({ host, port, path: "/echo-after-headers", headers: { cookie: sessionCookie } }, (res) => {
+        status = res.statusCode;
+        res.on("data", (chunk: Buffer) => {
+          chunks.push(chunk);
+          releaseKey.resolve();
+        });
+        res.on("error", reject);
+        res.on("end", resolve);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    await Promise.all([expect(reply).rejects.toHaveProperty("code", "ECONNRESET"), stalledUpstreamClosed.promise]);
+    expect(status).toBe(200);
+    expect(Buffer.concat(chunks).toString()).toMatch(/^\.+$/);
+  }, 1_000);
+
+  it("超过 4 MiB 的 HTML 在上游结束前返回 502 并断开上游", async () => {
+    expect(MAX_HTML_BYTES).toBe(4_194_304);
+    const res = await send(port, "/large-html", {
+      headers: { cookie: sessionCookie }, signal: AbortSignal.timeout(2_000),
+    });
+    expect(res.status).toBe(502);
+    expect(res.body.toString()).toContain("magpie 页面过大，无法检查，已阻断");
+    expect(res.body.toString()).not.toContain(pageKey);
+    await stalledUpstreamClosed.promise;
+  }, 2_500);
 
   it("移除回显页面密钥的普通响应头，保留其他内容", async () => {
     const res = await send(port, "/echo-header", { headers: { cookie: sessionCookie } });
@@ -393,6 +481,7 @@ describe("startMagpieProxy", () => {
   it("JSON、CSS 和二进制响应保持字节与 Content-Length 不变", async () => {
     for (const [path, expected, contentType] of [
       ["/api/state", Buffer.from("{}"), "application/json"],
+      ["/large-json", largeJson, "application/json"],
       ["/style.css", Buffer.from(css), "text/css"],
       ["/binary", binary, "application/octet-stream"],
     ] as const) {

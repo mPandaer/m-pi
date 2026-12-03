@@ -24,6 +24,15 @@ describe("validateMagpie", () => {
   it("pageKey 短于 16 字符报错", () => {
     expect(() => validateMagpie({ ...ok, pageKey: "short" }, 8787)).toThrow(/pageKey/);
   });
+  it.each([";", " ", "\n"])("拒绝 pageKey 中不允许的字符 %j，且不回显字段值", (separator) => {
+    const pageKey = `${ok.pageKey}${separator}private`;
+    expect(() => validateMagpie({ ...ok, pageKey }, 8787)).toThrow(/magpie\.pageKey 至少需要 16/);
+    expect(() => validateMagpie({ ...ok, pageKey }, 8787)).not.toThrow(/private/);
+  });
+  it("接受规则允许的标点", () => {
+    const pageKey = `${ok.pageKey}._~-`;
+    expect(validateMagpie({ ...ok, pageKey }, 8787)?.pageKey).toBe(pageKey);
+  });
   it("pageUrl 非 http(s) 报错", () => {
     expect(() => validateMagpie({ ...ok, pageUrl: "ftp://127.0.0.1/" }, 8787)).toThrow(/pageUrl/);
   });
@@ -196,6 +205,18 @@ describe("runSetMagpie", () => {
     writeFileSync(configPath, before);
     await expect(runSetMagpie({ pageUrl, pageKey: "short", configPath })).rejects.toThrow(/pageKey/);
     expect(readFileSync(configPath, "utf8")).toBe(before);
+  });
+
+  it.each([";", " "])("CLI 拒绝 pageKey 中不允许的字符 %j，且不输出字段值", (separator) => {
+    const configPath = newConfigPath();
+    const invalidKey = `${pageKey}${separator}private`;
+    const result = spawnSync(process.execPath, ["--import", "tsx", cliPath, "set-magpie", "--page-url", pageUrl, "--page-key", invalidKey], {
+      encoding: "utf8", env: { ...process.env, M_PI_CONFIG: configPath },
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("magpie.pageKey 至少需要 16");
+    expect(result.stdout + result.stderr).not.toContain(invalidKey);
+    expect(existsSync(configPath)).toBe(false);
   });
 
   it("CLI 接受 --page-url 和 --page-key", () => {

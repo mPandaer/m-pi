@@ -515,10 +515,11 @@ app.post("/api/_e2e/magpie/stop", async () => {
   await fakeMagpie.close();
   return { stopped: true };
 });
-app.post("/api/_e2e/magpie/start", async () => {
+app.post<{ Body: { rotateKey?: boolean } }>("/api/_e2e/magpie/start", async (request) => {
   // 恢复原端口，避免改变已启动反代的上游地址与 cookie 名。
   await fakeMagpie.close();
-  fakeMagpie = await startFakeMagpie(fakeMagpie.port);
+  const pageKey = request.body?.rotateKey ? "updated-fake-magpie-page-key" : FAKE_MAGPIE_PAGE_KEY;
+  fakeMagpie = await startFakeMagpie(fakeMagpie.port, pageKey);
   return { started: true };
 });
 
@@ -590,7 +591,6 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   });
 }
 try {
-  const origin = await app.listen({ host: HOST, port: PORT });
   magpieProxy = await startMagpieProxy({
     pageUrl: magpie.pageUrl,
     pageKey: magpie.pageKey,
@@ -600,6 +600,7 @@ try {
     now: () => Date.now(),
   });
   magpieRuntime.proxyPort = magpieProxy.port;
+  const origin = await app.listen({ host: HOST, port: PORT });
   // 供外部工具读取；specs 直接使用固定路径。
   writeFileSync(join(tempDir, "project-path.txt"), `${PROJECT_PATH}\n`);
   process.stdout.write(`m-pi e2e server: ${origin} (project ${PROJECT_NAME})\n`);

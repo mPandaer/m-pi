@@ -147,6 +147,7 @@ export function AppShell() {
   const sendMessage = useSessionStore((state) => state.sendMessage);
   const abort = useSessionStore((state) => state.abort);
   const runCommand = useSessionStore((state) => state.runCommand);
+  const loadModelState = useSessionStore((state) => state.loadModelState);
   const reconnectSession = useSessionStore((state) => state.reconnectSession);
   const closeSession = useSessionStore((state) => state.closeSession);
   const commandResult = useSessionStore((state) => state.commandResult);
@@ -457,7 +458,13 @@ export function AppShell() {
   ].join(" ");
 
   if (pageView === "settings") {
-    return <SettingsShell onBack={() => setPageView("sessions")} />;
+    return <SettingsShell onBack={() => {
+      setPageView("sessions");
+      if (selectedSessionId !== null) {
+        // 刷新当前会话能提供的模型状态，新增模型仍需等 pi 重新读取配置。
+        void loadModelState(selectedSessionId).catch(() => {});
+      }
+    }} />;
   }
 
   return (

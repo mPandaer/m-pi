@@ -24,6 +24,7 @@ export function pageCookieName(pageUrl: string): string {
 }
 
 export const UPSTREAM_TIMEOUT_MS = 30_000;
+export const MAX_HTML_BYTES = 4_194_304;
 
 const HOP_BY_HOP = [
   "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection",
@@ -31,6 +32,13 @@ const HOP_BY_HOP = [
 ];
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const THEME_LINK = `<link rel="stylesheet" href="${THEME_PATH}">`;
+const UNINSPECTABLE = "magpie 返回了无法检查的页面响应，已阻断";
+
+function pageKeyForms(key: string): string[] {
+  const forms = [...new Set([key, encodeURIComponent(key), JSON.stringify(key).slice(1, -1)])];
+  // 若较短的形式已能命中，则无需再搜索包含它的较长形式。
+  return forms.filter((form) => !forms.some((other) => form !== other && form.includes(other)));
+}
 
 function endToEndHeaders(headers: IncomingMessage["headers"]): OutgoingHttpHeaders {
   const result = { ...headers };
@@ -63,63 +71,86 @@ function sendMessage(res: ServerResponse, status: number, title: string, hint = 
 }
 
 function relayResponse(
-  req: IncomingMessage, res: ServerResponse, upstream: IncomingMessage, pageKey: string,
+  req: IncomingMessage, res: ServerResponse, upstream: IncomingMessage, keyForms: string[], needles: Buffer[],
   rejectUpstream: (title: string) => void,
 ): void {
-  const reflectedKeyMessage = "magpie 回显了页面密钥，已阻断";
-  if (upstream.headers.location?.includes(pageKey)) {
-    rejectUpstream(reflectedKeyMessage);
+  const containsKey = (value: string) => keyForms.some((form) => value.includes(form));
+  const block = (title = UNINSPECTABLE) => {
+    rejectUpstream(title);
+    upstream.destroy();
+  };
+  if (upstream.headers.location && containsKey(upstream.headers.location)) {
+    block("magpie 回显了页面密钥，已阻断");
     return;
   }
   const headers: OutgoingHttpHeaders = {};
   for (const [name, value] of Object.entries(endToEndHeaders(upstream.headers))) {
     if (name === "set-cookie" && Array.isArray(value)) {
       const cookies = value.filter((cookie) =>
-        !cookie.split("=", 1)[0]?.trim().startsWith("magpie_web_") && !cookie.includes(pageKey));
+        !cookie.split("=", 1)[0]?.trim().startsWith("magpie_web_") && !containsKey(cookie));
       if (cookies.length) headers[name] = cookies;
-    } else if (value !== undefined && !(Array.isArray(value) ? value : [String(value)]).some((part) => part.includes(pageKey))) {
+    } else if (value !== undefined && !(Array.isArray(value) ? value : [String(value)]).some(containsKey)) {
       headers[name] = value;
     }
   }
 
   const status = upstream.statusCode ?? 502;
-  const mediaType = upstream.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase();
-  const bodyless = req.method === "HEAD" || status === 204 || status === 304;
-  if (mediaType === "text/html" && req.method === "HEAD") delete headers["content-length"];
-  // 密钥只注入请求 Cookie：信任 magpie 的非 HTML 响应体不回显它，原样透传。
-  // 防泄漏检查覆盖代理生成的页面、HTML 和响应头。只阻断无法检查的 HTML；
-  // 编码或部分 HTML 需要解压或重组才能检查，不在反代范围内。
-  if (mediaType !== "text/html" || bodyless) {
+  const isHtml = upstream.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() === "text/html";
+  if (isHtml && req.method === "HEAD") delete headers["content-length"];
+  if (req.method === "HEAD" || status === 204 || status === 304) {
     res.writeHead(status, headers);
     upstream.pipe(res);
     return;
   }
 
-  const uninspectableMessage = "magpie 返回了无法检查的页面响应，已阻断";
   const encoding = upstream.headers["content-encoding"]?.trim().toLowerCase();
   if (encoding !== undefined && encoding !== "identity") {
-    rejectUpstream(uninspectableMessage);
-    return;
-  }
-  if (status === 206) {
-    // 不发送部分响应的头；首个数据块即证明有响应体，空响应则保留原头。
-    upstream.once("data", () => rejectUpstream(uninspectableMessage));
-    upstream.once("end", () => {
-      if (!res.writableEnded && !res.destroyed) res.writeHead(status, headers).end();
-    });
+    block();
     return;
   }
 
   const chunks: Buffer[] = [];
-  upstream.on("data", (chunk: Buffer) => chunks.push(chunk));
+  let htmlBytes = 0;
+  const overlap = Math.max(...needles.map((needle) => needle.length)) - 1;
+  const hasKey = (buffer: Buffer) => needles.some((needle) => buffer.includes(needle));
+  let tail = Buffer.alloc(0);
+  let blocked = false;
+  upstream.on("data", (chunk: Buffer) => {
+    if (blocked || res.destroyed) return;
+    const window = tail.length ? Buffer.concat([tail, chunk]) : chunk;
+    // 检查每种响应体；保留窗口尾部，避免把跨块密钥的任何部分发给浏览器。
+    const tooLarge = isHtml && (htmlBytes += chunk.length) > MAX_HTML_BYTES;
+    if (tooLarge || (isHtml && status === 206) || hasKey(window)) {
+      blocked = true;
+      block(tooLarge ? "magpie 页面过大，无法检查，已阻断" : UNINSPECTABLE);
+      return;
+    }
+    const safeBytes = Math.max(0, window.length - overlap);
+    tail = Buffer.from(window.subarray(safeBytes));
+    if (isHtml) {
+      chunks.push(chunk);
+    } else if (safeBytes > 0) {
+      if (!res.headersSent) res.writeHead(status, headers);
+      if (!res.write(window.subarray(0, safeBytes))) {
+        upstream.pause();
+        res.once("drain", () => upstream.resume());
+      }
+    }
+  });
   upstream.on("end", () => {
-    const body = Buffer.concat(chunks);
+    if (blocked || res.destroyed || res.writableEnded) return;
+    if (!isHtml || status === 206) {
+      if (!res.headersSent) res.writeHead(status, headers);
+      res.end(tail);
+      return;
+    }
+    const body = Buffer.concat(chunks, htmlBytes);
     // latin1 保证字符偏移等于字节偏移，仅插入 ASCII 链接，不转码原页面。
     const headEnd = /<\/head>/i.exec(body.toString("latin1"))?.index;
     const rewritten = headEnd === undefined ? body
       : Buffer.concat([body.subarray(0, headEnd), Buffer.from(THEME_LINK), body.subarray(headEnd)]);
-    if (rewritten.toString("latin1").includes(pageKey) || rewritten.includes(pageKey)) {
-      rejectUpstream(reflectedKeyMessage);
+    if (hasKey(rewritten) || containsKey(rewritten.toString("latin1"))) {
+      block();
       return;
     }
     if (headEnd !== undefined) delete headers.etag;
@@ -133,6 +164,8 @@ export async function startMagpieProxy(options: MagpieProxyOptions): Promise<Mag
   const magpieCookie = pageCookieName(options.pageUrl);
   const makeRequest = upstream.protocol === "https:" ? httpsRequest : httpRequest;
   const timeoutMs = options.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
+  const keyForms = pageKeyForms(options.pageKey);
+  const needles = keyForms.map((form) => Buffer.from(form));
   const cancelUpstreamRequests = new Set<() => void>();
   const server = createServer((req, res) => {
     if (!verifySessionToken(options.cookieSecret, cookieValue(req.headers.cookie, SESSION_COOKIE), options.now())) {
@@ -224,7 +257,7 @@ export async function startMagpieProxy(options: MagpieProxyOptions): Promise<Mag
     const fail = () => { if (!responseDone) rejectUpstream(offline, startHint); };
     outgoing.once("response", (incoming) => {
       incoming.once("error", fail);
-      relayResponse(req, res, incoming, options.pageKey, rejectUpstream);
+      relayResponse(req, res, incoming, keyForms, needles, rejectUpstream);
       incoming.once("end", () => finishResponse());
     });
     outgoing.on("error", fail);

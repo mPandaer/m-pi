@@ -22,7 +22,7 @@ export function SettingsShell({ onBack }: SettingsShellProps) {
   return (
     <div
       data-testid="settings-shell"
-      className={`flex h-[var(--mpi-app-height,100dvh)] max-w-full overflow-hidden bg-[var(--mpi-canvas)] text-[var(--mpi-text)] ${narrow ? "flex-col" : ""}`}
+      className={`flex h-[var(--mpi-app-height,100dvh)] max-w-full overflow-hidden bg-[var(--mpi-canvas)] text-[var(--mpi-text)] ${narrow ? "flex-col pb-[max(0px,env(safe-area-inset-bottom,0px))]" : ""}`}
     >
       {narrow ? (
         <header className="flex shrink-0 items-center gap-3 border-b border-[var(--mpi-border)] bg-[var(--mpi-sidebar)] px-3 text-[var(--mpi-strong)]">

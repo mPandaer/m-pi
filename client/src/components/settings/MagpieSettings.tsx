@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import type { MagpieStatus } from "@shared/magpie.js";
 import { fetchMagpieStatus } from "../../lib/api.js";
 
+const MIGRATION_DISMISSED_KEY = "m-pi.magpieMigrationDismissed";
+
 const ACTION = "inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-md px-2 text-sm transition enabled:hover:bg-[var(--mpi-hover)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)] disabled:opacity-50";
 
 export function MagpieSettings({ narrow }: { narrow: boolean }) {
@@ -12,6 +14,13 @@ export function MagpieSettings({ narrow }: { narrow: boolean }) {
   }>({ status: undefined, reloadToken: 0, refreshError: null });
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [migrationDismissed, setMigrationDismissed] = useState(() => {
+    try {
+      return localStorage.getItem(MIGRATION_DISMISSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -45,6 +54,15 @@ export function MagpieSettings({ narrow }: { narrow: boolean }) {
     setAttempt((previous) => previous + 1);
   }
 
+  function dismissMigration(): void {
+    setMigrationDismissed(true);
+    try {
+      localStorage.setItem(MIGRATION_DISMISSED_KEY, "1");
+    } catch {
+      // 存储不可用时，本次仍可关闭提示。
+    }
+  }
+
   const embedUrl = status?.configured ? status.embedUrl : undefined;
   const online = status?.pageReachable === true;
   const initialFailure = status === undefined && refreshError !== null;
@@ -76,6 +94,19 @@ export function MagpieSettings({ narrow }: { narrow: boolean }) {
                 <path d="M13.5 6a5.8 5.8 0 1 0 .2 3.5M13.5 2.5V6H10" />
               </svg>
             </button>
+            {embedUrl && (
+              <button
+                type="button"
+                aria-label="重新加载 magpie 页面"
+                title="重新加载 magpie 页面"
+                className={`${ACTION} min-w-11 text-[var(--mpi-muted)]`}
+                onClick={() => setResult((previous) => ({ ...previous, reloadToken: previous.reloadToken + 1 }))}
+              >
+                <svg data-icon="reload-page" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M8 13.5H2.5v-11h11V6M2.5 5.5h11m0 2v3h-3m3 0a2.75 2.75 0 1 0 .15 2.75" />
+                </svg>
+              </button>
+            )}
           </div>
         </div>
         {embedUrl && (
@@ -113,15 +144,25 @@ export function MagpieSettings({ narrow }: { narrow: boolean }) {
           </button>
         </div>
       )}
-      {status && status.foreignProviders > 0 && (
+      {status?.configured && (
         <p className="shrink-0 border-b border-[var(--mpi-border)] px-3 py-2 text-xs text-[var(--mpi-muted)]">
-          原有 {status.foreignProviders} 个供应商仍在 models.json 里（pi 继续可用）；要修改它们，在 magpie 里重建，或直接编辑该文件。
+          新模型会在新会话或重连后出现在模型选择器中。运行中的 pi 不会重新读取 models.json。
         </p>
+      )}
+      {status && status.foreignProviders > 0 && !migrationDismissed && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--mpi-border)] px-3 text-xs text-[var(--mpi-muted)]">
+          <p className="min-w-0 flex-1 py-2">
+            原有 {status.foreignProviders} 个供应商仍在 models.json 里（pi 继续可用）；要修改它们，在 magpie 里重建，或直接编辑该文件。
+          </p>
+          <button type="button" aria-label="关闭供应商迁移提示" className={`${ACTION} min-w-11`} onClick={dismissMigration}>
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
       )}
       {status?.configured === false && (
         <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 text-sm">
           <h2 className="font-semibold text-[var(--mpi-strong)]">magpie 尚未配置</h2>
-          <p>设置至少 16 位的页面密钥，再启动 magpie：</p>
+          <p>设置至少 16 个字符的页面密钥（英文字母、数字或 . _ ~ -），再启动 magpie：</p>
           <pre className="wrap-anywhere rounded-md bg-[var(--mpi-surface)] p-2 text-xs whitespace-pre-wrap">
             <code>{"export MAGPIE_WEB_KEY='<替换为实际密钥>'\nmagpie serve --web=127.0.0.1:3430"}</code>
           </pre>

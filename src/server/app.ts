@@ -6,7 +6,7 @@ import { SESSION_COOKIE, verifySessionToken } from "./auth.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db.js";
 import { HttpError, sendError } from "./http-errors.js";
-import { magpiePublicOrigin, magpieRequestHostname, type MagpieRuntime } from "./magpie/status.js";
+import { embedEligibility, type MagpieRuntime } from "./magpie/status.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerFsRoutes } from "./routes/fs.js";
 import { registerMagpieRoutes } from "./routes/magpie.js";
@@ -97,16 +97,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.addHook("onSend", async (request, reply, payload) => {
     const contentType = reply.getHeader("content-type");
     if (typeof contentType === "string" && contentType.startsWith("text/html")) {
-      const { magpie } = deps.config;
-      const proxyPort = deps.magpieRuntime?.proxyPort;
-      const frameSources = new Set<string>();
-      if (magpie && typeof proxyPort === "number") {
-        const hostname = magpieRequestHostname(request.headers.host ?? "");
-        if (hostname) frameSources.add(`http://${hostname}:${proxyPort}`);
-        const publicOrigin = magpiePublicOrigin(magpie.publicOrigin);
-        if (publicOrigin) frameSources.add(publicOrigin.origin);
-      }
-      const frameSrc = frameSources.size > 0 ? `; frame-src ${[...frameSources].join(" ")}` : "";
+      const embedding = embedEligibility(deps.config, request.headers.host ?? "", deps.magpieRuntime?.proxyPort ?? null);
+      const frameSrc = embedding.eligible ? `; frame-src ${embedding.origin}` : "";
       reply.header("content-security-policy", CONTENT_SECURITY_POLICY + frameSrc);
     }
     reply.header("x-content-type-options", "nosniff");

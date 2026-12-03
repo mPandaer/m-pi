@@ -95,15 +95,25 @@ it("startServer 在监听前标记中断，关闭时先结束 manager 再关 app
   expect(calls.events).toEqual(["mark", "shutdown", "app-close"]);
 });
 
-it("启动失败时仍关闭 manager", async () => {
+it("主站绑定失败时仍关闭 manager 并释放反代端口", async () => {
   calls.events.length = 0;
   const { configPath, env } = await makeConfig();
+  const available = createServer();
+  await new Promise<void>((resolve) => available.listen(0, "127.0.0.1", resolve));
+  const proxyPort = (available.address() as AddressInfo).port;
+  await new Promise<void>((resolve, reject) => available.close((error) => error ? reject(error) : resolve()));
+  saveConfig(configPath, { magpie: { pageUrl: "http://127.0.0.1:3430", pageKey: "fake-magpie-page-key", proxyPort } });
   const blocker = createServer();
   await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
   const port = (blocker.address() as AddressInfo).port;
   try {
     await expect(startServer({ configPath, env, host: "127.0.0.1", port })).rejects.toThrow();
     expect(calls.events).toEqual(["mark", "shutdown"]);
+    await new Promise<void>((resolve, reject) => {
+      available.once("error", reject);
+      available.listen(proxyPort, "0.0.0.0", resolve);
+    });
+    await new Promise<void>((resolve, reject) => available.close((error) => error ? reject(error) : resolve()));
   } finally {
     await new Promise<void>((resolve, reject) => blocker.close((error) => error ? reject(error) : resolve()));
   }

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { buildMagpieStatus } from "../../src/server/magpie/status.js";
+import { defaultConfig } from "../../src/server/config.js";
 import type { MagpieStatus } from "../../src/shared/magpie.js";
 import { SettingsShell } from "../../client/src/components/settings/SettingsShell.js";
 
@@ -36,6 +38,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  localStorage.removeItem("m-pi.magpieMigrationDismissed");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -65,6 +68,7 @@ it("显示 magpie iframe、常驻回调提示、版本、状态和原有供应�
   expect(screen.getByRole("heading", { name: "模型与供应商" })).toBeInTheDocument();
   expect(screen.getByText("magpie 0.1.5447")).toBeInTheDocument();
   expect(screen.getByRole("img", { name: "magpie 在线" })).toBeInTheDocument();
+  expect(screen.getByText(/新模型会在新会话或重连后出现在模型选择器中/)).toBeInTheDocument();
   expect(screen.getByText(/原有 2 个供应商仍在 models\.json 里/)).toBeInTheDocument();
   const open = screen.getByRole("link", { name: OPEN_IN_NEW_TAB });
   expect(open).toHaveAttribute("href", ONLINE.embedUrl);
@@ -76,9 +80,35 @@ it("显示 magpie iframe、常驻回调提示、版本、状态和原有供应�
   });
 });
 
+it("关闭迁移提示后，重新进入设置不再显示", async () => {
+  const status = { ...ONLINE, foreignProviders: 2 };
+  const migration = /原有 2 个供应商仍在 models\.json 里/;
+  respondWith(status);
+  const firstVisit = render(<SettingsShell onBack={vi.fn()} />);
+  expect(await screen.findByText(migration)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "关闭供应商迁移提示" }));
+  expect(screen.queryByText(migration)).not.toBeInTheDocument();
+  expect(localStorage.getItem("m-pi.magpieMigrationDismissed")).toBe("1");
+  firstVisit.unmount();
+  respondWith(status);
+  render(<SettingsShell onBack={vi.fn()} />);
+  await screen.findByTitle(FRAME_TITLE);
+  expect(screen.queryByText(migration)).not.toBeInTheDocument();
+});
+
 it("HTTPS 部署没有 embedUrl 时只显示 notice，不提供 iframe 或新标签页入口", async () => {
   const notice = "HTTPS 部署暂不支持嵌入 magpie。";
-  respondWith({ ...ONLINE, embedUrl: undefined, notice });
+  respondWith(buildMagpieStatus({
+    config: {
+      ...defaultConfig({ HOME: "/tmp" }),
+      secureCookie: true,
+      magpie: { pageUrl: "http://127.0.0.1:3430", pageKey: "fake-magpie-page-key" },
+    },
+    runtime: { proxyPort: 8788 },
+    probe: ONLINE,
+    requestHost: "m-pi.example:8787",
+    foreignProviders: 0,
+  }));
   render(<SettingsShell onBack={vi.fn()} />);
 
   expect(await screen.findByText(notice)).toHaveAttribute("role", "status");
@@ -95,11 +125,28 @@ it("窄屏保留返回会话入口，新标签页动作只显示有无障碍名�
 
   const frame = await screen.findByTitle(FRAME_TITLE);
   expect(frame).toHaveClass("min-h-0", "w-full", "flex-1", "border-0");
+  expect(screen.getByTestId("settings-shell")).toHaveClass("pb-[max(0px,env(safe-area-inset-bottom,0px))]");
   expect(screen.getByRole("link", { name: OPEN_IN_NEW_TAB })).toHaveTextContent(/^↗$/);
   expect(screen.getByRole("button", { name: "刷新 magpie 状态" })).toHaveClass("min-w-11", "min-h-11");
   expect(screen.queryByText(/原有 \d+ 个供应商/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "← 返回会话" }));
   expect(onBack).toHaveBeenCalledOnce();
+});
+
+it("magpie 在线时也可以手动重新加载 iframe", async () => {
+  respondWith(ONLINE);
+  render(<SettingsShell onBack={vi.fn()} />);
+
+  const frame = await screen.findByTitle(FRAME_TITLE);
+  expect(frame).toHaveAttribute("data-reload-token", "1");
+  const reload = screen.getByRole("button", { name: "重新加载 magpie 页面" });
+  expect(reload).toHaveClass("min-w-11", "min-h-11");
+  fireEvent.click(reload);
+  const reloaded = screen.getByTitle(FRAME_TITLE);
+  expect(reloaded).toHaveAttribute("src", ONLINE.embedUrl);
+  expect(reloaded).toHaveAttribute("data-reload-token", "2");
+  expect(reloaded).not.toBe(frame);
+  expect(globalThis.fetch).toHaveBeenCalledOnce();
 });
 
 it("magpie 恢复时重载同一 URL 的 iframe，普通状态刷新保留 iframe", async () => {

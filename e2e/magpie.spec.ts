@@ -4,9 +4,9 @@ import { FAKE_MAGPIE_PAGE_KEY } from "./helpers/fake-magpie.js";
 import { ensureProject, login, newSession } from "./helpers/workspace.js";
 
 async function proxyUrl(request: APIRequestContext): Promise<string> {
-  // Playwright 会先探测主端口；等反代也监听后再打开页面，保证首个 HTML 带 CSP。
-  await expect.poll(async () => (await request.get("/__e2e/magpie-proxy")).status()).toBe(200);
-  const { proxyPort } = await (await request.get("/__e2e/magpie-proxy")).json() as { proxyPort: number };
+  const response = await request.get("/__e2e/magpie-proxy");
+  await expect(response).toBeOK();
+  const { proxyPort } = await response.json() as { proxyPort: number };
   return `http://127.0.0.1:${proxyPort}`;
 }
 
@@ -67,6 +67,27 @@ test("不带登录 cookie 直接访问 magpie 反代返回 401", async ({ reques
   expect(response.status()).toBe(401);
 });
 
+test("配置的 pageKey 与上游不符时明确提示密钥被拒绝", async ({ page, request }) => {
+  const proxy = await proxyUrl(request);
+  await login(page);
+  const headers = { origin: new URL(page.url()).origin };
+  try {
+    // 上游轮换密钥，m-pi 启动时配置的密钥继续用于探测和反代。
+    await expect(await page.request.post("/api/_e2e/magpie/start", { headers, data: { rotateKey: true } })).toBeOK();
+    const [frame] = await Promise.all([
+      page.waitForResponse(`${proxy}/?theme=dark`),
+      openSettings(page),
+    ]);
+    expect(frame.status()).toBe(401);
+    await expect(magpieFrame(page).getByRole("heading", { name: "假 magpie 拒绝了页面密钥" })).toBeVisible();
+    const notice = page.getByRole("status").filter({ hasText: "magpie 页面拒绝了反代使用的密钥" });
+    await expect(notice).toHaveText("magpie 页面拒绝了反代使用的密钥；MAGPIE_WEB_KEY 可能已变更，请与 magpie 的启动参数核对。");
+    await expect(page.getByText("magpie 未运行", { exact: false })).toHaveCount(0);
+  } finally {
+    await expect(await page.request.post("/api/_e2e/magpie/start", { headers })).toBeOK();
+  }
+});
+
 test("magpie 停止后设置页显示离线，仍可新建会话", async ({ page, request }) => {
   const proxy = await proxyUrl(request);
   await login(page);
@@ -84,14 +105,34 @@ test("magpie 停止后设置页显示离线，仍可新建会话", async ({ page
     await page.getByRole("button", { name: "← 返回会话", exact: true }).click();
     await ensureProject(page);
     await newSession(page);
+    await page.getByTestId("composer-model").click();
+    const picker = page.getByRole("dialog", { name: "模型与思考级别" });
+    await picker.getByRole("button", { name: /^模型 / }).click();
+    const models = picker.getByRole("listbox", { name: "模型" });
+    await expect(models.getByRole("option", { name: /anthropic\/claude-sonnet-4/ })).toBeVisible();
+    await expect(models.getByRole("option")).toHaveCount(3);
   } finally {
     // 用例失败时同样恢复上游，让后续用例可以独立运行。
     await expect(await page.request.post("/api/_e2e/magpie/start", { headers })).toBeOK();
   }
 });
 
-test("390×844 设置页能返回会话，页面无横向溢出", async ({ page, request }) => {
-  await proxyUrl(request);
+test("从设置返回时刷新所选会话的模型状态", async ({ page }) => {
+  await login(page);
+  await ensureProject(page);
+  await newSession(page);
+  const id = await page.evaluate(() => localStorage.getItem("m-pi.selectedSessionId"));
+  expect(id).not.toBeNull();
+  await openSettings(page);
+  await expect(page.getByText(/新模型会在新会话或重连后出现在模型选择器中/)).toBeVisible();
+  const [state] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === `/api/sessions/${id}/model-state`),
+    page.getByRole("button", { name: "← 返回会话", exact: true }).click(),
+  ]);
+  expect(state.status()).toBe(200);
+});
+
+test("390×844 设置页能返回会话，页面无横向溢出", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page);
   await page.getByRole("button", { name: "打开项目列表" }).click();

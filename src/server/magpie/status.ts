@@ -85,13 +85,13 @@ export async function probeMagpie(cfg: MagpieConfig, fetchImpl: typeof fetch = f
   };
 }
 
-export function magpieRequestHostname(host: string): string | undefined {
+function magpieRequestHostname(host: string): string | undefined {
   // Host 必须是纯主机地址，不能把通配符或 CSP 分隔符拼进响应头。
   if (!/^(?:[a-z\d._-]+|\[[\da-f:.]+\])(?::\d+)?$/i.test(host)) return undefined;
   return URL.parse(`http://${host}`)?.hostname;
 }
 
-export function magpiePublicOrigin(publicOrigin: string | undefined): URL | null {
+function magpiePublicOrigin(publicOrigin: string | undefined): URL | null {
   if (publicOrigin === undefined) return null;
   const url = URL.parse(publicOrigin);
   if (!url || (url.protocol !== "http:" && url.protocol !== "https:") || !magpieRequestHostname(url.host)) return null;
@@ -106,6 +106,27 @@ function isOlderVersion(version: string): boolean {
     if (actual !== verified) return actual < verified;
   }
   return match[4] === "-";
+}
+
+export function embedEligibility(config: ConfigFile, requestHost: string, proxyPort: number | null):
+  { eligible: true; origin: string } | { eligible: false; notice?: string } {
+  if (!config.magpie) return { eligible: false };
+  if (config.secureCookie) {
+    return { eligible: false, notice: "HTTPS 部署暂不支持嵌入 magpie。" };
+  }
+  const hostname = magpieRequestHostname(requestHost);
+  if (!hostname) {
+    return { eligible: false, notice: "请求的 Host 无效，无法确定 magpie 反代地址。" };
+  }
+  const publicOrigin = magpiePublicOrigin(config.magpie.publicOrigin);
+  if (config.magpie.publicOrigin !== undefined && publicOrigin?.hostname !== hostname) {
+    return { eligible: false, notice: "magpie 的 publicOrigin 与访问 m-pi 的地址必须是同一主机。" };
+  }
+  if (hostname.startsWith("[") && !publicOrigin) {
+    return { eligible: false, notice: "magpie 反代仅监听 IPv4；使用 IPv6 访问时，请配置可访问的 publicOrigin。" };
+  }
+  if (proxyPort === null) return { eligible: false };
+  return { eligible: true, origin: publicOrigin?.origin ?? `http://${hostname}:${proxyPort}` };
 }
 
 export function buildMagpieStatus(input: {
@@ -130,19 +151,9 @@ export function buildMagpieStatus(input: {
   }
 
   const notices: string[] = [];
-  const hostname = magpieRequestHostname(requestHost);
-  const publicOrigin = magpiePublicOrigin(config.magpie.publicOrigin);
-  if (config.secureCookie) {
-    notices.push("HTTPS 部署暂不支持嵌入 magpie。");
-  } else if (config.magpie.publicOrigin !== undefined && publicOrigin?.hostname !== hostname) {
-    notices.push("magpie 的 publicOrigin 与访问 m-pi 的地址必须是同一主机。");
-  } else if (!hostname) {
-    notices.push("请求的 Host 无效，无法确定 magpie 反代地址。");
-  } else if (hostname.startsWith("[") && config.magpie.publicOrigin === undefined) {
-    notices.push("magpie 反代仅监听 IPv4；使用 IPv6 访问时，请配置可访问的 publicOrigin。");
-  } else if (proxyPort !== null) {
-    status.embedUrl = `${publicOrigin?.origin ?? `http://${hostname}:${proxyPort}`}/?theme=dark`;
-  }
+  const embedding = embedEligibility(config, requestHost, proxyPort);
+  if (embedding.eligible) status.embedUrl = `${embedding.origin}/?theme=dark`;
+  else if (embedding.notice) notices.push(embedding.notice);
   if (!status.proxyListening) notices.push("magpie 反代未监听；请检查反代端口和启动日志。");
   if (!status.pageReachable) {
     notices.push(probe?.pageKeyRejected

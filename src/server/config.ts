@@ -179,8 +179,8 @@ function validateMagpieConfig(raw: unknown, mainPort: number, path: string): Mag
   if (!isLoopbackOrPrivateHost(page.url.hostname)) {
     throw invalid(path, "magpie.pageUrl 必须使用回环或私网主机");
   }
-  if (typeof raw.pageKey !== "string" || raw.pageKey.length < 16) {
-    throw invalid(path, "magpie.pageKey 必须是至少 16 字符的字符串");
+  if (typeof raw.pageKey !== "string" || !/^[A-Za-z0-9._~-]{16,}$/.test(raw.pageKey)) {
+    throw invalid(path, "magpie.pageKey 至少需要 16 个字符，且只能包含英文字母、数字或 . _ ~ -");
   }
   const gatewayUrl = raw.gatewayUrl === undefined ? "http://127.0.0.1:3425"
     : magpieHttpUrl(raw.gatewayUrl, "magpie.gatewayUrl", path).value;

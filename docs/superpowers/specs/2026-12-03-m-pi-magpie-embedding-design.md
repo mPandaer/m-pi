@@ -137,12 +137,12 @@ m-pi 只负责宿主：一个反代、一条只读状态、一个 iframe、一�
 | 字段 | 必填 | 说明 |
 |---|---|---|
 | `pageUrl` | 是 | magpie 的页面地址，只能是回环或私网 http(s)；服务端用它做上游 |
-| `pageKey` | 是 | `MAGPIE_WEB_KEY` 的值；≥16 字符；**只存在服务端** |
+| `pageKey` | 是 | `MAGPIE_WEB_KEY` 的值；匹配 `^[A-Za-z0-9._~-]{16,}$`；**只存在服务端** |
 | `gatewayUrl` | 否 | 默认 `http://127.0.0.1:3425`；用于状态探测 |
 | `proxyPort` | 否 | 默认主端口 + 1；反代监听端口 |
 | `publicOrigin` | 否 | 浏览器访问反代用的 scheme + host + port；缺省时按请求的 `Host` 推导。**host 必须与访问 m-pi 的 host 相同**（见下） |
 
-校验规则（`config.ts`）：URL 可解析且 scheme 为 http(s)；`pageKey` 长度 ≥16；`proxyPort` 1–65535 且不等于主端口；`magpie` 缺省或为 `null` 时视为「未配置」，全部功能降级。
+校验规则（`config.ts`）：URL 可解析且 scheme 为 http(s)；`pageKey` 匹配 `^[A-Za-z0-9._~-]{16,}$`；`proxyPort` 1–65535 且不等于主端口；`magpie` 缺省或为 `null` 时视为「未配置」，全部功能降级。
 
 **`publicOrigin` 只允许换 scheme 与端口，不允许换主机名。** 反代复用 m-pi 的 `m_pi_session` cookie，它是 `HttpOnly`、无 `Domain`、`SameSite=Lax`：
 
@@ -178,10 +178,10 @@ m-pi 只负责宿主：一个反代、一条只读状态、一个 iframe、一�
    - 补 `Cookie: magpie_web_<upstreamPort>=<pageKey>`（浏览器已有就不覆盖）；
    - 去掉 `Accept-Encoding`，避免要解压才能注入 HTML。
 3. **响应**：
-   - `text/html`：缓冲后注入两段——`<link rel="stylesheet" href="/__mpi/theme.css">` 放在 `</head>` 前；
-     重算 `content-length`。
-   - 其他：原样流式回传。
-4. **本地路由**：`GET /__mpi/theme.css` 返回由 m-pi 生成的变量映射（见 §8.3）；`GET /__mpi/health` 返回 `ok`。
+   - 所有响应体流式检查页面密钥的原文、URL 编码和 JSON 转义形式。命中时，若尚未发送响应头则返回通用 502，否则断开客户端和上游。不转发无法直接检查的压缩响应体。
+   - `text/html` 最多缓冲 4 MiB。将 `<link rel="stylesheet" href="/__mpi/theme.css">` 放在 `</head>` 前，重算 `content-length`。超过上限返回 502。
+   - 其他响应检查通过后逐字节透传。
+4. **本地路由**：`GET /__mpi/theme.css` 返回由 m-pi 生成的变量映射（见 §8.3）。有意省略 `GET /__mpi/health`，状态层直接探测上游。
 5. **错误**：上游不可达 → 502 页面，写明「magpie 未运行」与启动命令；上游返回 401/403 → 透传，但页面顶部由 m-pi 的前端另外提示 key 可能过期。
 6. **生命周期**：绑定失败（端口被占、权限不足）**不能让 m-pi 启动失败**——记录一条诊断、关闭反代、`GET /api/magpie` 返回 `notice`，pi 与会话照常工作。配置在启动时读一次，所以改 `magpie` 段需要重启 m-pi，设置页要写明这一点。
 
@@ -198,8 +198,8 @@ m-pi 只负责宿主：一个反代、一条只读状态、一个 iframe、一�
 
 映射表（m-pi 变量 → magpie 变量）：`canvas`→`--bg`、`surface`→`--card`、`sidebar`→`--card-2`、
 `raised`→`--pill`、`hover`→`--pill-hover`、`border`→`--line`、`strong`→`--fg`、`text`→`--fg-2`、
-`muted`→`--muted`、`focus`→`--accent`、`selected`→`--sel`/`--accent-soft`。另外对齐 `--font`/`--code`
-与焦点环。iframe 的 `src` 带 `?theme=dark`，保证浏览器是浅色主题时也是深色。
+`muted`→`--muted`、`focus`→`--accent`、`selected`→`--sel`/`--accent-soft`。另外对齐 `--font`/`--code`。
+主题仅映射变量，有意省略独立的焦点环规则。iframe 的 `src` 带 `?theme=dark`，保证浏览器是浅色主题时也是深色。
 
 ### 8.4 状态接口（`GET /api/magpie`）
 
@@ -246,10 +246,10 @@ export interface MagpieStatus {
 
 - 未配置：不渲染 iframe，显示一段说明 + 配置示例（含 `magpie serve --web`、`MAGPIE_WEB_KEY`、改完要重启 m-pi）。
 - 已配置但不可达：显示 `notice` 与重试按钮，保留 iframe（它会显示反代的 502 页面）。
-- `notice` 为「HTTPS 部署暂不支持」时：不渲染 iframe，只给说明与「在新标签页打开」链接。
+- `notice` 为「HTTPS 部署暂不支持」时：不渲染 iframe，只显示说明。没有可用的 `embedUrl` 时隐藏「在新标签页打开」。
 - OAuth 提示条常驻在 iframe 上方（用户要求：点登录之前就能看到），桌面与手机同一位置。
-- 头部常驻「在新标签页打开」：既是 OAuth 弹窗被浏览器拦时的退路（§11.2），也是 tunnels 场景下用户自己排查 `embedUrl` 的入口（§8.1.1）。手机上缩成一个图标按钮，保留无障碍名。
-- **不做浏览器侧的健康检测**（那要把 `connect-src` 放宽到反代源并给反代加 CORS）；iframe 打不开时给一行「打不开？直接打开 ↗」，不做自动判断。
+- 有 `embedUrl` 时在头部显示「在新标签页打开」：既是 OAuth 弹窗被浏览器拦时的退路（§11.2），也是 tunnels 场景下用户自己排查 `embedUrl` 的入口（§8.1.1）。手机上缩成一个图标按钮，保留无障碍名。
+- **不做浏览器侧的健康检测**（那要把 `connect-src` 放宽到反代源并给反代加 CORS）。状态从不可达恢复时自动重载 iframe，头部也可手动「重新加载 magpie 页面」。
 - 加载失败不阻塞设置页的其它内容；`iframe` 不设 `sandbox`（magpie 需要弹窗做 OAuth）。
 
 ### 8.6 CSP 与 iframe
@@ -261,9 +261,8 @@ export interface MagpieStatus {
 frame-src http://<hostname>:<proxyPort>
 ```
 
-- `hostname` 取请求 `Host` 去掉端口；配置了 `publicOrigin` 时以它为准（并同时允许两者）。
-- 未配置 magpie 时不放开（保持 `default-src 'self'`）。
-- 加一条单测：响应头里出现预期 origin，且不出现通配。
+- CSP 与状态接口共用嵌入资格判定，反代先于主站绑定。没有可用的 `embedUrl` 时保持 `default-src 'self'`。
+- `hostname` 取请求 `Host` 去掉端口。配置同主机的 `publicOrigin` 时只允许该 origin，CSP 不使用通配。
 
 ### 8.7 删除与保留
 
@@ -299,8 +298,8 @@ frame-src http://<hostname>:<proxyPort>
 旧版 m-pi 往 `models.json` 写过 `providers.<id>`（含明文 `apiKey` 与 `models[]`）。改造后：
 
 - **这些条目不会丢**。magpie 只编辑自己那一段（`theirsKept(path, "providers.magpie", …)`，见上游 `internal/agent/agents.go:841-863`），首次写盘前还会把 `models.json`/`settings.json` 拷成 `.before-magpie`。所以旧条目继续留在文件里，pi 照常能用，模型选择器里仍然看得到。
-- **m-pi 不再能改它们**。设置页里给一条一次性说明：「原有 N 个供应商仍在 models.json 里（pi 继续可用）；要修改它们，在 magpie 里重建，或直接编辑该文件」。统计 N 的方式：只读解析 `models.json`，数 `providers` 里除 `magpie` 以外的条目。
-- 部署文档写一句：升级前可手动备份 `~/.pi/agent/models.json`（magpie 的 `.before-magpie` 也能充当这个备份）。
+- **m-pi 不再能改它们**。设置页显示可关闭的说明，关闭后在当前浏览器中记住：「原有 N 个供应商仍在 models.json 里（pi 继续可用）；要修改它们，在 magpie 里重建，或直接编辑该文件」。统计 N 的方式：只读解析 `models.json`，数 `providers` 里除 `magpie` 以外的条目。
+- 部署文档写一句：升级前可手动备份 pi 实际使用的 `models.json`（magpie 的 `.before-magpie` 也能充当这个备份）。
 
 ## 9. 测试与验收
 
@@ -365,7 +364,7 @@ frame-src http://<hostname>:<proxyPort>
    保留不清理（里面可能有用户配置的历史副本），在部署文档里说明可以手动删除。
 5. **安全边界变化**：能登录 m-pi 的人能改 magpie 的全部供应商与密钥。这是「一个地方配置」的必然结果，
    写进 `docs/deploy.md` 的安全说明；反代端口不要在没有 m-pi 认证的情况下另外暴露。
-6. **配置刷新不即时（已实测）**：pi 在进程启动时构建模型注册表，运行中的进程不会重读 `models.json`。实测：先启动 `pi --mode rpc`，在它运行期间往 `models.json` 加一个自定义供应商，再调 `get_available_models`，新供应商不出现。所以验收口径是「**新会话或重连后**出现」，而不是「立刻」。缓解：从设置页返回时刷新一次 `model-state`（已经就能看到旧清单），并在新加供应商后在设置页写一句「新模型在新会话中生效」；不做自动重启会话。
+6. **配置刷新不即时（已实测）**：pi 在进程启动时构建模型注册表，运行中的进程不会重读 `models.json`。实测：先启动 `pi --mode rpc`，在它运行期间往 `models.json` 加一个自定义供应商，再调 `get_available_models`，新供应商不出现。所以验收口径是「**新会话或重连后**出现」，而不是「立刻」。缓解：从设置页返回时刷新一次 `model-state`，设置页持续提示「新模型会在新会话或重连后出现在模型选择器中」；不做自动重启会话。
 
 ## 12. 实施顺序（供写 plan 参考）
 

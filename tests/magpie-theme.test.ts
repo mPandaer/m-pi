@@ -16,6 +16,12 @@ describe("magpieThemeCss", () => {
   });
   it("不使用 !important，也不写选择器结构之外的规则", () => {
     expect(css).not.toContain("!important");
+    const source = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const blocks = source.match(/^\s*:root\[data-theme="dark"\]\s*\{([^{}]*)\}\s*@media \(prefers-color-scheme: dark\)\s*\{\s*:root:not\(\[data-theme="light"\]\)\s*\{([^{}]*)\}\s*\}\s*$/);
+    expect(blocks).not.toBeNull();
+    for (const declarations of blocks!.slice(1)) {
+      expect(declarations).toMatch(/^(?:\s*--[\w-]+:\s*[^;]+;)+\s*$/);
+    }
   });
   it("THEME_PATH 是反代上的本地路径", () => {
     expect(THEME_PATH).toBe("/__mpi/theme.css");
