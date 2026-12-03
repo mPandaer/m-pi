@@ -164,26 +164,6 @@ it("折叠项目组后刷新仍保持折叠", async () => {
   expect(screen.getByRole("button", { name: "a" })).toHaveAttribute("aria-expanded", "false");
 });
 
-it("窄屏默认收起侧栏，可打开覆盖层，聊天仍可用", async () => {
-  setViewport(375);
-  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: "s1" });
-  setVisibleView(makeSnapshot());
-  useSessionStore.setState({ connection: "open" });
-
-  render(<AppShell />);
-
-  const sidebar = screen.getByTestId("sidebar");
-  expect(sidebar).toHaveAttribute("aria-hidden", "true");
-  expect(screen.getByRole("textbox", { name: "输入消息" })).toBeInTheDocument();
-
-  fireEvent.click(screen.getByRole("button", { name: "打开项目列表" }));
-  expect(sidebar).toHaveAttribute("aria-hidden", "false");
-
-  // 从抽屉里选择会话后自动收起。
-  fireEvent.click(within(sidebar).getByRole("button", { name: /任务/ }));
-  expect(sidebar).toHaveAttribute("aria-hidden", "true");
-});
-
 it("标签页被接管时不再播报子代理，仍保留对话", async () => {
   useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: "s1" });
   const snapshot = makeSnapshot({ entries: [{ id: "msg", type: "user", text: "已缓存的对话" }] });
@@ -202,25 +182,6 @@ it("标签页被接管时不再播报子代理，仍保留对话", async () => {
   expect(announcement()).not.toBeInTheDocument();
   expect(screen.getByText("已缓存的对话")).toBeInTheDocument();
   expect(useSessionStore.getState().views.get("s1")?.state.subagents).toEqual(snapshot.state.subagents);
-});
-
-it("窄屏从抽屉选中首个会话后把焦点还给会话头的抽屉按钮", async () => {
-  setViewport(375);
-  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION] });
-  render(<AppShell />);
-
-  expect(await screen.findByText("添加项目或新建会话")).toBeInTheDocument();
-  const sidebar = screen.getByTestId("sidebar");
-  const emptyStateOpener = screen.getByRole("button", { name: "打开项目列表" });
-  fireEvent.click(emptyStateOpener);
-  expect(sidebar).toHaveAttribute("aria-hidden", "false");
-
-  fireEvent.click(within(sidebar).getByRole("button", { name: /任务/ }));
-
-  expect(sidebar).toHaveAttribute("aria-hidden", "true");
-  expect(emptyStateOpener).not.toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "任务" })).toBeInTheDocument();
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "打开项目列表" }));
 });
 
 it("没有选中会话时显示“添加项目或新建会话”空态并可打开添加项目", async () => {
@@ -420,21 +381,6 @@ it.each(["header", "sidebar"])("%s 关闭进程等待结果期间保留乐观行
   expect(useAppStore.getState().optimisticIds).toEqual([SESSION.id]);
   expect(useAppStore.getState().sessions.map((session) => session.id)).toEqual([SESSION.id]);
   expect(useAppStore.getState().selectedSessionId).toBe(SESSION.id);
-});
-
-it("窄屏会话头只在最新一轮已停止时显示已停止", async () => {
-  setViewport(390);
-  useAppStore.setState({ projects: [PROJECT], sessions: [SESSION], selectedSessionId: SESSION.id });
-  const stopped = { id: "turn-1", type: "turn", text: "", turnState: "stopped" } as const;
-  const completed = { ...stopped, id: "turn-2", turnState: "completed" } as const;
-  useSessionStore.setState({ modelStates: new Map([[SESSION.id, { models: [], current: null, thinkingLevels: [], currentThinkingLevel: null }]]) });
-  setVisibleView(makeSnapshot({ entries: [stopped] }));
-  render(<AppShell />);
-  const header = screen.getByRole("heading", { name: SESSION.title }).parentElement!;
-  expect(within(header).getByText("已停止")).toBeInTheDocument();
-
-  act(() => setVisibleView(makeSnapshot({ entries: [stopped, completed] })));
-  expect(within(header).queryByText("已停止")).not.toBeInTheDocument();
 });
 
 it("选中会话时接入会话头、聊天、命令与模型选择器", async () => {

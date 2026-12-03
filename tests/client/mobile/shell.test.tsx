@@ -37,6 +37,8 @@ class SilentWebSocket {
   close(): void {}
 }
 
+const originalInnerWidth = window.innerWidth;
+
 function setViewport(width: number): void {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
 }
@@ -71,6 +73,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // 选壳只看 innerWidth，不还原会让后续用例按上一个用例的宽度跑。
+  setViewport(originalInnerWidth);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -81,10 +85,12 @@ it("手机壳跟随可视视口高度，并渲染标题与状态", () => {
   const shell = screen.getByTestId("mobile-shell");
   // jsdom 会把 var() 回退解析成像素值，所以按声明值断言壳高度。
   expect(shell.style.height).toBe("var(--mpi-app-height, 100dvh)");
-  expect(shell).toHaveClass("fixed", "inset-0", "overflow-hidden");
+  expect(shell.style.top).toBe("var(--mpi-app-top, 0px)");
+  expect(shell.style.paddingBottom).toBe("env(safe-area-inset-bottom, 0px)");
+  expect(shell).toHaveClass("fixed", "inset-0", "overflow-hidden", "mpi-workspace");
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("m-pi");
-  expect(screen.getByRole("button", { name: "打开项目列表" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "会话操作" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "打开项目列表" })).toHaveClass("h-11", "w-11");
+  expect(screen.getByRole("button", { name: "会话操作" })).toHaveClass("h-11", "w-11");
 });
 
 it("顶栏按会话状态显示运行中与出错", () => {
@@ -143,7 +149,30 @@ it("顶栏按钮调用抽屉与会话动作回调", () => {
   expect(onSessionActions).toHaveBeenCalledOnce();
 });
 
-it("按窗口宽度选壳：390 用手机壳，1024 不用", () => {
+it("顶栏在最新一轮已停止时显示已停止", () => {
+  useAppStore.setState({ sessions: [SESSION], selectedSessionId: "s1" });
+  setVisibleView({
+    sessionId: "s1",
+    revision: 1,
+    state: {
+      status: "completed-read",
+      title: "任务",
+      lastActivityAt: "2026-01-02T00:00:00.000Z",
+      lastCompletedAt: "2026-01-02T00:00:00.000Z",
+      lastReadAt: "2026-01-02T00:00:00.000Z",
+      error: null,
+      needsAction: false,
+    },
+    entries: [{ id: "turn-1", type: "turn", text: "", turnState: "stopped" }],
+    pendingExtensions: [],
+    commands: [],
+  });
+  render(<MobileShell />);
+
+  expect(screen.getByText("已停止")).toBeInTheDocument();
+});
+
+it("按窗口宽度选壳：390 用手机壳，1024 用桌面壳", () => {
   setViewport(390);
   const mobile = render(<App />);
   expect(screen.getByTestId("mobile-shell")).toBeInTheDocument();
@@ -152,4 +181,6 @@ it("按窗口宽度选壳：390 用手机壳，1024 不用", () => {
   setViewport(1024);
   render(<App />);
   expect(screen.queryByTestId("mobile-shell")).toBeNull();
+  // 桌面壳专有 landmark：只断言“不是手机壳”证明不了选到了桌面布局。
+  expect(screen.getByTestId("sidebar")).toBeInTheDocument();
 });

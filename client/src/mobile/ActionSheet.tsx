@@ -1,0 +1,122 @@
+import { useEffect, useRef } from "react";
+
+export interface ActionSheetItem {
+  label: string;
+  /** 第二行说明，例如项目路径。 */
+  description?: string;
+  /** 破坏性操作：红色文字。 */
+  danger?: boolean;
+  onSelect(): void;
+}
+
+export interface ActionSheetProps {
+  open: boolean;
+  title: string;
+  items: readonly ActionSheetItem[];
+  onClose(): void;
+}
+
+/**
+ * 底部动作表：标题 + 条目 + 底部「取消」。遮罩、Esc 与取消都能关闭。
+ * 打开时焦点进入第一个条目，Tab/Shift+Tab 在表内循环（`aria-modal` 不能只是声明），
+ * 关闭后焦点回到打开它的元素（手机上没有键盘时靠这一条找回位置）。
+ */
+export function ActionSheet({ open, title, items, onClose }: ActionSheetProps) {
+  const restoreFocus = useRef<HTMLElement | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
+  useEffect(() => {
+    if (!open) return;
+    restoreFocus.current = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+
+    const buttons = (): HTMLButtonElement[] => {
+      const sheet = sheetRef.current;
+      return sheet === null ? [] : Array.from(sheet.querySelectorAll("button"));
+    };
+    buttons()[0]?.focus();
+
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const list = buttons();
+      const first = list[0];
+      const last = list[list.length - 1];
+      if (first === undefined || last === undefined) return;
+      const active = document.activeElement;
+      const inside = active instanceof HTMLButtonElement && list.includes(active);
+      if (event.shiftKey && (active === first || !inside)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !inside)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      const target = restoreFocus.current;
+      restoreFocus.current = null;
+      if (target !== null && target.isConnected) target.focus();
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  return (
+    <>
+      <div
+        data-testid="action-sheet-backdrop"
+        aria-hidden="true"
+        onClick={onClose}
+        className="absolute inset-0 z-[49] bg-black/60"
+      />
+      <div
+        ref={sheetRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="absolute inset-x-0 bottom-0 z-50 flex max-h-[84%] flex-col rounded-t-2xl border-t border-[var(--mpi-border)] bg-[var(--mpi-surface)]"
+      >
+        <div aria-hidden="true" className="mx-auto my-2 h-1 w-9 shrink-0 rounded-full bg-[#55585e]" />
+        <h2 className="shrink-0 px-4 pb-2 text-sm font-semibold text-[var(--mpi-strong)]">{title}</h2>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {items.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              onClick={item.onSelect}
+              className={`flex min-h-12 w-full flex-col items-start justify-center border-t border-[var(--mpi-border)] px-4 py-3 text-left text-[15px] active:bg-[var(--mpi-hover)] ${
+                item.danger === true ? "text-[var(--mpi-danger)]" : "text-[var(--mpi-strong)]"
+              }`}
+            >
+              <span>{item.label}</span>
+              {item.description === undefined ? null : (
+                <span className="mt-0.5 text-xs text-[var(--mpi-muted)]">{item.description}</span>
+              )}
+            </button>
+          ))}
+        </div>
+        <div className="shrink-0 border-t border-[var(--mpi-border)] p-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-12 w-full rounded-lg border border-[var(--mpi-border)] bg-[var(--mpi-canvas)] text-[15px] text-[var(--mpi-strong)] active:bg-[var(--mpi-hover)]"
+          >
+            取消
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}

@@ -1,13 +1,17 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import type { SessionStatus } from "@shared/session.js";
 
 export interface SessionScreenProps {
   title: string;
   status: SessionStatus;
+  /** 最新一轮已停止；运行时忽略。 */
+  stopped?: boolean;
   /** 会话异常退出的原因；非空时顶栏显示“出错”。 */
   error?: string | null;
   onOpenDrawer?(): void;
   onSessionActions?(): void;
+  /** 抽屉关闭后把焦点还给 `☰`。 */
+  drawerOpenerRef?: RefObject<HTMLButtonElement | null>;
   children?: ReactNode;
 }
 
@@ -15,9 +19,11 @@ export interface SessionScreenProps {
 export function SessionScreen({
   title,
   status,
+  stopped = false,
   error = null,
   onOpenDrawer,
   onSessionActions,
+  drawerOpenerRef,
   children,
 }: SessionScreenProps) {
   return (
@@ -25,6 +31,7 @@ export function SessionScreen({
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--mpi-border)] px-2">
         <button
           type="button"
+          ref={drawerOpenerRef}
           aria-label="打开项目列表"
           onClick={onOpenDrawer}
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-lg text-[var(--mpi-text)] transition active:bg-[var(--mpi-hover)]"
@@ -39,6 +46,8 @@ export function SessionScreen({
         ) : null}
         {error !== null && error !== "" ? (
           <span className="shrink-0 text-xs text-[var(--mpi-danger)]">出错</span>
+        ) : stopped ? (
+          <span className="shrink-0 text-xs text-[var(--mpi-muted)]">已停止</span>
         ) : null}
         <button
           type="button"

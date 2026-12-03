@@ -9,7 +9,8 @@ export async function login(page: Page): Promise<void> {
   await page.goto("/");
   await page.getByLabel("口令").fill(PASSWORD);
   await page.getByRole("button", { name: "登录" }).click();
-  await expect(page.getByTestId("sidebar")).toBeAttached();
+  // 桌面壳有 sidebar，手机壳有 mobile-shell；两套壳共用这一条登录等待。
+  await expect(page.getByTestId("sidebar").or(page.getByTestId("mobile-shell"))).toBeVisible();
 }
 
 /** 项目在多次测试间共享，已存在时只等待它出现在左栏。 */

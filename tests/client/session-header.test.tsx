@@ -7,24 +7,9 @@ const base = {
   title: "移动端固定壳",
   projectPath: "/home/lwh/agent-work/m-pi",
   status: "running" as const,
-  onOpenDrawer: () => undefined,
 };
 
-it("窄屏渲染成一行：有 ☰、标题、状态短词，没有路径行", () => {
-  render(<SessionHeader {...base} narrow />);
-  expect(screen.getByRole("button", { name: "打开项目列表" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { level: 1, name: "移动端固定壳" })).toBeInTheDocument();
-  expect(screen.getByText("运行中")).toBeInTheDocument();
-  expect(screen.queryByText("/home/lwh/agent-work/m-pi")).toBeNull();
-});
-
-it("窄屏把路径放进 ⋯ 菜单", () => {
-  render(<SessionHeader {...base} narrow />);
-  fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
-  expect(screen.getByRole("menu").textContent).toContain("/home/lwh/agent-work/m-pi");
-});
-
-it("桌面仍显示路径与完整状态，不出现 ☰", () => {
+it("桌面显示路径与完整状态，不出现 ☰", () => {
   render(<SessionHeader {...base} />);
   expect(screen.getByText("/home/lwh/agent-work/m-pi")).toBeInTheDocument();
   expect(screen.getByText("运行中")).toBeInTheDocument();

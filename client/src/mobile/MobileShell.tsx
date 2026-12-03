@@ -1,19 +1,32 @@
+import { useRef, useState } from "react";
+import type { SessionSummary } from "@shared/types.js";
 import type { SessionStatus } from "@shared/session.js";
+import { useWorkspaceSession } from "../core/hooks/useWorkspaceSession.js";
 import { useAppStore } from "../core/store/app.js";
 import { useSessionStore } from "../core/store/session.js";
+import { Drawer } from "./Drawer.js";
 import { SessionScreen } from "./SessionScreen.js";
+import { SessionActions } from "./sheets/SessionActions.js";
 
 /**
  * 手机壳：一屏固定布局，高度跟随 `useAppHeight` 写进根元素的
  * `--mpi-app-height`，软键盘弹出时整壳收缩而不是把输入区顶出屏幕。
- * 标题暂固定为 `m-pi`；会话数据、抽屉与动作表由后续任务接入。
+ * 顶栏、抽屉与动作表在这里接线；对话流与输入区由后续任务填充。
  */
 export function MobileShell() {
   const sessions = useAppStore((state) => state.sessions);
   const selectedSessionId = useAppStore((state) => state.selectedSessionId);
+  const selectSession = useAppStore((state) => state.selectSession);
+  const createSession = useAppStore((state) => state.createSession);
   const view = useSessionStore((state) =>
     state.visibleId === null ? null : state.views.get(state.visibleId) ?? null,
   );
+
+  useWorkspaceSession(selectedSessionId);
+
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [actionsSession, setActionsSession] = useState<SessionSummary | null>(null);
+  const openerRef = useRef<HTMLButtonElement | null>(null);
 
   const selectedSession = selectedSessionId === null
     ? undefined
@@ -26,17 +39,52 @@ export function MobileShell() {
     ? syncedView.state.status
     : selectedSession?.running === true ? "running" : "completed-read";
   const error = syncedView !== null ? syncedView.state.error : selectedSession?.lastError ?? null;
+  const stopped = syncedView !== null
+    && syncedView.entries.findLast((entry) => entry.type === "turn")?.turnState === "stopped";
+
+  function closeDrawer(): void {
+    // 先把焦点移出抽屉再收起：焦点还留在 aria-hidden 子树里时浏览器会拒绝隐藏。
+    openerRef.current?.focus();
+    setDrawerOpen(false);
+  }
+
+  async function createSessionIn(projectPath: string): Promise<void> {
+    await createSession(projectPath);
+    closeDrawer();
+  }
 
   return (
     <div
       data-testid="mobile-shell"
-      className="fixed inset-0 overflow-hidden bg-[var(--mpi-canvas)] text-[var(--mpi-text)]"
+      className="mpi-workspace fixed inset-0 overflow-hidden bg-[var(--mpi-canvas)] text-[var(--mpi-text)]"
       style={{
+        top: "var(--mpi-app-top, 0px)",
+        bottom: "auto",
         height: "var(--mpi-app-height, 100dvh)",
         paddingBottom: "env(safe-area-inset-bottom, 0px)",
       }}
     >
-      <SessionScreen title="m-pi" status={status} error={error} />
+      <SessionScreen
+        title={selectedSession?.title ?? "m-pi"}
+        status={status}
+        stopped={stopped}
+        error={error}
+        drawerOpenerRef={openerRef}
+        onOpenDrawer={() => setDrawerOpen(true)}
+        {...(selectedSession === undefined
+          ? {}
+          : { onSessionActions: () => setActionsSession(selectedSession) })}
+      />
+      <Drawer
+        open={drawerOpen}
+        onClose={closeDrawer}
+        onSelectSession={(id) => {
+          selectSession(id);
+          closeDrawer();
+        }}
+        onCreateSessionIn={createSessionIn}
+      />
+      <SessionActions session={actionsSession} onClose={() => setActionsSession(null)} />
     </div>
   );
 }

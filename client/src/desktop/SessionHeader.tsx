@@ -3,13 +3,12 @@ import type { SessionStatus } from "@shared/session.js";
 import type { StopStatus } from "../core/store/session.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import type { ModelAnchor } from "./ModelPicker.js";
-import { SESSION_STATUS_LABEL } from "./SessionRow.js";
+import { SESSION_STATUS_LABEL } from "../core/session-status.js";
 
 export interface SessionHeaderProps {
   title: string;
   projectPath: string;
   status: SessionStatus;
-  stopped?: boolean;
   /** 会话异常退出时由快照携带；非空且不在运行时显示“重新连接”。 */
   error?: string | null;
   /** 打开模型与思考级别选择器；参数为按钮的视口位置。 */
@@ -24,10 +23,6 @@ export interface SessionHeaderProps {
   onCloseProcess?(): void;
   onRemove?(): void;
   onExport?(): void;
-  narrow?: boolean;
-  onOpenDrawer?(): void;
-  drawerOpenerRef?: React.RefObject<HTMLButtonElement | null>;
-  drawerExpanded?: boolean;
 }
 
 type PendingAction = "rename" | "close" | "remove";
@@ -36,7 +31,6 @@ export function SessionHeader({
   title,
   projectPath,
   status,
-  stopped = false,
   error = null,
   onOpenModel,
   stopStatus = null,
@@ -47,10 +41,6 @@ export function SessionHeader({
   onCloseProcess,
   onRemove,
   onExport,
-  narrow = false,
-  onOpenDrawer,
-  drawerOpenerRef,
-  drawerExpanded = false,
 }: SessionHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [pending, setPending] = useState<PendingAction | null>(null);
@@ -86,10 +76,6 @@ export function SessionHeader({
     else if (action === "close") onCloseProcess?.();
     else if (action === "remove") onRemove?.();
   }
-
-  const menuPath = narrow === true ? (
-    <div className="break-all px-3 py-1.5 text-xs text-[var(--mpi-muted)]">{projectPath}</div>
-  ) : null;
 
   const actions = (
     <div className="relative flex shrink-0 items-center gap-2">
@@ -149,7 +135,6 @@ export function SessionHeader({
           onMouseDown={(event) => event.stopPropagation()}
           className="absolute right-0 top-full z-40 mt-1 min-w-32 rounded-md border border-[var(--mpi-border)] bg-[var(--mpi-surface)] py-1 text-sm shadow-xl"
         >
-          {menuPath}
           <button
             type="button"
             role="menuitem"
@@ -222,34 +207,6 @@ export function SessionHeader({
       ) : null}
     </>
   );
-
-  if (narrow === true) {
-    return (
-      <div className="flex items-center gap-2 border-b border-[var(--mpi-border)] px-3 py-2">
-        {onOpenDrawer === undefined ? null : (
-          <button
-            type="button"
-            ref={drawerOpenerRef}
-            aria-label="打开项目列表"
-            aria-expanded={drawerExpanded}
-            onClick={onOpenDrawer}
-            className="rounded-md border border-[var(--mpi-border)] px-2 py-1 text-sm"
-          >
-            ☰
-          </button>
-        )}
-        <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-[var(--mpi-strong)]">{title}</h1>
-        {running ? <span className="shrink-0 text-xs text-[var(--mpi-muted)]">运行中</span> : null}
-        {error !== null && error !== "" ? (
-          <span className="shrink-0 text-xs text-red-300">出错</span>
-        ) : !running && stopped ? (
-          <span className="shrink-0 text-xs text-[var(--mpi-muted)]">已停止</span>
-        ) : null}
-        {actions}
-        {dialogs}
-      </div>
-    );
-  }
 
   return (
     <div className="flex items-start gap-3 border-b border-[var(--mpi-border)] px-4 py-3">

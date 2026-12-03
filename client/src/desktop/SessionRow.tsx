@@ -1,23 +1,6 @@
 import { useEffect, useState } from "react";
-import { isUnread, type SessionSummary } from "@shared/types.js";
-import type { SessionStatus } from "@shared/session.js";
-
-const STATUS_DOT: Record<SessionStatus, string> = {
-  running: "bg-blue-500",
-  "completed-unread": "bg-amber-400",
-  "completed-read": "bg-neutral-500",
-};
-
-export const SESSION_STATUS_LABEL: Record<SessionStatus, string> = {
-  running: "运行中",
-  "completed-unread": "已完成未读",
-  "completed-read": "已完成已读",
-};
-
-export function sessionStatus(session: SessionSummary): SessionStatus {
-  if (session.running) return "running";
-  return isUnread(session) ? "completed-unread" : "completed-read";
-}
+import type { SessionSummary } from "@shared/types.js";
+import { SESSION_STATUS_DOT, SESSION_STATUS_LABEL, sessionStatus } from "../core/session-status.js";
 
 export interface SessionRowProps {
   session: SessionSummary;
@@ -74,7 +57,7 @@ export function SessionRow({ session, selected, needsAction = false, onSelect, o
         <span
           aria-label={SESSION_STATUS_LABEL[status]}
           title={SESSION_STATUS_LABEL[status]}
-          className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[status]}`}
+          className={`h-2 w-2 shrink-0 rounded-full ${SESSION_STATUS_DOT[status]}`}
         />
         <span className={`truncate ${unread ? "font-semibold text-[var(--mpi-strong)]" : ""}`}>
           {session.title}
