@@ -1,10 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as nextTimer } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { openDatabase } from "../src/server/db.js";
 import { insertProject } from "../src/server/repositories/projects.js";
+import { RpcClient } from "../src/server/rpc/client.js";
 import { createSessionManager } from "../src/server/sessions/manager.js";
 
 const fakePi = fileURLToPath(new URL("./fixtures/fake-pi.mjs", import.meta.url));
@@ -23,11 +25,23 @@ function readPromptMessages(file: string): string[] {
   });
 }
 
-/**
- * 排队场景：第一轮停在 `agent_settled` 之前（agent_start 后由 release 文件放行收尾），
- * 第二条 prompt 正常 `agent_start → agent_settled`；stop 时 abort 立即确认收尾。
- */
-async function context() {
+const firstTurn = {
+  match: "prompt",
+  matchMessage: "先跑测试",
+  response: { disposition: "started" },
+  abortSettles: true,
+  events: [{ type: "agent_start" }],
+  releaseEvents: "settle",
+  delayedEvents: [{ type: "agent_settled", aborted: false }],
+};
+const finishPrompt = {
+  match: "prompt",
+  response: { disposition: "started" },
+  events: [{ type: "agent_start" }, { type: "agent_settled", aborted: false }],
+  repeat: true,
+};
+
+async function context(steps: object[] = [firstTurn, finishPrompt]) {
   const dir = mkdtempSync(join(tmpdir(), "m-pi-queue-"));
   const projectPath = join(dir, "project");
   mkdirSync(projectPath);
@@ -39,21 +53,7 @@ async function context() {
     state: { sessionFile, leafId: null },
     entries: [],
     promptsFile,
-    steps: [
-      {
-        match: "prompt",
-        response: { disposition: "started" },
-        abortSettles: true,
-        events: [{ type: "agent_start" }],
-        releaseEvents: "settle",
-        delayedEvents: [{ type: "agent_settled", aborted: false }],
-      },
-      {
-        match: "prompt",
-        response: { disposition: "started" },
-        events: [{ type: "agent_start" }, { type: "agent_settled", aborted: false }],
-      },
-    ],
+    steps,
   }));
   const db = openDatabase(join(dir, "m.db"));
   insertProject(db, {
@@ -65,83 +65,265 @@ async function context() {
     now: () => NOW,
     launcher: { path: process.execPath, args: [fakePi, scenarioPath] },
   });
+  onTestFinished(async () => {
+    try {
+      await manager.shutdown();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   const session = await manager.create({ projectPath });
-  return {
-    dir,
-    projectPath,
-    db,
-    manager,
-    sessionId: session.id,
-    scenario: {
-      settle: () => { writeFileSync(`${sessionFile}.settle.release`, ""); },
-      waitForPrompt: async (count: number) => {
-        await vi.waitFor(() => {
-          expect(readPromptMessages(promptsFile).length).toBeGreaterThanOrEqual(count);
-        });
-      },
-      promptTexts: () => readPromptMessages(promptsFile),
-    },
+  const snapshot = () => manager.getSnapshot(session.id)!;
+  const entry = (id: string) => snapshot().entries.find((item) => item.id === id);
+  const release = (gate: string) => writeFileSync(`${sessionFile}.${gate}.release`, "");
+  const waitForPrompt = async (count: number) => {
+    await vi.waitFor(() => expect(readPromptMessages(promptsFile).length).toBeGreaterThanOrEqual(count));
   };
+  const waitForDrain = async () => {
+    // 让已排定的定时器进入 prompt lock，再用一个不改动队列的请求等待它释放。
+    await nextTimer(0);
+    await expect(manager.withdrawQueued(session.id, "missing")).rejects.toThrow("排队消息不存在");
+    // 让 fake pi 处理此前写入的命令，再读 prompt 记录。
+    await manager.refreshCommands(session.id);
+  };
+  return { db, manager, sessionId: session.id, entry, snapshot, release, waitForPrompt, waitForDrain,
+    promptTexts: () => readPromptMessages(promptsFile) };
 }
 
 it("运行中发送进入排队，收尾后自动发出", async () => {
-  const { manager, sessionId, scenario } = await context();
-  try {
-    await manager.prompt(sessionId, "先跑测试", "c1");
-    await manager.prompt(sessionId, "再补一个单测", "c2", { send: "auto" });
-    const queued = manager.getSnapshot(sessionId)?.entries.at(-1);
-    expect(queued).toMatchObject({ id: "user-c2", queued: true, text: "再补一个单测" });
-    await scenario.settle();
-    await scenario.waitForPrompt(2);
-    const entry = manager.getSnapshot(sessionId)?.entries.find((item) => item.id === "user-c2");
-    expect(entry?.queued).not.toBe(true);
-    expect(scenario.promptTexts()).toContain("再补一个单测");
-  } finally {
-    await manager.shutdown();
-  }
+  const { manager, sessionId, entry, release, waitForPrompt, promptTexts } = await context();
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "再补一个单测", "c2", { send: "auto" });
+  expect(entry("user-c2")).toMatchObject({ id: "user-c2", queued: true, text: "再补一个单测" });
+  release("settle");
+  await waitForPrompt(2);
+  expect(entry("user-c2")).toBeDefined();
+  expect(entry("user-c2")?.queued).not.toBe(true);
+  expect(promptTexts()).toEqual(["先跑测试", "再补一个单测"]);
 });
 
 it("撤回把文字交回并从视图移除", async () => {
-  const { manager, sessionId } = await context();
-  try {
-    await manager.prompt(sessionId, "先跑测试", "c1");
-    await manager.prompt(sessionId, "写错了", "c2", { send: "queue" });
-    await expect(manager.withdrawQueued(sessionId, "user-c2")).resolves.toEqual({
-      text: "写错了",
-      imageCount: 0,
-    });
-    expect(manager.getSnapshot(sessionId)?.entries.some((item) => item.id === "user-c2")).toBe(false);
-  } finally {
-    await manager.shutdown();
-  }
+  const { manager, sessionId, entry } = await context();
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "写错了", "c2", { send: "queue" });
+  await expect(manager.withdrawQueued(sessionId, "user-c2")).resolves.toEqual({
+    text: "写错了",
+    imageCount: 0,
+  });
+  expect(entry("user-c2")).toBeUndefined();
 });
 
-it("立即发会先停当前轮，再发这一条", async () => {
-  const { manager, sessionId, scenario } = await context();
-  try {
-    await manager.prompt(sessionId, "先跑测试", "c1");
-    await manager.prompt(sessionId, "插队", "c2", { send: "queue" });
-    await manager.promoteQueued(sessionId, "user-c2");
-    await scenario.waitForPrompt(2);
-    expect(scenario.promptTexts()[1]).toBe("插队");
-  } finally {
-    await manager.shutdown();
-  }
+it("立即发会先停当前轮，越过队首发送所选条目，再发送原队首", async () => {
+  const { manager, sessionId, waitForPrompt, promptTexts } = await context();
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "队首", "c2", { send: "queue" });
+  await manager.prompt(sessionId, "插队", "c3", { send: "queue" });
+  await manager.promoteQueued(sessionId, "user-c3");
+  await waitForPrompt(3);
+  expect(promptTexts()).toEqual(["先跑测试", "插队", "队首"]);
 });
 
 it("停止后进程被重开，排队条目仍在并随后发出", async () => {
-  const { manager, sessionId, scenario } = await context();
-  try {
-    await manager.prompt(sessionId, "先跑测试", "c1");
-    await manager.prompt(sessionId, "收尾后做这个", "c2", { send: "queue" });
-    await manager.abort(sessionId);
-    // 重开后视图来自历史（历史里没有排队条目），排队条目必须被重新发布。
-    await manager.open(sessionId);
-    expect(manager.getSnapshot(sessionId)?.entries.find((item) => item.id === "user-c2")?.queued).toBe(true);
-    await scenario.waitForPrompt(2);
-    expect(scenario.promptTexts()).toContain("收尾后做这个");
-    expect(manager.getSnapshot(sessionId)?.entries.find((item) => item.id === "user-c2")?.queued).not.toBe(true);
-  } finally {
-    await manager.shutdown();
+  const { manager, sessionId, entry, waitForPrompt, promptTexts } = await context();
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "收尾后做这个", "c2", { send: "queue" });
+  await manager.abort(sessionId);
+  // 重开后视图来自历史（历史里没有排队条目），排队条目必须被重新发布。
+  await manager.open(sessionId);
+  expect(entry("user-c2")?.queued).toBe(true);
+  await waitForPrompt(2);
+  expect(promptTexts()).toEqual(["先跑测试", "收尾后做这个"]);
+  expect(entry("user-c2")).toBeDefined();
+  expect(entry("user-c2")?.queued).not.toBe(true);
+});
+
+it.each([false, true])("后续出队必须等第一条排队消息收尾（先收到 agent_start：%s）", async (startWithReply) => {
+  const { manager, sessionId, entry, snapshot, release, waitForPrompt, waitForDrain, promptTexts } = await context([
+    firstTurn,
+    {
+      match: "prompt", matchMessage: "队首", response: { disposition: "started" }, responseGate: "reply",
+      eventStages: [
+        { gate: "idle", events: [{ type: "notify", message: "仍在等待回复" }] },
+        { gate: "start", events: [{ type: "agent_start" }] },
+        { gate: "second-settle", events: [{ type: "agent_settled" }] },
+      ],
+    },
+    finishPrompt,
+  ]);
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "队首", "c2");
+  await manager.prompt(sessionId, "第二条", "c3");
+  release("settle");
+  await waitForPrompt(2);
+  release("idle");
+  await vi.waitFor(() => expect(snapshot().entries.some((item) => item.text === "仍在等待回复")).toBe(true));
+  await nextTimer(0);
+  if (startWithReply) {
+    release("start");
+    await vi.waitFor(() => expect(snapshot().state.status).toBe("running"));
   }
+  release("reply");
+  await waitForDrain();
+  expect(promptTexts()).toEqual(["先跑测试", "队首"]);
+  expect(entry("user-c3")).toMatchObject({ queued: true });
+  if (!startWithReply) {
+    release("start");
+    await vi.waitFor(() => expect(snapshot().state.status).toBe("running"));
+  }
+  release("second-settle");
+  await waitForPrompt(3);
+  expect(promptTexts()).toEqual(["先跑测试", "队首", "第二条"]);
+});
+
+it.each(["withdraw", "promote"])("出队拒绝后暂停，直到用户恢复（%s）", async (recovery) => {
+  const { manager, sessionId, entry, snapshot, release, waitForPrompt, waitForDrain, promptTexts } = await context([
+    firstTurn,
+    {
+      match: "prompt", matchMessage: "失败条目", error: "pi 拒绝排队消息", oneChunk: true,
+      events: [{ type: "agent_settled" }],
+      releaseEvents: "idle", delayedEvents: [{ type: "notify", message: "失败后的空闲事件" }],
+    },
+    finishPrompt,
+  ]);
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "失败条目", "c2");
+  await manager.prompt(sessionId, "下一条", "c3");
+  const onError = vi.fn();
+  manager.subscribe((event) => {
+    if (event.type === "ops" && event.state.error !== null) onError(event.state.error);
+  });
+  release("settle");
+  await vi.waitFor(() => expect(onError).toHaveBeenCalledWith("pi 拒绝排队消息"));
+  release("idle");
+  await vi.waitFor(() => expect(snapshot().entries.some((item) => item.text === "失败后的空闲事件")).toBe(true));
+  await waitForDrain();
+  expect(promptTexts()).toEqual(["先跑测试", "失败条目"]);
+  expect(entry("user-c2")).toMatchObject({ queued: true, text: "失败条目" });
+  expect(entry("user-c3")).toMatchObject({ queued: true });
+  if (recovery === "withdraw") {
+    await expect(manager.withdrawQueued(sessionId, "user-c2")).resolves.toEqual({ text: "失败条目", imageCount: 0 });
+    await waitForPrompt(3);
+    expect(promptTexts()).toEqual(["先跑测试", "失败条目", "下一条"]);
+    expect(entry("user-c2")).toBeUndefined();
+  } else {
+    await manager.promoteQueued(sessionId, "user-c3");
+    await waitForPrompt(4);
+    expect(promptTexts()).toEqual(["先跑测试", "失败条目", "下一条", "失败条目"]);
+  }
+});
+
+it("关闭未收到回执的出队请求会还原同 ID 的排队气泡与图片", async () => {
+  const { manager, sessionId, entry, release, waitForPrompt, promptTexts } = await context([
+    firstTurn,
+    { match: "prompt", responseGate: "never" },
+  ]);
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "尚未确认", "c2", { images: [{ mimeType: "image/png", data: "AQID" }] });
+  release("settle");
+  await waitForPrompt(2);
+  await manager.closeSession(sessionId);
+  const queued = { id: "user-c2", queued: true, text: "尚未确认", images: [{ mimeType: "image/png", bytes: 3 }] };
+  expect(entry("user-c2")).toMatchObject(queued);
+  await manager.open(sessionId);
+  expect(entry("user-c2")).toMatchObject(queued);
+  expect(promptTexts()).toEqual(["先跑测试", "尚未确认"]);
+  await expect(manager.withdrawQueued(sessionId, "user-c2")).resolves.toEqual({ text: "尚未确认", imageCount: 1 });
+});
+
+it("pi 接受出队消息后元数据写入失败，不回滚已发送的消息", async () => {
+  const { db, manager, sessionId, entry, snapshot, release, waitForPrompt, waitForDrain, promptTexts } = await context([
+    firstTurn,
+    { match: "prompt", response: { disposition: "handled" }, responseGate: "reply" },
+  ]);
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "已接受", "c2");
+  db.exec(`CREATE TRIGGER fail_activity BEFORE UPDATE OF last_activity_at ON sessions
+    BEGIN SELECT RAISE(FAIL, 'metadata write failed'); END;`);
+  release("settle");
+  await waitForPrompt(2);
+  release("reply");
+  await vi.waitFor(() => expect(snapshot().state.error).toBe("metadata write failed"));
+  await waitForDrain();
+  expect(entry("user-c2")).toBeDefined();
+  expect(entry("user-c2")?.queued).not.toBe(true);
+  expect(promptTexts()).toEqual(["先跑测试", "已接受"]);
+  await expect(manager.withdrawQueued(sessionId, "user-c2")).rejects.toThrow("排队消息不存在");
+});
+
+it("closeSession 结束运行中轮次后重新打开进程并继续出队", async () => {
+  const { manager, sessionId, entry, snapshot, waitForPrompt, promptTexts } = await context();
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "关闭后发出", "c2");
+  // 子进程退出后，closePi 仍可能在排空回执。保证 exit 触发的定时器先于 finishClose 运行。
+  const exited = Promise.withResolvers<void>();
+  const finishClose = Promise.withResolvers<void>();
+  const drain = vi.spyOn(RpcClient.prototype, "drainPending").mockImplementationOnce(async () => {
+    exited.resolve();
+    await finishClose.promise;
+  });
+  const closing = manager.closeSession(sessionId);
+  try {
+    await exited.promise;
+    await nextTimer(0);
+  } finally {
+    finishClose.resolve();
+    drain.mockRestore();
+    await closing;
+  }
+  expect(snapshot().entries.find((item) => item.type === "turn")?.turnState).toBe("interrupted");
+  await waitForPrompt(2);
+  expect(promptTexts()).toEqual(["先跑测试", "关闭后发出"]);
+  expect(entry("user-c2")).toBeDefined();
+  expect(entry("user-c2")?.queued).not.toBe(true);
+});
+
+
+it("普通 prompt 先拿到锁时，旧的出队任务等待新轮收尾", async () => {
+  const { manager, sessionId, entry, release, waitForDrain, waitForPrompt, promptTexts } = await context([
+    firstTurn,
+    {
+      match: "prompt", matchMessage: "普通消息", response: { disposition: "started" },
+      events: [{ type: "agent_start" }],
+      releaseEvents: "regular-settle", delayedEvents: [{ type: "agent_settled" }],
+    },
+    finishPrompt,
+  ]);
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "排队消息", "c2");
+  const sent = Promise.withResolvers<void>();
+  const unsubscribe = manager.subscribe((event) => {
+    if (event.type !== "ops" || event.state.status === "running") return;
+    unsubscribe();
+    sent.resolve(manager.prompt(sessionId, "普通消息", "c3"));
+  });
+  release("settle");
+  await sent.promise;
+  await waitForDrain();
+  expect(promptTexts()).toEqual(["先跑测试", "普通消息"]);
+  expect(entry("user-c2")).toMatchObject({ queued: true });
+  release("regular-settle");
+  await waitForPrompt(3);
+  expect(promptTexts()).toEqual(["先跑测试", "普通消息", "排队消息"]);
+});
+
+it("重开期间启动新轮时，出队必须等重放的轮次收尾", async () => {
+  const { manager, sessionId, snapshot, entry, release, waitForDrain, waitForPrompt, promptTexts } = await context([
+    firstTurn,
+    {
+      match: "get_entries", events: [{ type: "agent_start" }],
+      releaseEvents: "startup-settle", delayedEvents: [{ type: "agent_settled" }],
+    },
+    finishPrompt,
+  ]);
+  await manager.prompt(sessionId, "先跑测试", "c1");
+  await manager.prompt(sessionId, "排队消息", "c2");
+  await manager.abort(sessionId);
+  await vi.waitFor(() => expect(snapshot().state.status).toBe("running"));
+  await waitForDrain();
+  expect(promptTexts()).toEqual(["先跑测试"]);
+  expect(entry("user-c2")).toMatchObject({ queued: true });
+  release("startup-settle");
+  await waitForPrompt(2);
+  expect(promptTexts()).toEqual(["先跑测试", "排队消息"]);
 });

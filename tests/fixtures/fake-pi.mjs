@@ -315,9 +315,13 @@ function handleCommand(command) {
   // 真实 pi 的 prompt 在事件之前就返回 disposition；默认仍按「事件先、响应后」输出。
   const responseFirst = step?.responseFirst === true;
   const response = responseLine(command, step);
-  // `responseDelayMs` 把响应推迟写回，用来观察「重建进行中」这类窗口。
+  // 无 persistHistory 时仍可用 state.sessionFile 作响应与事件的放行文件基址。
+  const gateBasePath = sessionFilePath ?? (typeof state.sessionFile === "string" ? state.sessionFile : undefined);
   const responseDelayMs = typeof step?.responseDelayMs === "number" ? step.responseDelayMs : 0;
-  const deferredResponse = responseDelayMs > 0 && response !== null;
+  const responseGate = typeof step?.responseGate === "string" && gateBasePath !== undefined
+    ? `${gateBasePath}.${step.responseGate}.release`
+    : undefined;
+  const deferredResponse = response !== null && (responseDelayMs > 0 || responseGate !== undefined);
   const lines = [];
   if (!deferredResponse && responseFirst && response !== null) lines.push(response);
   for (const raw of step?.rawLines ?? []) lines.push(raw);
@@ -327,7 +331,12 @@ function handleCommand(command) {
   }
   if (!deferredResponse && !responseFirst && response !== null) lines.push(response);
   if (deferredResponse) {
-    setTimeout(() => { process.stdout.write(`${response}\n`); }, responseDelayMs);
+    const reply = () => { process.stdout.write(`${response}\n`); };
+    if (responseGate !== undefined) {
+      whenReleased(responseGate, reply);
+    } else {
+      setTimeout(reply, responseDelayMs);
+    }
   }
   // `oneChunk` 把响应与事件写进同一次 write，模拟它们落在同一个 stdout 数据块里。
   if (step?.oneChunk === true) {
@@ -381,23 +390,24 @@ function handleCommand(command) {
     if (exitAfterEvents) process.stdout.write("", () => process.exit(exitCodeAfterEvents));
   };
   const stages = step?.eventStages ?? [{ gate: step?.releaseEvents, events: step?.delayedEvents ?? [] }];
-  // 没有 persistHistory 时没有 sessionFilePath；用场景里的 state.sessionFile 作为放行文件基址。
-  const gateBasePath = sessionFilePath ?? (typeof state.sessionFile === "string" ? state.sessionFile : undefined);
   for (const { gate, events } of stages) {
     if (events.length === 0) continue;
     if (typeof gate === "string" && gateBasePath !== undefined) {
-      const path = `${gateBasePath}.${gate}.release`;
-      const poll = setInterval(() => {
-        if (!existsSync(path)) return;
-        clearInterval(poll);
-        emitDelayed(events);
-      }, 10);
-      poll.unref();
+      whenReleased(`${gateBasePath}.${gate}.release`, () => emitDelayed(events));
     } else {
       const delayMs = typeof step.delayMs === "number" ? step.delayMs : 0;
       setTimeout(() => emitDelayed(events), delayMs).unref();
     }
   }
+}
+
+function whenReleased(path, run) {
+  const poll = setInterval(() => {
+    if (!existsSync(path)) return;
+    clearInterval(poll);
+    run();
+  }, 10);
+  poll.unref();
 }
 
 let pending = Buffer.alloc(0);

@@ -146,17 +146,17 @@ interface ChatEntry {
 
 - 队列挂在会话运行时对象上，不挂在视图上：`queue: Array<{ entryId: string; text: string; images?: ImageInput[] }>`，上限 5。视图里的排队条目是它的投影。
 - 入队：把用户条目以 `queued: true` 写进视图并 `entry.upsert`，不调用 pi；入队前仍执行 hub 层现有的 TUI-only / `disabledReason` 校验。
-- 出队触发：本轮收尾后取队首。三条收尾路径都要覆盖——正常 `agent_settled`、`abort` 走 `finishClose`/`settleTurnAfterClose`、进程异常退出。停止路径会关掉 pi 子进程，所以出队要经 `ensureRunning` 重新打开进程，再用同一个 `entryId` 发普通 `prompt`。
+- 出队触发：本轮收尾后取队首。正常 `agent_settled`、`abort` 或 `closeSession()` 走 `finishClose`/`settleTurnAfterClose`、进程异常退出均可触发出队。关闭进程后经 `ensureRunning` 重开，再用同一个 `entryId` 发普通 `prompt`。服务关闭或移除会话、项目时跳过出队。
 - 视图重建后重新发布：`open()` 用历史重建 `view` 时历史里没有排队条目，重建完成后必须把队列条目重新 upsert 回视图再 `emitOps`。漏了这条，排队气泡会在每次重开进程后消失。
 - 条目 id 稳定：`user-<clientMessageId>` 发出前后不变，`mergeEntries` 让排队气泡就地变成普通气泡；`turnCandidate` 照常建立，轮次归属与现在一致。
 - 出队与结束原因无关：正常、停止、出错、进程异常退出，只要队列非空就出队（用户排队的语义就是「接下来做这个」）。
-- 出队发送失败才暂停：该条保留排队状态，视图 `error` 提示，不再继续出队；用户撤回或点「立即发」恢复。
+- 重开失败、pi 拒绝发送或关闭时未收到回执，均保留该条排队状态并通过视图 `error` 提示。撤回失败条目或对任意排队条目使用「立即发」可恢复出队。pi 确认接受后即提交出队，后续元数据写入失败仅显示错误。
 - 撤回：删条目与队列项，回执带 `{ text, imageCount }`。
 - 立即发：运行中 → 记 `promoteId` 再 `abort`；收尾时若 `promoteId` 仍在队列，先发它，其余保持原顺序。空闲 → 直接发这一条。
 - 空闲回收：队列非空的会话不参与 `process_limit`/`idle_timeout` 回收（队列正常只在本轮收尾的间隙存在，这条是防御）。
 - 服务重启：队列随进程消失（见已知限制）。
 
-实现注意：出队发送必须走 `withPromptLock`，且不能在 reducer 里同步调用，要排到微任务/下一拍，避免与正在收尾的事件流互相等待。
+实现注意：出队排到下一拍并走 `withPromptLock`，在拿到锁时和重开进程后检查是否仍空闲。`started` 回执先于 `agent_start` 到达时，出队也要等本轮收尾。
 
 ### 图片
 
