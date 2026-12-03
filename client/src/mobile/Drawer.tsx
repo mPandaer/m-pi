@@ -14,6 +14,8 @@ export interface DrawerProps {
   onSelectSession(id: string): void;
   /** 在指定项目里新建会话；失败时抽屉留在原地显示原因。 */
   onCreateSessionIn(path: string): Promise<void>;
+  /** 进入设置页；抽屉由调用方随会话屏一起收起。 */
+  onOpenSettings(): void;
 }
 
 type SheetState =
@@ -42,10 +44,10 @@ function formatRelativeTime(iso: string): string {
 }
 
 /**
- * 手机端抽屉：项目折叠组 + 两行会话 + 行尾 ⋯ 动作表 + 右下浮动「＋」。
+ * 手机端抽屉：项目折叠组 + 两行会话 + 行尾 ⋯ 动作表 + 末尾「设置」+ 右下浮动「＋」。
  * 关闭时整块 `inert` + `aria-hidden`，只剩滑出动画占位；焦点由调用方还给 `☰`。
  */
-export function Drawer({ open, onClose, onSelectSession, onCreateSessionIn }: DrawerProps) {
+export function Drawer({ open, onClose, onSelectSession, onCreateSessionIn, onOpenSettings }: DrawerProps) {
   const projects = useAppStore((state) => state.projects);
   const sessions = useAppStore((state) => state.sessions);
   const selectedSessionId = useAppStore((state) => state.selectedSessionId);
@@ -176,6 +178,18 @@ export function Drawer({ open, onClose, onSelectSession, onCreateSessionIn }: Dr
               );
             })
           )}
+
+          {/* 与设计草图一致：设置排在列表末尾，靠列表底部留白避开浮动「＋」。 */}
+          <div className="mt-2 border-t border-[var(--mpi-border)] pt-1">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="flex min-h-11 w-full items-center gap-2 rounded-md px-1 text-left text-[13px] text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]"
+            >
+              <span aria-hidden="true" className="w-4 shrink-0 text-center">⚙</span>
+              <span>设置</span>
+            </button>
+          </div>
         </div>
 
         <button

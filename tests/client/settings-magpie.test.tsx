@@ -33,7 +33,6 @@ function respondWith(status: MagpieStatus): void {
 }
 
 beforeEach(() => {
-  vi.stubGlobal("innerWidth", 1280);
   vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
 });
 
@@ -115,22 +114,6 @@ it("HTTPS 部署没有 embedUrl 时只显示 notice，不提供 iframe 或新标
   expect(screen.getByRole("button", { name: "重试" })).toBeEnabled();
   expect(screen.queryByTitle(FRAME_TITLE)).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: OPEN_IN_NEW_TAB })).not.toBeInTheDocument();
-});
-
-it("窄屏保留返回会话入口，新标签页动作只显示有无障碍名称的图标", async () => {
-  vi.stubGlobal("innerWidth", 390);
-  respondWith(ONLINE);
-  const onBack = vi.fn();
-  render(<SettingsShell onBack={onBack} />);
-
-  const frame = await screen.findByTitle(FRAME_TITLE);
-  expect(frame).toHaveClass("min-h-0", "w-full", "flex-1", "border-0");
-  expect(screen.getByTestId("settings-shell")).toHaveClass("pb-[max(0px,env(safe-area-inset-bottom,0px))]");
-  expect(screen.getByRole("link", { name: OPEN_IN_NEW_TAB })).toHaveTextContent(/^↗$/);
-  expect(screen.getByRole("button", { name: "刷新 magpie 状态" })).toHaveClass("min-w-11", "min-h-11");
-  expect(screen.queryByText(/原有 \d+ 个供应商/)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "← 返回会话" }));
-  expect(onBack).toHaveBeenCalledOnce();
 });
 
 it("magpie 在线时也可以手动重新加载 iframe", async () => {

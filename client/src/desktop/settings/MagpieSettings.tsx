@@ -6,7 +6,7 @@ const MIGRATION_DISMISSED_KEY = "m-pi.magpieMigrationDismissed";
 
 const ACTION = "inline-flex min-h-11 shrink-0 items-center justify-center gap-1 rounded-md px-2 text-sm transition enabled:hover:bg-[var(--mpi-hover)] focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)] disabled:opacity-50";
 
-export function MagpieSettings({ narrow }: { narrow: boolean }) {
+export function MagpieSettings() {
   const [{ status, reloadToken, refreshError }, setResult] = useState<{
     status: MagpieStatus | undefined;
     reloadToken: number;
@@ -117,8 +117,7 @@ export function MagpieSettings({ narrow }: { narrow: boolean }) {
             aria-label="在新标签页打开"
             className={`${ACTION} min-w-11 text-[var(--mpi-strong)] hover:bg-[var(--mpi-hover)]`}
           >
-            {!narrow && "在新标签页打开 "}
-            <span aria-hidden="true">↗</span>
+            在新标签页打开 <span aria-hidden="true">↗</span>
           </a>
         )}
       </div>

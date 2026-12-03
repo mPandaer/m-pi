@@ -67,7 +67,6 @@ it("侧栏齿轮进入模型与供应商设置，打开 magpie，再返回会话
     foreignProviders: 0,
     embedUrl: "http://m-pi.example:8788/?theme=dark",
   };
-  vi.stubGlobal("innerWidth", 1280);
   vi.spyOn(useAppStore.getState(), "loadLists").mockResolvedValue(undefined);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     if (input === "/api/magpie") return Response.json(status);

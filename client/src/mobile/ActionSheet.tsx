@@ -13,6 +13,8 @@ export interface ActionSheetProps {
   open: boolean;
   title: string;
   items: readonly ActionSheetItem[];
+  /** 打开时焦点落在哪里：第一个条目（默认）或底部「取消」。 */
+  initialFocus?: "first" | "cancel";
   onClose(): void;
 }
 
@@ -20,8 +22,9 @@ export interface ActionSheetProps {
  * 底部动作表：标题 + 条目 + 底部「取消」。遮罩、Esc 与取消都能关闭。
  * 打开时焦点进入第一个条目，Tab/Shift+Tab 在表内循环（`aria-modal` 不能只是声明），
  * 关闭后焦点回到打开它的元素（手机上没有键盘时靠这一条找回位置）。
+ * 危险操作用 `initialFocus="cancel"`：长按 Enter 先落在「取消」上，不会直接确认。
  */
-export function ActionSheet({ open, title, items, onClose }: ActionSheetProps) {
+export function ActionSheet({ open, title, items, initialFocus = "first", onClose }: ActionSheetProps) {
   const restoreFocus = useRef<HTMLElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -40,7 +43,8 @@ export function ActionSheet({ open, title, items, onClose }: ActionSheetProps) {
       const sheet = sheetRef.current;
       return sheet === null ? [] : Array.from(sheet.querySelectorAll("button"));
     };
-    buttons()[0]?.focus();
+    const list = buttons();
+    (initialFocus === "cancel" ? list[list.length - 1] : list[0])?.focus();
 
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
@@ -69,7 +73,7 @@ export function ActionSheet({ open, title, items, onClose }: ActionSheetProps) {
       restoreFocus.current = null;
       if (target !== null && target.isConnected) target.focus();
     };
-  }, [open]);
+  }, [open, initialFocus]);
 
   if (!open) return null;
 

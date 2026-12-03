@@ -8,14 +8,16 @@ import { useSessionStore } from "../core/store/session.js";
 import { ChatFeed } from "./ChatFeed.js";
 import { Composer } from "./Composer.js";
 import { Drawer } from "./Drawer.js";
+import { MagpieScreen } from "./MagpieScreen.js";
 import { ModelSheet } from "./ModelSheet.js";
 import { SessionScreen } from "./SessionScreen.js";
+import { SettingsScreen } from "./SettingsScreen.js";
 import { SessionActions } from "./sheets/SessionActions.js";
 
 /**
  * 手机壳：一屏固定布局，高度跟随 `useAppHeight` 写进根元素的
  * `--mpi-app-height`，软键盘弹出时整壳收缩而不是把输入区顶出屏幕。
- * 顶栏、抽屉与动作表在这里接线；对话流与输入区由后续任务填充。
+ * 顶栏、抽屉与动作表在这里接线；设置与 magpie 是整屏替换会话屏的两级视图。
  */
 export function MobileShell() {
   const sessions = useAppStore((state) => state.sessions);
@@ -37,6 +39,8 @@ export function MobileShell() {
 
   useWorkspaceSession(selectedSessionId);
 
+  // 设置与 magpie 是整屏替换会话屏的两级视图，不是浮层。
+  const [screen, setScreen] = useState<"sessions" | "settings" | "magpie">("sessions");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [actionsSession, setActionsSession] = useState<SessionSummary | null>(null);
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
@@ -77,6 +81,12 @@ export function MobileShell() {
     closeDrawer();
   }
 
+  function openSettings(): void {
+    // 抽屉随会话屏一起卸载，不用再把焦点还给它。
+    setDrawerOpen(false);
+    setScreen("settings");
+  }
+
   return (
     <div
       data-testid="mobile-shell"
@@ -88,65 +98,74 @@ export function MobileShell() {
         paddingBottom: "env(safe-area-inset-bottom, 0px)",
       }}
     >
-      <SessionScreen
-        title={selectedSession?.title ?? "m-pi"}
-        status={status}
-        stopped={stopped}
-        error={error}
-        drawerOpenerRef={openerRef}
-        onOpenDrawer={() => setDrawerOpen(true)}
-        {...(selectedSession === undefined
-          ? {}
-          : { onSessionActions: () => setActionsSession(selectedSession) })}
-      >
-        {selectedSession === undefined ? (
-          <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-[var(--mpi-muted)]">
-            打开项目列表，选择或新建会话
-          </div>
-        ) : syncedView === null ? (
-          <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-[var(--mpi-muted)]">
-            正在加载会话…
-          </div>
-        ) : (
-          <>
-            <ChatFeed
-              sessionId={syncedView.sessionId}
-              entries={syncedView.entries}
-              error={syncedView.state.error}
-              onReconnect={() => reconnectSession(syncedView.sessionId)}
-              onPromote={promoteQueued}
-              onWithdraw={withdrawQueued}
-            />
-            <Composer
-              sessionId={syncedView.sessionId}
-              status={status}
-              onSend={sendMessage}
-              onRunCommand={runCommand}
-              onOpenModel={() => setModelSheetOpen(true)}
-              commandNotice={commandNotice}
-              onDismissCommandNotice={() => setCommandNotice(null)}
-              onStop={() => { abort(); }}
-              stopStatus={stopRequest?.status ?? null}
-              connected={connection === "open"}
-              synced={syncedView.status === "synced"}
-              contextUsage={syncedView.state.contextUsage ?? null}
-            />
-          </>
-        )}
-      </SessionScreen>
-      <Drawer
-        open={drawerOpen}
-        onClose={closeDrawer}
-        onSelectSession={(id) => {
-          selectSession(id);
-          closeDrawer();
-        }}
-        onCreateSessionIn={createSessionIn}
-      />
-      <SessionActions session={actionsSession} onClose={() => setActionsSession(null)} />
-      {modelSheetOpen && syncedView !== null ? (
-        <ModelSheet sessionId={syncedView.sessionId} onClose={() => setModelSheetOpen(false)} />
-      ) : null}
+      {screen === "settings" ? (
+        <SettingsScreen onBack={() => setScreen("sessions")} onOpenMagpie={() => setScreen("magpie")} />
+      ) : screen === "magpie" ? (
+        <MagpieScreen onBack={() => setScreen("settings")} />
+      ) : (
+        <>
+          <SessionScreen
+            title={selectedSession?.title ?? "m-pi"}
+            status={status}
+            stopped={stopped}
+            error={error}
+            drawerOpenerRef={openerRef}
+            onOpenDrawer={() => setDrawerOpen(true)}
+            {...(selectedSession === undefined
+              ? {}
+              : { onSessionActions: () => setActionsSession(selectedSession) })}
+          >
+            {selectedSession === undefined ? (
+              <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-[var(--mpi-muted)]">
+                打开项目列表，选择或新建会话
+              </div>
+            ) : syncedView === null ? (
+              <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-sm text-[var(--mpi-muted)]">
+                正在加载会话…
+              </div>
+            ) : (
+              <>
+                <ChatFeed
+                  sessionId={syncedView.sessionId}
+                  entries={syncedView.entries}
+                  error={syncedView.state.error}
+                  onReconnect={() => reconnectSession(syncedView.sessionId)}
+                  onPromote={promoteQueued}
+                  onWithdraw={withdrawQueued}
+                />
+                <Composer
+                  sessionId={syncedView.sessionId}
+                  status={status}
+                  onSend={sendMessage}
+                  onRunCommand={runCommand}
+                  onOpenModel={() => setModelSheetOpen(true)}
+                  commandNotice={commandNotice}
+                  onDismissCommandNotice={() => setCommandNotice(null)}
+                  onStop={() => { abort(); }}
+                  stopStatus={stopRequest?.status ?? null}
+                  connected={connection === "open"}
+                  synced={syncedView.status === "synced"}
+                  contextUsage={syncedView.state.contextUsage ?? null}
+                />
+              </>
+            )}
+          </SessionScreen>
+          <Drawer
+            open={drawerOpen}
+            onClose={closeDrawer}
+            onSelectSession={(id) => {
+              selectSession(id);
+              closeDrawer();
+            }}
+            onCreateSessionIn={createSessionIn}
+            onOpenSettings={openSettings}
+          />
+          <SessionActions session={actionsSession} onClose={() => setActionsSession(null)} />
+          {modelSheetOpen && syncedView !== null ? (
+            <ModelSheet sessionId={syncedView.sessionId} onClose={() => setModelSheetOpen(false)} />
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
