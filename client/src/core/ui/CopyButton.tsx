@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Check, Copy, ICON_PROPS, X } from "./icons.js";
 import type { JSX } from "react";
 
 /**
@@ -37,28 +38,15 @@ export async function copyText(text: string): Promise<boolean> {
 }
 
 function CopyIcon(): JSX.Element {
-  return (
-    <svg data-icon="copy" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
-      <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" />
-    </svg>
-  );
+  return <Copy {...ICON_PROPS} data-icon="copy" />;
 }
 
 function CheckIcon(): JSX.Element {
-  return (
-    <svg data-icon="check" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4 text-emerald-400" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="m3.5 8.5 3 3 6-7" />
-    </svg>
-  );
+  return <Check {...ICON_PROPS} className="text-emerald-400" data-icon="check" />;
 }
 
 function FailureIcon(): JSX.Element {
-  return (
-    <svg data-icon="x" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4 text-red-300" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-      <path d="m4 4 8 8m0-8-8 8" />
-    </svg>
-  );
+  return <X {...ICON_PROPS} className="text-red-300" data-icon="x" />;
 }
 
 type CopyState = "idle" | "copied" | "failed";

@@ -192,8 +192,10 @@ it("运行中显示排队与停止两个按钮，排队走 queue 模式", () => 
   const queue = screen.getByRole("button", { name: "排队发送" });
   expect(queue).toHaveTextContent("排队");
   const stop = screen.getByRole("button", { name: "停止" });
-  // 停止键必须带可见文字，不能只剩一个 ■。
-  expect(stop).toHaveTextContent("停止 ■");
+  // 停止键必须带可见文字，不能只剩一个图标。
+  expect(stop).toHaveTextContent("停止");
+  expect(stop.querySelector('svg[data-icon="stop"]')).not.toBeNull();
+  expect(queue.querySelector('svg[data-icon="queue"]')).not.toBeNull();
   expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
 
   fireEvent.change(input, { target: { value: "等运行结束" } });

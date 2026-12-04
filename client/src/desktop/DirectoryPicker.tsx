@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError, api } from "../core/api.js";
+import { ChevronRight, ICON_PROPS } from "../core/ui/icons.js";
 
 export interface DirectoryEntry {
   name: string;
@@ -105,7 +106,9 @@ export function DirectoryPicker({ path, onNavigate }: DirectoryPickerProps) {
               onClick={() => onNavigate(directory.path)}
               className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-sm text-neutral-300 hover:bg-neutral-800 hover:text-neutral-100"
             >
-              <span aria-hidden="true">▸</span>
+              <span aria-hidden="true" className="flex shrink-0 items-center text-neutral-500">
+                <ChevronRight {...ICON_PROPS} size={12} data-icon="folder" />
+              </span>
               <span className="truncate">{directory.name}</span>
             </button>
           </li>

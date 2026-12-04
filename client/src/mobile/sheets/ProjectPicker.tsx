@@ -8,7 +8,7 @@ export interface ProjectPickerProps {
   onClose(): void;
 }
 
-/** 浮动「＋」弹出的项目列表：选中在哪个项目里新建会话。 */
+/** 浮动新建按钮弹出的项目列表：选中在哪个项目里新建会话。 */
 export function ProjectPicker({ open, projects, onPick, onClose }: ProjectPickerProps) {
   const items: ActionSheetItem[] = projects.map((project) => ({
     label: project.name,

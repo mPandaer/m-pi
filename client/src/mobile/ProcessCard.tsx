@@ -1,6 +1,8 @@
+import type { ReactNode } from "react";
 import type { ChatEntry } from "@shared/session.js";
 import { readToolResult } from "@shared/tool-result.js";
 import type { EntryRow, ProcessRow } from "../core/chat-rows.js";
+import { Check, ChevronRight, ICON_PROPS, LoaderCircle, X } from "../core/ui/icons.js";
 import { ProcessEntryDetail } from "../core/ui/ProcessSummary.js";
 
 export interface ProcessCardProps {
@@ -34,18 +36,22 @@ function titleOf(row: ProcessRow): string {
   }
 }
 
-function stepMarker(entry: ChatEntry): { marker: string; className: string } {
+const RUNNING_MARKER = <LoaderCircle {...ICON_PROPS} size={12} className="animate-spin" data-icon="running" />;
+const DONE_MARKER = <Check {...ICON_PROPS} size={12} data-icon="done" />;
+const FAILED_MARKER = <X {...ICON_PROPS} size={12} data-icon="failed" />;
+
+function stepMarker(entry: ChatEntry): { marker: ReactNode; className: string } {
   if (entry.type === "tool") {
     if (entry.toolPhase === "running" || entry.toolPhase === "declared") {
-      return { marker: "◐", className: "text-[var(--mpi-focus)]" };
+      return { marker: RUNNING_MARKER, className: "text-[var(--mpi-focus)]" };
     }
-    if (readToolResult(entry).failed) return { marker: "✕", className: "text-[var(--mpi-danger)]" };
-    return { marker: "✓", className: "text-emerald-400" };
+    if (readToolResult(entry).failed) return { marker: FAILED_MARKER, className: "text-[var(--mpi-danger)]" };
+    return { marker: DONE_MARKER, className: "text-emerald-400" };
   }
   if (entry.type === "assistant" && entry.pending === true) {
-    return { marker: "◐", className: "text-[var(--mpi-focus)]" };
+    return { marker: RUNNING_MARKER, className: "text-[var(--mpi-focus)]" };
   }
-  return { marker: "✓", className: "text-emerald-400" };
+  return { marker: DONE_MARKER, className: "text-emerald-400" };
 }
 
 /**
@@ -68,9 +74,11 @@ export function ProcessCard({ row, steps, expanded, onToggle, onOpenPath }: Proc
       >
         <span
           aria-hidden="true"
-          className={`shrink-0 text-xs ${active ? "text-[var(--mpi-focus)]" : "text-[var(--mpi-muted)]"}`}
+          className={`flex shrink-0 items-center ${active ? "text-[var(--mpi-focus)]" : "text-[var(--mpi-muted)]"}`}
         >
-          {active ? "◐" : "✓"}
+          {active
+            ? <LoaderCircle {...ICON_PROPS} size={13} className="animate-spin" data-icon="running" />
+            : <Check {...ICON_PROPS} size={13} data-icon="done" />}
         </span>
         <span className={`shrink-0 text-sm ${active ? "text-[var(--mpi-strong)]" : "text-[var(--mpi-muted)]"}`}>
           {title}
@@ -83,7 +91,9 @@ export function ProcessCard({ row, steps, expanded, onToggle, onOpenPath }: Proc
             </span>
           </>
         )}
-        <span aria-hidden="true" className="ml-auto shrink-0 text-xs text-[var(--mpi-muted)]">›</span>
+        <span aria-hidden="true" className={`ml-auto flex shrink-0 items-center text-[var(--mpi-muted)] transition-transform ${row.expanded ? "rotate-90" : ""}`}>
+          <ChevronRight {...ICON_PROPS} size={14} data-icon="expand" />
+        </span>
       </button>
       {row.expanded ? (
         <ol className="border-t border-[var(--mpi-border)] py-1">
@@ -94,7 +104,7 @@ export function ProcessCard({ row, steps, expanded, onToggle, onOpenPath }: Proc
             const { marker, className } = stepMarker(entry);
             return (
               <li key={`${entry.id}:${index}`} className="flex gap-2 px-3 py-1.5">
-                <span aria-hidden="true" className={`shrink-0 pt-1 text-xs ${className}`}>{marker}</span>
+                <span aria-hidden="true" className={`flex shrink-0 items-center pt-1 ${className}`}>{marker}</span>
                 <div className="min-w-0 flex-1">
                   <ProcessEntryDetail
                     entry={entry}

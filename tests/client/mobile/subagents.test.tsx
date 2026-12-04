@@ -34,7 +34,9 @@ it("提示行显示数量与名字，点开展开全部名字", async () => {
   render(<SubagentHint subagents={roster} />);
 
   const row = screen.getByTestId("subagent-hint");
-  expect(row).toHaveTextContent(/^◔3 个运行中·explorer、reviewer 1、reviewer 2$/);
+  expect(row).toHaveTextContent(/^3 个运行中·explorer、reviewer 1、reviewer 2$/);
+  // 运行标记是转动的矢量图标，不是字形字符。
+  expect(row.querySelector('svg[data-icon="running"]')).toHaveClass("animate-spin");
   expect(row).toHaveAccessibleName("3 个子代理运行中：explorer、reviewer 1、reviewer 2");
   expect(row).toHaveAttribute("aria-expanded", "false");
   // 收起时单行截断，不换行、不占两行高度。

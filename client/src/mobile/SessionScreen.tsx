@@ -1,5 +1,6 @@
 import type { ReactNode, RefObject } from "react";
 import type { SessionStatus } from "@shared/session.js";
+import { ICON_PROPS, Menu, MoreHorizontal } from "../core/ui/icons.js";
 
 export interface SessionScreenProps {
   title: string;
@@ -10,7 +11,7 @@ export interface SessionScreenProps {
   error?: string | null;
   onOpenDrawer?(): void;
   onSessionActions?(): void;
-  /** 抽屉关闭后把焦点还给 `☰`。 */
+  /** 抽屉关闭后把焦点还给抽屉入口（左上角的菜单按钮）。 */
   drawerOpenerRef?: RefObject<HTMLButtonElement | null>;
   children?: ReactNode;
 }
@@ -34,9 +35,9 @@ export function SessionScreen({
           ref={drawerOpenerRef}
           aria-label="打开项目列表"
           onClick={onOpenDrawer}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-lg text-[var(--mpi-text)] transition active:bg-[var(--mpi-hover)]"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[var(--mpi-text)] transition active:bg-[var(--mpi-hover)]"
         >
-          ☰
+          <Menu {...ICON_PROPS} size={20} data-icon="menu" />
         </button>
         <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-[var(--mpi-strong)]">
           {title}
@@ -53,9 +54,9 @@ export function SessionScreen({
           type="button"
           aria-label="会话操作"
           onClick={onSessionActions}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-lg text-[var(--mpi-text)] transition active:bg-[var(--mpi-hover)]"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[var(--mpi-text)] transition active:bg-[var(--mpi-hover)]"
         >
-          ⋯
+          <MoreHorizontal {...ICON_PROPS} size={20} data-icon="more" />
         </button>
       </header>
       {/* 内容区是列向 flex：对话流用 flex-1 撑满，输入区固定在底部。

@@ -98,7 +98,7 @@ it("设置页分三组：模型、账号、关于", async () => {
   render(<SettingsHarness onBack={vi.fn()} onOpenMagpie={vi.fn()} />);
 
   expect(screen.getByRole("heading", { name: "设置" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "← 会话" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "会话" })).toBeInTheDocument();
 
   const model = screen.getByRole("region", { name: "模型" });
   expect(within(model).getByRole("button", { name: /^模型与供应商/ })).toBeInTheDocument();
@@ -194,7 +194,7 @@ it("进入模型与供应商后顶部只有返回和 ⓘ，说明收进弹层", 
 
   fireEvent.click(within(info).getByRole("button", { name: "知道了" }));
   expect(screen.queryByRole("dialog", { name: "关于这个页面" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "← 设置" }));
+  fireEvent.click(screen.getByRole("button", { name: "设置" }));
   expect(onBack).toHaveBeenCalledOnce();
 });
 
@@ -330,10 +330,10 @@ it("抽屉里的设置入口进入设置页，再进 magpie 并逐级返回会�
   fireEvent.click(screen.getByRole("button", { name: /^模型与供应商/ }));
   expect(await screen.findByTitle(FRAME_TITLE)).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: "← 设置" }));
+  fireEvent.click(screen.getByRole("button", { name: "设置" }));
   expect(screen.getByRole("heading", { name: "设置" })).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: "← 会话" }));
+  fireEvent.click(screen.getByRole("button", { name: "会话" }));
   expect(screen.getByRole("button", { name: "打开项目列表" })).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "设置" })).not.toBeInTheDocument();
 });
@@ -348,7 +348,7 @@ it("退出确认打开时返回会话，再进设置不会自己弹回来", asyn
   expect(screen.getByRole("dialog", { name: "退出登录" })).toBeInTheDocument();
 
   // 浮层只属于设置页：返回会话时被收起，不是藏起来等下一屏再冒出来。
-  fireEvent.click(screen.getByRole("button", { name: "← 会话" }));
+  fireEvent.click(screen.getByRole("button", { name: "会话" }));
   expect(screen.queryByRole("dialog")).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "打开项目列表" }));
@@ -369,7 +369,7 @@ it("退出确认打开时进出 magpie 往返，浮层不残留", async () => {
   // 真实设备上遮罩挡住了这一下点击；这里直接触发导航，锁住「换屏即清空浮层」这条不变量。
   fireEvent.click(screen.getByRole("button", { name: /^模型与供应商/ }));
   expect(await screen.findByTitle(FRAME_TITLE)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "← 设置" }));
+  fireEvent.click(screen.getByRole("button", { name: "设置" }));
 
   expect(screen.getByRole("heading", { name: "设置" })).toBeInTheDocument();
   expect(screen.queryByRole("dialog", { name: "退出登录" })).toBeNull();

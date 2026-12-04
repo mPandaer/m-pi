@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { ICON_PROPS, X } from "./icons.js";
 
 export interface ImageLightboxProps {
   source: string | Blob;
@@ -65,9 +66,9 @@ export function ImageLightbox({ source, alt, trigger, fallbackFocus, onClose }: 
           type="button"
           aria-label="关闭图片预览"
           onClick={onClose}
-          className="absolute right-2 top-2 inline-flex size-9 items-center justify-center rounded-full bg-black/70 text-xl text-white focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)]"
+          className="absolute right-2 top-2 inline-flex size-9 items-center justify-center rounded-full bg-black/70 text-white focus-visible:outline-2 focus-visible:outline-[var(--mpi-focus)]"
         >
-          ×
+          <X {...ICON_PROPS} size={18} data-icon="close" />
         </button>
         <img
           src={typeof source === "string" ? source : objectUrl}

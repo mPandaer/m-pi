@@ -8,6 +8,7 @@ import { commandQuery, recordRecentCommand, routeInput } from "../core/commands.
 import { readDraft, writeDraft } from "../core/draft.js";
 import { attachmentToInput, compressImage, makeAttachment, type Attachment } from "../core/image-attach.js";
 import { useAppStore } from "../core/store/app.js";
+import { ArrowUp, ICON_PROPS, Paperclip, Square } from "../core/ui/icons.js";
 import { useSessionStore, type PromptSubmission, type StopStatus } from "../core/store/session.js";
 import { CommandPalette } from "./CommandPalette.js";
 import { ContextRing } from "../core/ui/ContextRing.js";
@@ -29,27 +30,15 @@ function supportsImages(modelState: ModelState | undefined): boolean {
 }
 
 function SendIcon(): JSX.Element {
-  return (
-    <svg data-icon="send" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M8 13V3.5M4 7l4-4 4 4" />
-    </svg>
-  );
+  return <ArrowUp {...ICON_PROPS} data-icon="send" />;
 }
 
 function StopIcon(): JSX.Element {
-  return (
-    <svg data-icon="stop" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-3.5" fill="currentColor">
-      <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
-    </svg>
-  );
+  return <Square {...ICON_PROPS} size={14} fill="currentColor" data-icon="stop" />;
 }
 
 function PaperclipIcon(): JSX.Element {
-  return (
-    <svg data-icon="paperclip" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M14 7.5l-7 7a4 4 0 0 1-5.657-5.657l7-7a3 3 0 0 1 4.243 4.243l-7 7a2 2 0 0 1-2.829-2.829l6-6" />
-    </svg>
-  );
+  return <Paperclip {...ICON_PROPS} data-icon="paperclip" />;
 }
 const MAX_TEXTAREA_HEIGHT = 208;
 

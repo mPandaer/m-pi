@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { MagpieStatus } from "@shared/magpie.js";
 import { fetchMagpieStatus } from "../../core/api.js";
+import { ICON_PROPS, RefreshCw, RotateCw } from "../../core/ui/icons.js";
 
 const MIGRATION_DISMISSED_KEY = "m-pi.magpieMigrationDismissed";
 
@@ -90,9 +91,7 @@ export function MagpieSettings() {
               disabled={loading}
               onClick={refreshStatus}
             >
-              <svg data-icon="refresh" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M13.5 6a5.8 5.8 0 1 0 .2 3.5M13.5 2.5V6H10" />
-              </svg>
+              <RotateCw {...ICON_PROPS} data-icon="refresh" />
             </button>
             {embedUrl && (
               <button
@@ -102,9 +101,7 @@ export function MagpieSettings() {
                 className={`${ACTION} min-w-11 text-[var(--mpi-muted)]`}
                 onClick={() => setResult((previous) => ({ ...previous, reloadToken: previous.reloadToken + 1 }))}
               >
-                <svg data-icon="reload-page" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M8 13.5H2.5v-11h11V6M2.5 5.5h11m0 2v3h-3m3 0a2.75 2.75 0 1 0 .15 2.75" />
-                </svg>
+                <RefreshCw {...ICON_PROPS} data-icon="reload-page" />
               </button>
             )}
           </div>

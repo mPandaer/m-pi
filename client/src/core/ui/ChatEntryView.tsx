@@ -4,6 +4,7 @@ import type { ChatEntry } from "@shared/session.js";
 import type { ChatRow } from "../chat-rows.js";
 import { imageSrcs } from "../session-images.js";
 import { CopyButton } from "./CopyButton.js";
+import { ICON_PROPS, X } from "./icons.js";
 
 import { Markdown } from "./Markdown.js";
 import { ProcessEntryDetail, ProcessSummary } from "./ProcessSummary.js";
@@ -76,7 +77,7 @@ function UserBubble({ sessionId, entry, onPromote, onWithdraw, onOpenImage, copy
               onClick={() => onWithdraw?.(entry.id)}
               className={`inline-flex ${largeTargets ? "size-11" : "size-6"} items-center justify-center rounded text-neutral-400 transition hover:bg-[var(--mpi-hover)] hover:text-[var(--mpi-strong)]`}
             >
-              ×
+              <X {...ICON_PROPS} data-icon="withdraw" />
             </button>
           </div>
         </div>

@@ -167,8 +167,8 @@ test("390×844 手机壳能从抽屉进入设置与 magpie 并逐级返回会话
   });
   expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
 
-  await page.getByRole("button", { name: "← 设置", exact: true }).click();
-  const back = page.getByRole("button", { name: "← 会话", exact: true });
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  const back = page.getByRole("button", { name: "会话", exact: true });
   await expect(page.getByRole("heading", { name: "设置", exact: true })).toBeVisible();
   await expect(back).toBeInViewport();
   await back.click();

@@ -4,6 +4,7 @@ import type { NewSessionDefaults } from "@shared/session.js";
 import { fetchMagpieStatus, fetchNewSessionDefault } from "../core/api.js";
 import { signOut } from "../core/store/auth.js";
 import { modelKey } from "../core/ui/ModelList.js";
+import { ArrowLeft, ICON_PROPS } from "../core/ui/icons.js";
 import { ActionSheet } from "./ActionSheet.js";
 import type { TopLayerControl } from "./useTopLayer.js";
 
@@ -59,9 +60,10 @@ export function SettingsScreen({ onBack, onOpenMagpie, topLayer }: SettingsScree
         <button
           type="button"
           onClick={onBack}
-          className="min-h-11 shrink-0 rounded-md px-2 text-sm text-[var(--mpi-focus)] active:bg-[var(--mpi-hover)]"
+          className="flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-sm text-[var(--mpi-focus)] active:bg-[var(--mpi-hover)]"
         >
-          ← 会话
+          <ArrowLeft {...ICON_PROPS} data-icon="back" />
+          会话
         </button>
         <h1 className="text-sm font-semibold text-[var(--mpi-strong)]">设置</h1>
       </header>

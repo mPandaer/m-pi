@@ -144,7 +144,7 @@ test.describe("手机壳排队气泡", () => {
     const input = page.getByLabel("输入消息");
     // 运行中手机端是排队 + 停止两个按钮；停止键带可见文字。
     await expect(composer.getByRole("button", { name: "排队发送" })).toBeVisible();
-    await expect(composer.getByRole("button", { name: "停止" })).toContainText("停止 ■");
+    await expect(composer.getByRole("button", { name: "停止" })).toContainText("停止");
 
     await input.fill("排队消息-手机");
     await composer.getByRole("button", { name: "排队发送" }).click();

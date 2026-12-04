@@ -151,7 +151,7 @@ it("模型按供应商分组，当前模型打勾", () => {
 
   const current = modelList().getByRole("option", { name: /claude-sonnet-4\.5/ });
   expect(current).toHaveAttribute("aria-selected", "true");
-  expect(current).toHaveTextContent("✓");
+  expect(current.querySelector('svg[data-icon="current"]')).not.toBeNull();
   expect(modelList().getAllByRole("option", { selected: true })).toHaveLength(1);
 });
 

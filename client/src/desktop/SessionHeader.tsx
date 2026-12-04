@@ -4,6 +4,7 @@ import type { StopStatus } from "../core/store/session.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 import { SESSION_STATUS_LABEL } from "../core/session-status.js";
+import { ICON_PROPS, MoreHorizontal } from "../core/ui/icons.js";
 
 export interface SessionHeaderProps {
   title: string;
@@ -124,9 +125,9 @@ export function SessionHeader({
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         onClick={() => setMenuOpen((open) => !open)}
-        className="rounded-md border border-[var(--mpi-border)] px-2 py-1 text-xs text-neutral-300 transition hover:bg-[var(--mpi-hover)]"
+        className="flex items-center justify-center rounded-md border border-[var(--mpi-border)] px-2 py-1 text-xs text-neutral-300 transition hover:bg-[var(--mpi-hover)]"
       >
-        ⋯
+        <MoreHorizontal {...ICON_PROPS} size={14} data-icon="more" />
       </button>
 
       {menuOpen ? (

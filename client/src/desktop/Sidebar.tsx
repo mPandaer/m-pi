@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { useScrollActivity } from "../core/hooks/useScrollActivity.js";
+import { ICON_PROPS, Plus, Settings } from "../core/ui/icons.js";
 import type { Project, SessionSummary } from "@shared/types.js";
 import { EmptyState } from "./EmptyState.js";
 import { ProjectGroup } from "./ProjectGroup.js";
@@ -78,9 +79,10 @@ export function Sidebar({
           <button
             type="button"
             onClick={onAddProject}
-            className="min-w-0 flex-1 rounded-md px-2 py-2 text-left text-sm text-neutral-400 transition hover:bg-[var(--mpi-hover)] hover:text-neutral-100"
+            className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-2 py-2 text-left text-sm text-neutral-400 transition hover:bg-[var(--mpi-hover)] hover:text-neutral-100"
           >
-            ＋ 添加项目…
+            <Plus {...ICON_PROPS} data-icon="plus" />
+            添加项目…
           </button>
           {onOpenSettings === undefined ? null : (
             <button
@@ -90,11 +92,7 @@ export function Sidebar({
               onClick={onOpenSettings}
               className="flex shrink-0 items-center justify-center rounded-md p-2.5 text-neutral-400 transition hover:bg-[var(--mpi-hover)] hover:text-neutral-100"
             >
-              <svg data-icon="settings" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                <circle cx="8" cy="8" r="2" />
-                <circle cx="8" cy="8" r="4.6" />
-                <path d="M12.6 8H14.1M8 12.6V14.1M3.4 8H1.9M8 3.4V1.9M11.3 11.3L12.3 12.3M11.3 4.7L12.3 3.7M4.7 11.3L3.7 12.3M4.7 4.7L3.7 3.7" />
-              </svg>
+              <Settings {...ICON_PROPS} data-icon="settings" />
             </button>
           )}
         </div>

@@ -1,6 +1,7 @@
 import { useId } from "react";
 import type { KeyboardEvent, RefObject } from "react";
 import type { ModelOption } from "@shared/session.js";
+import { Check, ICON_PROPS, Star } from "./icons.js";
 
 export interface ModelListProps {
   models: ModelOption[];
@@ -102,12 +103,12 @@ export function ModelList({
                 highlighted ? "bg-[var(--mpi-hover)]" : "hover:bg-[var(--mpi-hover)]"
               }`}
             >
-              <span aria-hidden="true" className="w-3 shrink-0 text-xs text-[var(--mpi-focus)]">
-                {current ? "✓" : ""}
+              <span aria-hidden="true" className="flex w-3 shrink-0 justify-center text-[var(--mpi-focus)]">
+                {current ? <Check {...ICON_PROPS} size={12} data-icon="current" /> : null}
               </span>
               {isDefault ? (
-                <span role="img" aria-label="新会话默认" title="新会话默认" className="shrink-0 text-xs text-amber-400">
-                  ★
+                <span role="img" aria-label="新会话默认" title="新会话默认" className="flex shrink-0 text-amber-400">
+                  <Star {...ICON_PROPS} size={12} fill="currentColor" data-icon="default" />
                 </span>
               ) : null}
               <span className="min-w-0 flex-1">

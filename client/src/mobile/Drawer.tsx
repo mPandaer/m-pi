@@ -3,6 +3,7 @@ import { isUnread, type SessionSummary } from "@shared/types.js";
 import type { SessionStatus } from "@shared/session.js";
 import { SESSION_STATUS_DOT, SESSION_STATUS_LABEL, sessionStatus } from "../core/session-status.js";
 import { useCollapsedProjects } from "../core/hooks/useCollapsedProjects.js";
+import { ChevronDown, ChevronRight, ICON_PROPS, MoreHorizontal, Plus, Settings, X } from "../core/ui/icons.js";
 import { useAppStore } from "../core/store/app.js";
 import { ProjectActions } from "./sheets/ProjectActions.js";
 import { ProjectPicker } from "./sheets/ProjectPicker.js";
@@ -43,7 +44,7 @@ function formatRelativeTime(iso: string): string {
 }
 
 /**
- * 手机端抽屉：项目折叠组 + 两行会话 + 行尾 ⋯ 动作表 + 末尾「设置」+ 右下浮动「＋」。
+ * 手机端抽屉：项目折叠组 + 两行会话 + 行尾动作按钮 + 末尾「设置」+ 右下浮动新建按钮。
  * 关闭时整块 `inert` + `aria-hidden`，只剩滑出动画占位；焦点由调用方还给 `☰`。
  */
 export function Drawer({
@@ -106,9 +107,9 @@ export function Drawer({
             ref={closeButtonRef}
             aria-label="关闭项目列表"
             onClick={onClose}
-            className="flex h-11 w-11 items-center justify-center rounded-md text-lg text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]"
+            className="flex h-11 w-11 items-center justify-center rounded-md text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]"
           >
-            ×
+            <X {...ICON_PROPS} size={20} data-icon="close" />
           </button>
         </div>
 
@@ -119,7 +120,7 @@ export function Drawer({
         <div
           data-testid="drawer-list"
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2"
-          // 96px 让滚动到底的最后一行越过浮动「＋」；再加安全区，横屏缩短时同一行仍可点。
+          // 96px 让滚动到底的最后一行越过浮动新建按钮；再加安全区，横屏缩短时同一行仍可点。
           style={{ paddingBottom: "calc(96px + env(safe-area-inset-bottom, 0px))" }}
         >
           {listError === null ? null : (
@@ -145,8 +146,10 @@ export function Drawer({
                       aria-expanded={!isCollapsed}
                       className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 py-2 text-left text-[13px] font-semibold text-[var(--mpi-strong)]"
                     >
-                      <span aria-hidden="true" className="w-2 shrink-0 text-[10px] text-[var(--mpi-muted)]">
-                        {isCollapsed ? "▸" : "▾"}
+                      <span aria-hidden="true" className="flex w-3 shrink-0 justify-center text-[var(--mpi-muted)]">
+                        {isCollapsed
+                          ? <ChevronRight {...ICON_PROPS} size={12} data-icon="collapsed" />
+                          : <ChevronDown {...ICON_PROPS} size={12} data-icon="expanded" />}
                       </span>
                       <span className="truncate">{project.name}</span>
                       {unreadCount > 0 ? (
@@ -164,7 +167,7 @@ export function Drawer({
                       onClick={() => topLayer.open({ kind: "project-actions", project })}
                       className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]"
                     >
-                      ⋯
+                      <MoreHorizontal {...ICON_PROPS} size={20} data-icon="more" />
                     </button>
                   </div>
 
@@ -187,11 +190,13 @@ export function Drawer({
             })
           )}
 
-          {/* 列表末尾留白，避开浮动「＋」。 */}
+          {/* 列表末尾留白，避开浮动新建按钮。 */}
           <div className="mt-2 border-t border-[var(--mpi-border)] pt-1">
             <button type="button" onClick={() => topLayer.open({ kind: "add-project" })}
               className="flex min-h-11 w-full items-center gap-2 rounded-md px-1 text-left text-[13px] text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]">
-              <span aria-hidden="true" className="w-4 shrink-0 text-center">＋</span>
+              <span aria-hidden="true" className="flex w-4 shrink-0 justify-center">
+                <Plus {...ICON_PROPS} data-icon="plus" />
+              </span>
               添加项目
             </button>
             <button
@@ -199,7 +204,9 @@ export function Drawer({
               onClick={onOpenSettings}
               className="flex min-h-11 w-full items-center gap-2 rounded-md px-1 text-left text-[13px] text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]"
             >
-              <span aria-hidden="true" className="w-4 shrink-0 text-center">⚙</span>
+              <span aria-hidden="true" className="flex w-4 shrink-0 justify-center">
+                <Settings {...ICON_PROPS} data-icon="settings" />
+              </span>
               <span>设置</span>
             </button>
           </div>
@@ -209,9 +216,9 @@ export function Drawer({
           type="button"
           aria-label="新建会话"
           onClick={() => topLayer.open(projects.length === 0 ? { kind: "add-project" } : { kind: "project-picker" })}
-          className="absolute bottom-4 right-4 z-10 flex size-14 items-center justify-center rounded-full bg-[var(--mpi-action)] text-2xl leading-none text-white shadow-lg active:bg-[#3c68bf]"
+          className="absolute bottom-4 right-4 z-10 flex size-14 items-center justify-center rounded-full bg-[var(--mpi-action)] text-white shadow-lg active:bg-[#3c68bf]"
         >
-          ＋
+          <Plus {...ICON_PROPS} size={24} data-icon="new-session" />
         </button>
       </aside>
 
@@ -293,7 +300,7 @@ function SessionRowItem({
         onClick={() => onOpenActions(session)}
         className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]"
       >
-        ⋯
+        <MoreHorizontal {...ICON_PROPS} size={20} data-icon="more" />
       </button>
     </li>
   );

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../../core/api.js";
+import { ArrowUp, ICON_PROPS } from "../../core/ui/icons.js";
 
 interface DirectoryListing {
   path: string;
@@ -32,8 +33,9 @@ export function ProjectDirectoryPicker({ path, onNavigate }: { path: string; onN
         <>
           <p className="break-all py-2 text-xs text-[var(--mpi-muted)]">{listing.path}</p>
           {listing.parent === null ? null : (
-            <button type="button" className="min-h-11 w-full text-left text-[var(--mpi-focus)]" onClick={() => onNavigate(listing.parent!)}>
-              ↑ 上一级
+            <button type="button" className="flex min-h-11 w-full items-center gap-1 text-left text-[var(--mpi-focus)]" onClick={() => onNavigate(listing.parent!)}>
+              <ArrowUp {...ICON_PROPS} data-icon="parent" />
+              上一级
             </button>
           )}
           {listing.directories.map((directory) => (

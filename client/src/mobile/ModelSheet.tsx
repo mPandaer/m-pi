@@ -4,6 +4,7 @@ import { ApiError, fetchNewSessionDefault, setNewSessionDefault } from "../core/
 import { beginDefaultWrite } from "../core/default-writes.js";
 import { useSessionStore } from "../core/store/session.js";
 import { modelIdentity, modelKey } from "../core/ui/ModelList.js";
+import { Check, ICON_PROPS } from "../core/ui/icons.js";
 
 export interface ModelSheetProps {
   sessionId: string;
@@ -295,8 +296,8 @@ export function ModelSheet({ sessionId, onClose }: ModelSheetProps) {
                       onClick={() => selectModel(model)}
                       className="flex min-h-12 w-full items-center gap-2 rounded px-2 py-1.5 text-left active:bg-[var(--mpi-hover)]"
                     >
-                      <span aria-hidden="true" className="w-4 shrink-0 text-center text-xs text-[var(--mpi-focus)]">
-                        {current ? "✓" : ""}
+                      <span aria-hidden="true" className="flex w-4 shrink-0 justify-center text-[var(--mpi-focus)]">
+                        {current ? <Check {...ICON_PROPS} data-icon="current" /> : null}
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[15px] text-[var(--mpi-strong)]">{model.modelId}</span>

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { CSSProperties, JSX } from "react";
+import type { CSSProperties } from "react";
 import type { CommandInfo, ContextUsage, ImageInput, ModelState, SessionStatus, SubagentInfo } from "@shared/session.js";
 import type { PromptSendMode } from "@shared/ws.js";
 import { MAX_IMAGES_PER_MESSAGE } from "@shared/images.js";
@@ -8,6 +8,7 @@ import { readDraft, writeDraft } from "../core/draft.js";
 import { attachmentToInput, compressImage, type Attachment } from "../core/image-attach.js";
 import { useSessionStore, type PromptSubmission, type StopStatus } from "../core/store/session.js";
 import { ContextRing } from "../core/ui/ContextRing.js";
+import { ArrowUp, Clock, ICON_PROPS, Paperclip, Square, X } from "../core/ui/icons.js";
 import { MobileCommandPalette } from "./CommandPalette.js";
 import { SubagentHint } from "./SubagentHint.js";
 import { useTopLayer, type TopLayerControl } from "./useTopLayer.js";
@@ -108,17 +109,9 @@ function paletteMaxHeight({ availableAbove, viewportHeight }: ComposerMetrics): 
   return Math.max(0, Math.min(viewportHeight * PALETTE_MAX_RATIO, availableAbove - PALETTE_MARGIN));
 }
 
-function PaperclipIcon(): JSX.Element {
-  return (
-    <svg data-icon="paperclip" aria-hidden="true" focusable="false" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M14 7.5l-7 7a4 4 0 0 1-5.657-5.657l7-7a3 3 0 0 1 4.243 4.243l-7 7a2 2 0 0 1-2.829-2.829l6-6" />
-    </svg>
-  );
-}
-
 /**
- * 手机端输入区：Enter 换行，点发送才发出；运行中同时给出「排队 ↑」与「停止 ■」。
- * 模型 chip、上下文环与 📎 在输入框下方的工具行，发送键独立在输入框外。
+ * 手机端输入区：Enter 换行，点发送才发出；运行中同时给出「排队」与「停止」。
+ * 模型 chip、上下文环与回形针在输入框下方的工具行，发送键独立在输入框外。
  */
 export function Composer({
   sessionId,
@@ -640,7 +633,9 @@ export function Composer({
                   onClick={() => removeAttachment(attachment)}
                   className="absolute right-0 top-0 inline-flex size-11 items-start justify-end rounded"
                 >
-                  <span aria-hidden="true" className="grid size-5 place-items-center rounded-full bg-black/70 text-xs text-white">×</span>
+                  <span aria-hidden="true" className="grid size-5 place-items-center rounded-full bg-black/70 text-white">
+                    <X {...ICON_PROPS} size={12} data-icon="remove" />
+                  </span>
                 </button>
               </li>
             ))}
@@ -699,7 +694,7 @@ export function Composer({
           onClick={() => fileInputRef.current?.click()}
           className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-[var(--mpi-muted)] transition active:bg-[var(--mpi-hover)] disabled:cursor-not-allowed disabled:text-[var(--mpi-muted)] disabled:opacity-50"
         >
-          <PaperclipIcon />
+          <Paperclip {...ICON_PROPS} data-icon="paperclip" />
         </button>
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
           {running ? (
@@ -713,7 +708,7 @@ export function Composer({
                 disabled={!canActivateSend}
                 className="inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg border border-dashed border-[var(--mpi-focus)] bg-[var(--mpi-focus)]/15 px-3 text-sm font-semibold text-[var(--mpi-focus)] transition active:bg-[var(--mpi-focus)]/25 disabled:border-[var(--mpi-border)] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
-                排队 <span aria-hidden="true">↑</span>
+                排队 <Clock {...ICON_PROPS} data-icon="queue" />
               </button>
               <button
                 type="button"
@@ -724,7 +719,7 @@ export function Composer({
                 disabled={!canStop}
                 className="inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg bg-[var(--mpi-danger)] px-3 text-sm font-semibold text-white transition active:bg-[#c85a50] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
               >
-                {stopLabel} <span aria-hidden="true">■</span>
+                {stopLabel} <Square {...ICON_PROPS} fill="currentColor" data-icon="stop" />
               </button>
             </>
           ) : (
@@ -737,7 +732,7 @@ export function Composer({
               disabled={!canActivateSend}
               className="inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg bg-[var(--mpi-action)] px-4 text-sm font-semibold text-white transition active:bg-[#3c68bf] disabled:bg-[var(--mpi-raised)] disabled:text-[var(--mpi-muted)]"
             >
-              发送 <span aria-hidden="true">↑</span>
+              发送 <ArrowUp {...ICON_PROPS} data-icon="send" />
             </button>
           )}
         </div>

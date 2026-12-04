@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { MagpieStatus } from "@shared/magpie.js";
 import { fetchMagpieStatus } from "../core/api.js";
 import { InfoSheet } from "./sheets/InfoSheet.js";
+import { ArrowLeft, ICON_PROPS, Info } from "../core/ui/icons.js";
 
 export interface MagpieScreenProps {
   onBack(): void;
@@ -15,7 +16,7 @@ interface StatusResult {
   refreshError: string | null;
 }
 
-/** ⓘ 弹层里的说明：按当前状态只挑相关的那几条，问题提示放在最前。 */
+/** 信息弹层里的说明：按当前状态只挑相关的那几条，问题提示放在最前。 */
 function infoContent(
   status: MagpieStatus | undefined,
   online: boolean,
@@ -64,9 +65,9 @@ function infoContent(
 }
 
 /**
- * 手机端 magpie 嵌入页：顶部只有返回、标题与 ⓘ，iframe 撑满剩余高度。
+ * 手机端 magpie 嵌入页：顶部只有返回、标题与信息按钮，iframe 撑满剩余高度。
  * 主屏只有一行状态（在线/离线/未配置）＋未配置时的空态卡片；
- * 所有说明段落、刷新失败提示与刷新动作都收进 ⓘ。
+ * 所有说明段落、刷新失败提示与刷新动作都收进信息弹层。
  */
 export function MagpieScreen({ onBack }: MagpieScreenProps) {
   const [{ status, reloadToken, refreshError }, setResult] = useState<StatusResult>({
@@ -120,11 +121,11 @@ export function MagpieScreen({ onBack }: MagpieScreenProps) {
   const unconfigured = status?.configured === false;
   const initialFailure = status === undefined && refreshError !== null;
   const notice = initialFailure ? "magpie 未运行；无法读取状态，请重试。" : status?.notice;
-  // 未配置时的说明就是 ⓘ 里的配置步骤，不重复一遍状态提示。
+  // 未配置时的说明就是信息弹层里的配置步骤，不重复一遍状态提示。
   const shownNotice = unconfigured ? undefined : notice;
   const statusLabel = unconfigured ? "magpie 未配置" : online ? "magpie 在线" : "magpie 离线";
 
-  // 顶栏只留返回、标题与 ⓘ；状态刷新、重载 iframe、新标签页打开收在 ⓘ 弹层底部。
+  // 顶栏只留返回、标题与信息按钮；状态刷新、重载 iframe、新标签页打开收在信息弹层底部。
   const infoActions = (
     <>
       <button type="button" className={SHEET_ACTION} disabled={loading} onClick={refreshStatus}>
@@ -149,18 +150,19 @@ export function MagpieScreen({ onBack }: MagpieScreenProps) {
         <button
           type="button"
           onClick={onBack}
-          className="min-h-11 shrink-0 rounded-md px-2 text-sm text-[var(--mpi-focus)] active:bg-[var(--mpi-hover)]"
+          className="flex min-h-11 shrink-0 items-center gap-1 rounded-md px-2 text-sm text-[var(--mpi-focus)] active:bg-[var(--mpi-hover)]"
         >
-          ← 设置
+          <ArrowLeft {...ICON_PROPS} data-icon="back" />
+          设置
         </button>
         <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-[var(--mpi-strong)]">模型与供应商</h1>
         <button
           type="button"
           aria-label="关于这个页面"
           onClick={() => setInfoOpen(true)}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[15px] text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-[var(--mpi-muted)] active:bg-[var(--mpi-hover)]"
         >
-          ⓘ
+          <Info {...ICON_PROPS} size={18} data-icon="info" />
         </button>
       </header>
 
@@ -168,7 +170,7 @@ export function MagpieScreen({ onBack }: MagpieScreenProps) {
         {status === undefined && !initialFailure ? (
           <p role="status" className="px-3 py-2 text-sm text-[var(--mpi-muted)]">正在读取 magpie 状态…</p>
         ) : (
-          // 主屏只留一行状态：说明文字与重试都在 ⓘ 里。
+          // 主屏只留一行状态：说明文字与重试都在信息按钮的弹层里。
           <p
             role="status"
             className={`shrink-0 border-b border-[var(--mpi-border)] px-3 py-2 text-xs ${
