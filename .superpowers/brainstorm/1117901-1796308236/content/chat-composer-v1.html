@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>手机端对话页 · 输入区两种排法</title>
+<style>
+  :root {
+    --canvas:#1e1f22; --sidebar:#2b2d30; --border:#393b40; --text:#bcbec4; --surface:#25262a;
+    --raised:#303236; --muted:#a6a8ad; --strong:#dfe1e5; --hover:#34363a; --selected:#2e436e;
+    --focus:#6c9ef8; --action:#335fba; --bubble:#2f3a54; --bubble-border:#3d4a69;
+    --warn:#d9a13b; --danger:#e06c60;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; padding:26px 18px 60px; background:#16171a; color:var(--text);
+    font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-text-size-adjust:100%;
+  }
+  .page { max-width:1180px; margin:0 auto; }
+  h2 { margin:0 0 6px; font-size:21px; color:var(--strong); }
+  .subtitle { margin:0 0 22px; font-size:13.5px; color:var(--muted); }
+  .row { display:flex; gap:24px; flex-wrap:wrap; align-items:flex-start; }
+  .col { flex:1 1 350px; min-width:300px; }
+  .head { display:flex; align-items:baseline; gap:8px; margin-bottom:9px; }
+  .badge { width:20px; height:20px; flex:none; border-radius:6px; background:#2e436e; color:#eaf0ff;
+           font-size:12px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; }
+  .head h3 { margin:0; font-size:14px; color:var(--strong); font-weight:600; }
+  .head span { font-size:12px; color:var(--muted); }
+
+  .phone {
+    width:100%; max-width:390px; height:740px; margin:0 auto; display:flex; flex-direction:column;
+    position:relative; background:var(--canvas); border:1px solid #404347; border-radius:26px;
+    overflow:hidden; box-shadow:0 18px 44px rgba(0,0,0,.5);
+  }
+  .status-bar { display:flex; justify-content:space-between; padding:7px 16px 3px; font-size:11px; color:var(--muted); flex:none; }
+  .header { display:flex; align-items:center; gap:9px; padding:7px 12px 9px; border-bottom:1px solid var(--border); flex:none; }
+  .header h1 { margin:0; font-size:14px; font-weight:600; color:var(--strong); flex:1; min-width:0;
+               overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .icon-btn { width:34px; height:32px; display:inline-flex; align-items:center; justify-content:center;
+              border:1px solid var(--border); border-radius:8px; color:var(--muted); font-size:15px;
+              background:transparent; flex:none; cursor:pointer; font-family:inherit; }
+  .icon-btn:hover { background:var(--hover); color:var(--strong); }
+  .status-chip { flex:none; font-size:11px; color:var(--focus); border:1px solid rgba(108,158,248,.35);
+                 background:rgba(108,158,248,.12); border-radius:999px; padding:1px 8px; }
+
+  .chat { flex:1; min-height:0; overflow-y:auto; padding:12px 14px 10px; }
+  .chat::-webkit-scrollbar { width:0; }
+  .msg-user { margin-left:auto; width:fit-content; max-width:86%; background:var(--bubble);
+              border:1px solid var(--bubble-border); border-radius:14px; padding:8px 12px; font-size:14px; color:var(--strong); }
+  .msg-ai { margin-top:12px; font-size:14px; }
+  .msg-ai p { margin:0 0 9px; }
+  .msg-ai code { font-family:ui-monospace,Menlo,monospace; font-size:12.5px; background:#2b2d30;
+                 padding:1px 5px; border-radius:4px; color:#e1e4e8; }
+  .code-block { border:1px solid var(--border); border-radius:9px; overflow:hidden; margin:9px 0; background:#17181a; }
+  .code-block .cb-head { display:flex; justify-content:space-between; align-items:center; padding:5px 9px;
+                         border-bottom:1px solid var(--border); background:var(--raised); font-size:11px; color:var(--muted); }
+  .code-block pre { margin:0; padding:9px 10px; font-family:ui-monospace,Menlo,monospace; font-size:11.5px;
+                    line-height:1.6; color:#cfd3d9; overflow-x:auto; }
+
+  .proc { border:1px solid var(--border); background:var(--surface); border-radius:12px; overflow:hidden; margin:12px 0; }
+  .proc-head { display:flex; align-items:center; gap:9px; padding:10px 12px; cursor:pointer; }
+  .proc-head:hover { background:var(--raised); }
+  .pulse { width:14px; height:14px; flex:none; border-radius:50%; border:2px solid rgba(108,158,248,.25);
+           border-top-color:var(--focus); animation:spin 900ms linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .proc-head .title { font-size:13px; color:var(--strong); flex:none; }
+  .proc-head .activity { font-size:13px; min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .proc-head .activity .mono { font-family:ui-monospace,Menlo,monospace; font-size:12.5px; color:#cfd3d9; }
+  .proc-head .chev { flex:none; color:var(--muted); font-size:11px; }
+  .proc-body { display:none; border-top:1px solid var(--border); padding:4px 0; }
+  .proc.open .proc-body { display:block; }
+  .proc.open .chev { transform:rotate(90deg); }
+  .step { display:flex; gap:8px; padding:6px 12px; font-size:12.5px; }
+  .step .mark { flex:none; width:12px; color:#6fbf8f; font-size:11px; padding-top:2px; }
+  .step.running .mark { color:var(--focus); }
+  .step code { font-family:ui-monospace,Menlo,monospace; font-size:12px; background:var(--canvas); padding:1px 5px; border-radius:4px; }
+
+  .proc.done .pulse { border:none; animation:none; background:rgba(111,191,143,.15); color:#6fbf8f;
+                      width:14px; height:14px; display:inline-flex; align-items:center; justify-content:center; font-size:10px; }
+  .proc.done .proc-head { padding:7px 12px; }
+  .proc.done .proc-head .title { color:var(--muted); font-weight:400; font-size:12.5px; }
+  .proc.done .activity { display:none; }
+
+  .queued { margin-left:auto; width:fit-content; max-width:86%; border:1px dashed var(--focus);
+            background:var(--bubble); border-radius:14px; padding:7px 11px; font-size:13.5px; margin-top:12px; }
+  .queued .q-head { display:flex; align-items:center; gap:7px; margin-bottom:3px; font-size:11px; color:var(--focus); }
+  .queued .q-head .act { margin-left:auto; display:flex; gap:9px; }
+  .queued .q-head .act span { text-decoration:underline; text-underline-offset:2px; }
+
+  /* ---- 输入区 A：发送键在框内 ---- */
+  .composer { flex:none; border-top:1px solid var(--border); padding:10px 12px 14px; }
+  .cbox { border:1px solid var(--border); border-radius:14px; background:var(--surface); }
+  .cbox:focus-within { border-color:var(--focus); }
+  .cinput { padding:11px 13px 3px; font-size:15px; color:var(--strong); min-height:52px; line-height:1.5; }
+  .cinput .ph { color:#6a6d74; }
+  .crow { display:flex; align-items:center; gap:8px; padding:3px 7px 7px; }
+  .chip { font-size:11.5px; color:var(--muted); padding:4px 7px; border-radius:7px; max-width:160px;
+          overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .chip:hover { background:var(--hover); }
+  .ring { width:18px; height:18px; border-radius:50%; border:2px solid var(--border); border-top-color:var(--focus); flex:none; }
+  .spacer { margin-left:auto; }
+  .attach { width:32px; height:32px; display:inline-flex; align-items:center; justify-content:center;
+            color:var(--muted); border-radius:8px; }
+  .attach:hover { background:var(--hover); color:var(--strong); }
+  .send { width:40px; height:40px; flex:none; border-radius:11px; background:var(--action);
+          display:inline-flex; align-items:center; justify-content:center; color:#fff; }
+  .send:hover { background:#3c68bf; }
+
+  /* ---- 输入区 B：工具行在框外 ---- */
+  .composer-b { padding:10px 12px 14px; }
+  .cbox-b { border:1px solid var(--border); border-radius:14px; background:var(--surface); }
+  .cbox-b:focus-within { border-color:var(--focus); }
+  .toolrow { display:flex; align-items:center; gap:8px; padding:8px 2px 0; }
+  .send-b {
+    margin-left:auto; display:inline-flex; align-items:center; gap:6px; flex:none;
+    background:var(--action); color:#fff; border:none; border-radius:11px;
+    padding:0 16px; height:40px; font:inherit; font-size:14px; font-weight:600; cursor:pointer;
+  }
+  .send-b:hover { background:#3c68bf; }
+
+  .caption { margin:10px 4px 0; font-size:12.5px; color:var(--muted); line-height:1.6; }
+  .caption b { color:var(--strong); font-weight:600; }
+  .hint { text-align:center; font-size:12.5px; color:var(--muted); margin-top:24px; }
+  @media (max-width:760px){ body{padding:18px 10px 40px} .phone{height:680px} }
+</style>
+</head>
+<body>
+<div class="page">
+  <h2>手机端对话页：输入区两种排法</h2>
+  <p class="subtitle">其它部分一样（会话头、执行过程卡、排队气泡、代码块），只有输入区不同。点执行过程卡能展开。</p>
+
+  <div class="row">
+    <!-- A -->
+    <div class="col">
+      <div class="head"><span class="badge">A</span><h3>发送键在输入框里</h3><span>和桌面端一致</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header">
+          <button class="icon-btn">☰</button>
+          <h1>加一个导出按钮</h1>
+          <span class="status-chip">运行中</span>
+          <button class="icon-btn">⋯</button>
+        </div>
+        <div class="chat">
+          <div class="msg-user">帮我在这页加一个导出按钮，再加个确认</div>
+          <div class="proc">
+            <div class="proc-head" onclick="this.parentElement.classList.toggle('open')">
+              <span class="pulse"></span><span class="title">执行中</span>
+              <span class="activity">正在运行 <span class="mono">pnpm test</span></span>
+              <span class="chev">›</span>
+            </div>
+            <div class="proc-body">
+              <div class="step"><span class="mark">✓</span><span>读取 <code>Composer.tsx</code></span></div>
+              <div class="step"><span class="mark">✓</span><span>修改 <code>Composer.tsx</code></span></div>
+              <div class="step running"><span class="mark">◐</span><span>运行 <code>pnpm test</code></span></div>
+            </div>
+          </div>
+          <div class="msg-ai">
+            <p>已经加好了。导出按钮放在输入区右侧，点击后先弹确认：</p>
+            <div class="code-block">
+              <div class="cb-head"><span>tsx</span><span>复制</span></div>
+              <pre>&lt;button aria-label="导出会话"
+  onClick={() =&gt; setConfirm(true)}&gt;
+  导出
+&lt;/button&gt;</pre>
+            </div>
+          </div>
+          <div class="queued">
+            <div class="q-head"><span>排队中</span><span class="act"><span>立即发</span><span>×</span></span></div>
+            顺便把导出文件名也改一下
+          </div>
+          <div class="proc done">
+            <div class="proc-head" onclick="this.parentElement.classList.toggle('open')">
+              <span class="pulse">✓</span><span class="title">执行完成</span><span class="chev" style="margin-left:auto">›</span>
+            </div>
+            <div class="proc-body">
+              <div class="step"><span class="mark">✓</span><span>读取 <code>Composer.tsx</code></span></div>
+            </div>
+          </div>
+        </div>
+        <div class="composer">
+          <div class="cbox">
+            <div class="cinput"><span class="ph">输入消息…</span></div>
+            <div class="crow">
+              <span class="chip">claude-sonnet-4.5</span>
+              <span class="ring"></span>
+              <span class="spacer"></span>
+              <span class="attach">📎</span>
+              <span class="send">↑</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：和桌面端同一套结构，输入框是一个完整整体。<br><b>代价</b>：发送键挤在 40px 的小方格里，键盘上方那一行里还有模型、环、附件，四个小目标并排，容易点错。</p>
+    </div>
+
+    <!-- B -->
+    <div class="col">
+      <div class="head"><span class="badge">B</span><h3>发送键在框外，带文字</h3><span>工具行单独一行</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header">
+          <button class="icon-btn">☰</button>
+          <h1>加一个导出按钮</h1>
+          <span class="status-chip">运行中</span>
+          <button class="icon-btn">⋯</button>
+        </div>
+        <div class="chat">
+          <div class="msg-user">帮我在这页加一个导出按钮，再加个确认</div>
+          <div class="proc">
+            <div class="proc-head" onclick="this.parentElement.classList.toggle('open')">
+              <span class="pulse"></span><span class="title">执行中</span>
+              <span class="activity">正在运行 <span class="mono">pnpm test</span></span>
+              <span class="chev">›</span>
+            </div>
+            <div class="proc-body">
+              <div class="step"><span class="mark">✓</span><span>读取 <code>Composer.tsx</code></span></div>
+              <div class="step"><span class="mark">✓</span><span>修改 <code>Composer.tsx</code></span></div>
+              <div class="step running"><span class="mark">◐</span><span>运行 <code>pnpm test</code></span></div>
+            </div>
+          </div>
+          <div class="msg-ai">
+            <p>已经加好了。导出按钮放在输入区右侧，点击后先弹确认：</p>
+            <div class="code-block">
+              <div class="cb-head"><span>tsx</span><span>复制</span></div>
+              <pre>&lt;button aria-label="导出会话"
+  onClick={() =&gt; setConfirm(true)}&gt;
+  导出
+&lt;/button&gt;</pre>
+            </div>
+          </div>
+          <div class="queued">
+            <div class="q-head"><span>排队中</span><span class="act"><span>立即发</span><span>×</span></span></div>
+            顺便把导出文件名也改一下
+          </div>
+          <div class="proc done">
+            <div class="proc-head" onclick="this.parentElement.classList.toggle('open')">
+              <span class="pulse">✓</span><span class="title">执行完成</span><span class="chev" style="margin-left:auto">›</span>
+            </div>
+          </div>
+        </div>
+        <div class="composer-b">
+          <div class="cbox-b">
+            <div class="cinput"><span class="ph">输入消息…</span></div>
+          </div>
+          <div class="toolrow">
+            <span class="chip">claude-sonnet-4.5</span>
+            <span class="ring"></span>
+            <span class="attach">📎</span>
+            <button class="send-b">发送 ↑</button>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：发送是这个页面最重要的按钮，占 40×88 且带文字，闭眼也能按到；模型和附件离它远一点。<br><b>代价</b>：输入框和工具行分成两块，视觉上不如 A 紧凑；键盘弹出时多占约 8px 高度。</p>
+    </div>
+  </div>
+
+  <p class="hint">注意：两种都用“Enter 换行、点按钮发送”，所以按钮必须够大、够显眼。选 A 还是 B？</p>
+</div>
+</body>
+</html>

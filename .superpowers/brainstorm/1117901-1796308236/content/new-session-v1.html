@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>新建会话：浮动按钮放哪</title>
+<style>
+  :root {
+    --canvas:#1e1f22; --sidebar:#2b2d30; --border:#393b40; --text:#bcbec4; --surface:#25262a;
+    --raised:#303236; --muted:#a6a8ad; --strong:#dfe1e5; --hover:#34363a; --selected:#2e436e;
+    --focus:#6c9ef8; --action:#335fba; --bubble:#2f3a54; --bubble-border:#3d4a69;
+    --warn:#d9a13b; --danger:#e06c60;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; padding:26px 18px 60px; background:#16171a; color:var(--text);
+    font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-text-size-adjust:100%;
+  }
+  .page { max-width:1180px; margin:0 auto; }
+  h2 { margin:0 0 6px; font-size:21px; color:var(--strong); }
+  .subtitle { margin:0 0 22px; font-size:13.5px; color:var(--muted); }
+  .row { display:flex; gap:22px; flex-wrap:wrap; align-items:flex-start; }
+  .col { flex:1 1 350px; min-width:300px; }
+  .head { display:flex; align-items:baseline; gap:8px; margin-bottom:9px; }
+  .badge { width:20px; height:20px; flex:none; border-radius:6px; background:#2e436e; color:#eaf0ff;
+           font-size:12px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; }
+  .head h3 { margin:0; font-size:14px; color:var(--strong); font-weight:600; }
+  .head span { font-size:12px; color:var(--muted); }
+
+  .phone {
+    width:100%; max-width:390px; height:660px; margin:0 auto; display:flex; flex-direction:column;
+    position:relative; background:var(--canvas); border:1px solid #404347; border-radius:26px;
+    overflow:hidden; box-shadow:0 18px 44px rgba(0,0,0,.5);
+  }
+  .status-bar { display:flex; justify-content:space-between; padding:7px 16px 3px; font-size:11px; color:var(--muted); flex:none; }
+  .body { flex:1; min-height:0; position:relative; display:flex; flex-direction:column; }
+  .drawer { flex:1; min-height:0; display:flex; flex-direction:column; background:var(--sidebar); position:relative; }
+  .drawer-head { display:flex; align-items:center; justify-content:space-between; padding:12px 14px 9px;
+                 font-size:13px; font-weight:600; color:var(--strong); border-bottom:1px solid var(--border); flex:none; }
+  .list { flex:1; min-height:0; overflow-y:auto; padding:8px 8px 12px; }
+  .list::-webkit-scrollbar { width:0; }
+
+  .proj { display:flex; align-items:center; gap:7px; padding:8px 4px 8px 6px; border-radius:9px;
+          font-size:13px; font-weight:600; color:var(--strong); }
+  .proj:hover { background:var(--hover); }
+  .proj .caret { font-size:10px; color:var(--muted); width:10px; flex:none; }
+  .proj .folder { color:var(--muted); flex:none; }
+  .proj .pname { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .proj .count { flex:none; font-size:10px; font-weight:600; border-radius:999px; padding:0 6px;
+                 background:var(--warn); color:#17181a; line-height:16px; }
+  .icon-mini { flex:none; width:30px; height:30px; display:inline-flex; align-items:center; justify-content:center;
+               border-radius:7px; color:var(--muted); background:none; border:none; cursor:pointer;
+               font-family:inherit; font-size:15px; letter-spacing:1px; }
+  .icon-mini:hover { background:var(--raised); color:var(--strong); }
+  .sessions { list-style:none; margin:0 0 2px; padding:0 0 0 12px; }
+  .srow { display:flex; align-items:flex-start; gap:8px; padding:9px 4px 9px 10px;
+          border-left:1px solid var(--border); border-radius:0 9px 9px 0; cursor:pointer; }
+  .srow:hover { background:var(--hover); }
+  .srow.selected { background:var(--selected); }
+  .srow .dot { width:7px; height:7px; border-radius:50%; flex:none; margin-top:7px; }
+  .dot.run{background:#4d8bff} .dot.unread{background:var(--warn)} .dot.read{background:#6a6d74}
+  .srow .text { flex:1; min-width:0; }
+  .srow .line1 { font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .srow.selected .line1 { color:#f0f3fa; font-weight:500; }
+  .srow .line2 { display:flex; gap:6px; font-size:11px; color:var(--muted); margin-top:1px; }
+  .srow.selected .line2 { color:#b9c8e8; }
+
+  /* 底部整宽按钮 */
+  .bottom-new { flex:none; padding:10px 12px 16px; border-top:1px solid var(--border); background:var(--sidebar); }
+  .new-btn {
+    width:100%; display:flex; align-items:center; justify-content:center; gap:7px;
+    font:inherit; font-size:14px; font-weight:600; color:#fff; background:var(--action);
+    border:none; border-radius:11px; padding:13px; cursor:pointer;
+  }
+  .new-btn:hover { background:#3c68bf; }
+  .new-btn .plus { font-size:16px; }
+
+  /* 浮动按钮 */
+  .fab {
+    position:absolute; right:16px; bottom:18px; z-index:15;
+    width:54px; height:54px; border-radius:50%; border:none; cursor:pointer;
+    background:var(--action); color:#fff; font-size:26px; line-height:1;
+    display:flex; align-items:center; justify-content:center;
+    box-shadow:0 8px 20px rgba(0,0,0,.45);
+  }
+  .fab:hover { background:#3c68bf; }
+  .fab.small { width:44px; height:44px; font-size:21px; }
+
+  .foot-mini { padding:6px 8px 90px; }
+  .foot-btn { width:100%; text-align:left; font:inherit; font-size:13px; color:var(--muted);
+              background:none; border:none; padding:10px; border-radius:8px; cursor:pointer; }
+  .foot-btn:hover { background:var(--hover); color:var(--strong); }
+
+  /* 底部 sheet */
+  .backdrop { position:absolute; inset:0; background:rgba(0,0,0,.55); z-index:20; }
+  .sheet { position:absolute; left:0; right:0; bottom:0; z-index:22; background:var(--surface);
+           border-top:1px solid var(--border); border-radius:16px 16px 0 0; padding:8px 8px 12px; }
+  .sheet .grabber { width:36px; height:4px; border-radius:999px; background:#55585e; margin:2px auto 10px; }
+  .sheet .sheet-title { padding:0 10px 8px; font-size:13px; font-weight:600; color:var(--strong); }
+  .proj-opt { display:flex; align-items:center; gap:10px; width:100%; text-align:left; font:inherit;
+              background:none; border:none; padding:11px 10px; border-radius:9px; cursor:pointer; color:var(--text); }
+  .proj-opt:hover { background:var(--hover); }
+  .proj-opt .ico { color:var(--muted); flex:none; }
+  .proj-opt .p { flex:1; min-width:0; }
+  .proj-opt .p b { display:block; font-size:14px; font-weight:500; color:var(--strong);
+                   overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .proj-opt .p small { display:block; font-size:11px; color:var(--muted);
+                       overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .proj-opt .last { flex:none; font-size:10px; border-radius:4px; padding:0 5px; line-height:15px;
+                    background:rgba(108,158,248,.16); color:#9dc0ff; }
+  .sheet .cancel { width:100%; text-align:center; font:inherit; font-size:15px; color:var(--muted);
+                   background:none; border:none; border-top:1px solid var(--border);
+                   margin-top:4px; padding:13px; border-radius:0 0 9px 9px; cursor:pointer; }
+
+  /* 对话页 */
+  .header { display:flex; align-items:center; gap:10px; padding:7px 12px 9px; border-bottom:1px solid var(--border); flex:none; }
+  .header h1 { margin:0; font-size:14px; font-weight:600; color:var(--strong); flex:1; min-width:0;
+               overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .icon-btn { width:32px; height:30px; display:inline-flex; align-items:center; justify-content:center;
+              border:1px solid var(--border); border-radius:7px; color:var(--muted); font-size:15px;
+              background:transparent; flex:none; cursor:pointer; font-family:inherit; }
+  .chat { flex:1; min-height:0; overflow:auto; padding:12px 14px 8px; }
+  .msg-user { margin-left:auto; width:fit-content; max-width:86%; background:var(--bubble);
+              border:1px solid var(--bubble-border); border-radius:14px; padding:8px 12px; font-size:14px; color:var(--strong); }
+  .proc { border:1px solid var(--border); background:var(--surface); border-radius:12px; padding:10px 12px;
+          margin:12px 0; display:flex; gap:9px; align-items:center; font-size:13px; }
+  .pulse { width:14px; height:14px; flex:none; border-radius:50%; border:2px solid rgba(108,158,248,.25);
+           border-top-color:var(--focus); animation:spin 900ms linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .msg-ai { font-size:14px; margin-top:8px; }
+  .composer { flex:none; border-top:1px solid var(--border); padding:10px 12px 14px; }
+  .composer-box { border:1px solid var(--border); border-radius:12px; background:var(--surface); }
+  .composer-input { padding:10px 12px 4px; font-size:14px; color:#6a6d74; min-height:44px; }
+  .composer-row { display:flex; align-items:center; gap:8px; padding:4px 8px 8px; }
+  .chip { font-size:11.5px; color:var(--muted); padding:2px 6px; border-radius:6px; }
+  .ring { margin-left:auto; width:18px; height:18px; border-radius:50%; border:2px solid var(--border);
+          border-top-color:var(--focus); flex:none; }
+  .attach { width:30px; height:30px; display:inline-flex; align-items:center; justify-content:center; color:var(--muted); }
+  .send { width:34px; height:34px; flex:none; border-radius:9px; background:var(--action);
+          display:inline-flex; align-items:center; justify-content:center; color:#fff; }
+  .clash {
+    position:absolute; right:16px; bottom:104px; z-index:15; width:44px; height:44px; border-radius:50%;
+    background:var(--action); color:#fff; font-size:21px; display:flex; align-items:center; justify-content:center;
+    box-shadow:0 8px 20px rgba(0,0,0,.45);
+  }
+  .warn-note { position:absolute; right:70px; bottom:112px; font-size:11px; color:var(--danger); max-width:150px; text-align:right; }
+
+  .caption { margin:10px 4px 0; font-size:12.5px; color:var(--muted); line-height:1.6; }
+  .caption b { color:var(--strong); font-weight:600; }
+  .hint { text-align:center; font-size:12.5px; color:var(--muted); margin-top:24px; }
+  @media (max-width:760px){ body{padding:18px 10px 40px} .phone{height:600px} }
+</style>
+</head>
+<body>
+<div class="page">
+  <h2>新建会话：按钮放哪</h2>
+  <p class="subtitle">三种都点一下试试，都会弹出“在哪个项目里新建”。</p>
+
+  <div class="row">
+    <!-- A 抽屉底部整宽按钮 -->
+    <div class="col">
+      <div class="head"><span class="badge">A</span><h3>抽屉底部整宽按钮</h3><span>固定在列表下方</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="body">
+          <div class="drawer">
+            <div class="drawer-head">m-pi <span style="color:var(--muted);font-size:15px">×</span></div>
+            <div class="list">
+              <div class="proj"><span class="caret">▾</span><span class="folder">▣</span><span class="pname">m-pi</span><span class="count">2</span><button class="icon-mini">⋯</button></div>
+              <ul class="sessions">
+                <li class="srow selected"><span class="dot run"></span><span class="text"><div class="line1">加一个导出按钮</div><div class="line2"><span>运行中</span><span>·</span><span>3 分钟前</span></div></span><button class="icon-mini">⋯</button></li>
+                <li class="srow"><span class="dot unread"></span><span class="text"><div class="line1">修 diff 卡片的横向滚动</div><div class="line2"><span>已完成未读</span><span>·</span><span>昨天 22:14</span></div></span><button class="icon-mini">⋯</button></li>
+                <li class="srow"><span class="dot read"></span><span class="text"><div class="line1">移动端固定壳验收</div><div class="line2"><span>已完成已读</span><span>·</span><span>周一</span></div></span><button class="icon-mini">⋯</button></li>
+              </ul>
+              <div class="proj"><span class="caret">▾</span><span class="folder">▣</span><span class="pname">m-doc</span><button class="icon-mini">⋯</button></div>
+              <ul class="sessions">
+                <li class="srow"><span class="dot unread"></span><span class="text"><div class="line1">白板预览缩略图</div><div class="line2"><span>需要操作</span><span>·</span><span>昨天</span></div></span><button class="icon-mini">⋯</button></li>
+              </ul>
+              <div class="foot-mini"><button class="foot-btn">＋ 添加项目…</button><button class="foot-btn">⚙ 设置</button></div>
+            </div>
+            <div class="bottom-new">
+              <button class="new-btn" onclick="openSheet('sa')"><span class="plus">＋</span> 新建会话</button>
+            </div>
+          </div>
+          <div id="sa" style="display:none"><div class="backdrop" onclick="closeSheet('sa')"></div>
+            <div class="sheet"><div class="grabber"></div><div class="sheet-title">在哪个项目里新建？</div>
+              <button class="proj-opt" onclick="closeSheet('sa')"><span class="ico">▣</span><span class="p"><b>m-pi</b><small>/home/lwh/agent-work/m-pi</small></span><span class="last">上次使用</span></button>
+              <button class="proj-opt" onclick="closeSheet('sa')"><span class="ico">▣</span><span class="p"><b>m-doc</b><small>/home/lwh/agent-work/m-doc</small></span></button>
+              <button class="cancel" onclick="closeSheet('sa')">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：位置固定、目标明确，滑到列表任何位置都在。<br><b>代价</b>：常驻占掉约 60px 高度，列表少看一行。</p>
+    </div>
+
+    <!-- B 抽屉里的浮动按钮 -->
+    <div class="col">
+      <div class="head"><span class="badge">B</span><h3>抽屉右下浮动按钮</h3><span>浮在列表上</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="body">
+          <div class="drawer">
+            <div class="drawer-head">m-pi <span style="color:var(--muted);font-size:15px">×</span></div>
+            <div class="list" style="padding-bottom:90px">
+              <div class="proj"><span class="caret">▾</span><span class="folder">▣</span><span class="pname">m-pi</span><span class="count">2</span><button class="icon-mini">⋯</button></div>
+              <ul class="sessions">
+                <li class="srow selected"><span class="dot run"></span><span class="text"><div class="line1">加一个导出按钮</div><div class="line2"><span>运行中</span><span>·</span><span>3 分钟前</span></div></span><button class="icon-mini">⋯</button></li>
+                <li class="srow"><span class="dot unread"></span><span class="text"><div class="line1">修 diff 卡片的横向滚动</div><div class="line2"><span>已完成未读</span><span>·</span><span>昨天 22:14</span></div></span><button class="icon-mini">⋯</button></li>
+                <li class="srow"><span class="dot read"></span><span class="text"><div class="line1">移动端固定壳验收</div><div class="line2"><span>已完成已读</span><span>·</span><span>周一</span></div></span><button class="icon-mini">⋯</button></li>
+                <li class="srow"><span class="dot read"></span><span class="text"><div class="line1">模型与供应商设置</div><div class="line2"><span>已完成已读</span><span>·</span><span>上周</span></div></span><button class="icon-mini">⋯</button></li>
+              </ul>
+              <div class="proj"><span class="caret">▾</span><span class="folder">▣</span><span class="pname">m-doc</span><button class="icon-mini">⋯</button></div>
+              <ul class="sessions">
+                <li class="srow"><span class="dot unread"></span><span class="text"><div class="line1">白板预览缩略图</div><div class="line2"><span>需要操作</span><span>·</span><span>昨天</span></div></span><button class="icon-mini">⋯</button></li>
+              </ul>
+            </div>
+            <div class="foot-mini" style="padding:0 8px 10px"><button class="foot-btn">＋ 添加项目…</button><button class="foot-btn">⚙ 设置</button></div>
+            <button class="fab" onclick="openSheet('sb')">＋</button>
+          </div>
+          <div id="sb" style="display:none"><div class="backdrop" onclick="closeSheet('sb')"></div>
+            <div class="sheet"><div class="grabber"></div><div class="sheet-title">在哪个项目里新建？</div>
+              <button class="proj-opt" onclick="closeSheet('sb')"><span class="ico">▣</span><span class="p"><b>m-pi</b><small>/home/lwh/agent-work/m-pi</small></span><span class="last">上次使用</span></button>
+              <button class="proj-opt" onclick="closeSheet('sb')"><span class="ico">▣</span><span class="p"><b>m-doc</b><small>/home/lwh/agent-work/m-doc</small></span></button>
+              <button class="cancel" onclick="closeSheet('sb')">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：不占列表高度，列表能多看一行。<br><b>代价</b>：会盖住最后一行的 ⋯；滑到底时按钮浮在内容上，容易和“点最后一行”冲突。</p>
+    </div>
+
+    <!-- C 对话页浮动按钮 -->
+    <div class="col">
+      <div class="head"><span class="badge">C</span><h3>对话页右下浮动按钮</h3><span>不进抽屉也能开新对话</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header">
+          <button class="icon-btn">☰</button>
+          <h1>加一个导出按钮</h1>
+          <span style="flex:none;font-size:11px;color:var(--focus);border:1px solid rgba(108,158,248,.35);background:rgba(108,158,248,.12);border-radius:999px;padding:1px 8px">运行中</span>
+          <button class="icon-btn">⋯</button>
+        </div>
+        <div class="body">
+          <div class="chat">
+            <div class="msg-user">帮我在这页加一个导出按钮</div>
+            <div class="proc"><span class="pulse"></span><span style="color:var(--strong)">执行中</span>
+              <span style="font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:#cfd3d9">正在运行 pnpm test</span></div>
+            <div class="msg-ai">已经加好了，另外我顺手把按钮的 aria-label 也补上了。</div>
+          </div>
+          <div class="composer">
+            <div class="composer-box">
+              <div class="composer-input">输入消息…</div>
+              <div class="composer-row"><span class="chip">claude-sonnet-4.5</span><span class="ring"></span><span class="attach">📎</span><span class="send">↑</span></div>
+            </div>
+          </div>
+          <div class="clash">＋</div>
+          <div class="warn-note">← 和发送键挤在同一个右下角</div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：聊到一半想开新话题，不用退出对话。<br><b>代价</b>：<span style="color:var(--danger)">右下角已经被发送键占了</span>，两个主按钮叠在一起；往上挪会和“回到底部”撞。另外在对话页点“新建”会丢掉当前上下文，误触代价大。</p>
+    </div>
+  </div>
+
+  <p class="hint">选一个，或者说“A 的按钮 + 抽屉里保留项目行 ⋯”这种组合也行。</p>
+</div>
+
+<script>
+  function openSheet(id) { document.getElementById(id).style.display = 'block'; }
+  function closeSheet(id) { document.getElementById(id).style.display = 'none'; }
+</script>
+</body>
+</html>

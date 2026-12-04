@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="zh-CN" data-view="desktop" data-tint="blue" data-width="840">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>m-pi · 对话原型</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font-family: Inter, system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    --canvas: #1e1f22; --sidebar: #2b2d30; --surface: #25262a; --raised: #303236;
+    --border: #393b40; --text: #dfe1e5; --body: #c3c5cc; --muted: #a6a8ad;
+    --blue: #91b7ff; --focus: #6c9ef8; --selected: #2e436e; --good: #a7cead; --warn: #ebba86;
+    --bubble: #2b3d56; --bubble-line: #435a77;
+    --column: 840px; --side: 250px; --gutter: 28px;
+    --mono: 'SFMono-Regular', Consolas, monospace;
+    background: #18191b; color: var(--text);
+  }
+  [data-tint="slate"] { --bubble: #303743; --bubble-line: #454f60; }
+  [data-width="760"] { --column: 760px; }
+  [data-width="960"] { --column: 960px; }
+  [data-width="full"] { --column: 100%; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  button, select, textarea { font: inherit; }
+  button, select { cursor: pointer; color: inherit; }
+  button { background: none; border: 0; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .preview { display: flex; align-items: center; justify-content: space-between; gap: 10px 20px; flex-wrap: wrap; padding: 8px 20px; background: #242528; border-bottom: 1px solid var(--border); }
+  .preview strong { font-size: 13px; }
+  .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+  .controls select, .replay { min-height: 32px; padding: 4px 9px; border: 1px solid #474950; border-radius: 6px; background: var(--raised); }
+  .replay { color: #e4edff; background: #304461; border-color: #4b6590; }
+  .stage { min-height: 0; display: flex; justify-content: center; }
+  .workspace { position: relative; width: 100%; min-width: 0; display: grid; grid-template-columns: var(--side) minmax(0, 1fr); background: var(--canvas); overflow: hidden; }
+  .sidebar { min-height: 0; display: flex; flex-direction: column; padding: 0 10px; background: var(--sidebar); border-right: 1px solid var(--border); }
+  .brand { height: 57px; display: flex; align-items: center; gap: 9px; padding: 0 8px; font-size: 15px; font-weight: 650; }
+  .mark { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 6px; background: #383c45; border: 1px solid #4a4e59; color: #b7cdff; font: 700 14px var(--mono); }
+  .nav { min-height: 0; overflow: auto; padding: 4px 0 10px; }
+  .nav details + details { margin-top: 12px; }
+  summary { user-select: none; cursor: pointer; list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  .folder { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 7px; border-radius: 6px; font-size: 13px; font-weight: 630; }
+  .folder:hover, .menu:hover, .copy:hover { background: #37393e; }
+  .chevron { display: inline-grid; place-items: center; width: 13px; flex: none; color: var(--muted); font-size: 18px; line-height: 1; }
+  details[open] > summary .chevron { transform: rotate(90deg); }
+  .sessions { margin: 2px 0 0 13px; padding-left: 8px; border-left: 1px solid #45474c; }
+  .session { min-height: 32px; display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; color: var(--muted); font-size: 12px; }
+  .session[aria-current] { color: #f0f3fa; background: var(--selected); }
+  .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; flex: none; background: #82858d; }
+  .dot.unread { background: var(--warn); }
+  .dot.active, [data-running="true"] #status-dot { background: var(--blue); box-shadow: 0 0 0 3px #91b7ff29; }
+  .main { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
+  .session-head { display: flex; align-items: center; gap: 10px; min-height: 60px; padding: 7px 18px; border-bottom: 1px solid var(--border); }
+  .session-title { flex: 1; min-width: 0; }
+  h1 { margin: 0 0 3px; font-size: 14px; font-weight: 650; }
+  .session-title p { margin: 0; color: var(--muted); font: 11px var(--mono); }
+  .session-title :is(h1,p) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .session-status { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .menu { min-width: 40px; min-height: 40px; border-radius: 6px; border: 1px solid var(--border); }
+  .open-sidebar, .close-sidebar, .backdrop { display: none; }
+  .feed { overflow: auto; min-width: 0; overscroll-behavior-y: contain; scrollbar-width: thin; scrollbar-gutter: stable both-edges; }
+  .column-frame { padding-inline: var(--gutter); }
+  .column { width: 100%; max-width: var(--column); min-width: 0; margin-inline: auto; }
+  .thread { display: grid; align-content: start; gap: 29px; padding-block: 26px 32px; }
+  .turn { display: grid; gap: 14px; min-width: 0; }
+  .user { justify-self: end; max-width: min(88%, 630px); margin: 0; padding: 10px 14px; border: 1px solid var(--bubble-line); border-radius: 12px 12px 4px 12px; background: var(--bubble); color: #edf3ff; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.55; }
+  .assistant { min-width: 0; display: grid; gap: 13px; }
+  .answer { min-width: 0; color: var(--body); font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; }
+  .answer strong { color: var(--text); }
+  .answer p { margin: 0; }
+  .answer p + p, .answer ul { margin-top: 7px; }
+  .answer ul { padding-left: 22px; margin-bottom: 0; }
+  .answer code { font: .9em var(--mono); color: #adcaff; }
+  .process, .tool { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+  .process > summary, .tool > summary { display: flex; align-items: center; gap: 7px; min-height: 39px; padding: 5px 11px; }
+  .process > summary:hover, .tool > summary:hover { background: var(--raised); }
+  .process-name { flex: none; font-size: 12px; font-weight: 640; }
+  .summary-note, .tool-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+  .badge { flex: none; margin-left: auto; white-space: nowrap; font-size: 11px; color: var(--warn); }
+  .process-body { display: grid; gap: 6px; border-top: 1px solid var(--border); padding: 9px; }
+  .process-note { margin: 0; padding: 2px 5px 5px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+  .tool { background: #202125; }
+  .tool > summary { min-height: 34px; }
+  .tool-name, .tool-path { font: 12px var(--mono); }
+  .tool-path { font-size: 11px; }
+  .ok { color: var(--good); }
+  pre { max-width: 100%; overflow: auto; margin: 0; padding: 10px 12px; font: 12px/1.55 var(--mono); background: #1c1d20; border-top: 1px solid var(--border); }
+  .add { color: var(--good); }
+  .del { color: #e4a5a5; }
+  .copy { justify-self: start; color: var(--muted); width: 32px; min-height: 32px; border-radius: 5px; }
+  .icon-button { display: grid; place-items: center; }
+  .action-icon { display: block; position: relative; width: 18px; height: 18px; }
+  .action-icon::before, .action-icon::after { content: ''; position: absolute; }
+  [data-icon="send"]::before { width: 8px; height: 8px; top: 3px; left: 4px; border: solid currentColor; border-width: 2px 0 0 2px; transform: rotate(45deg); }
+  [data-icon="send"]::after { width: 2px; height: 13px; left: 8px; top: 3px; border-radius: 1px; background: currentColor; }
+  [data-icon="stop"]::before { inset: 3px; border-radius: 2px; background: currentColor; }
+  [data-icon="copy"]::before { inset: 2px 6px 6px 2px; border: 1.5px solid; border-right: 0; border-bottom: 0; border-radius: 3px 0 0 0; }
+  [data-icon="copy"]::after { inset: 5px 2px 2px 5px; border: 1.5px solid; border-radius: 3px; }
+  [data-icon="check"]::before { width: 9px; height: 5px; top: 4px; left: 4px; border: solid var(--good); border-width: 0 0 2px 2px; transform: rotate(-45deg); }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .composer-frame { padding-block: 10px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid #34363a; }
+  .composer-frame.column-frame { padding-inline: calc(var(--gutter) + var(--scroll-gutter, 0px)); }
+  .composer { padding: 6px; border-radius: 10px; border: 1px solid #484a50; background: var(--surface); }
+  .composer:focus-within { border-color: var(--focus); }
+  textarea { display: block; width: 100%; min-height: 39px; padding: 8px; resize: none; border: 0; outline: 0; color: var(--text); background: transparent; font-size: 14px; }
+  .composer-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-left: 8px; color: var(--muted); font-size: 11px; }
+  .send { width: 34px; min-height: 34px; border-radius: 7px; background: #335fba; color: #fff; }
+  .send:disabled { opacity: .62; cursor: default; }
+  [data-running="true"] .send { background: #363940; }
+  [data-view="phone"] .stage { padding: 12px 0; }
+  [data-view="phone"] .workspace { width: min(390px, 100%); border: 1px solid #50535b; border-radius: 16px; }
+  :is([data-view="phone"], [data-narrow="true"]) .workspace { --gutter: 12px; grid-template-columns: minmax(0, 1fr); }
+  :is([data-view="phone"], [data-narrow="true"]) .sidebar { display: none; position: absolute; inset: 0 auto 0 0; z-index: 3; width: min(285px, 83%); }
+  :is([data-view="phone"], [data-narrow="true"]) .workspace.drawer-open .sidebar { display: flex; }
+  :is([data-view="phone"], [data-narrow="true"]) .workspace.drawer-open .backdrop { display: block; position: absolute; inset: 0; z-index: 2; background: #0009; }
+  :is([data-view="phone"], [data-narrow="true"]) :is(.open-sidebar, .close-sidebar) { display: block; }
+  :is([data-view="phone"], [data-narrow="true"]) .close-sidebar { margin-left: auto; }
+  :is([data-view="phone"], [data-narrow="true"]) .session-head { padding-inline: 12px; }
+  :is([data-view="phone"], [data-narrow="true"]) .thread { gap: 22px; padding-block: 18px 24px; }
+  :is([data-view="phone"], [data-narrow="true"]) :is(.process > summary, .tool > summary, .copy, .send) { min-height: 44px; }
+  :is([data-view="phone"], [data-narrow="true"]) :is(.copy, .send, .menu) { width: 44px; min-height: 44px; }
+  :is([data-view="phone"], [data-narrow="true"]) textarea { font-size: 16px; }
+  @media (max-width: 600px) {
+    .preview { padding: 6px 10px; }
+    .preview strong { display: none; }
+    .controls { gap: 5px; }
+    .controls select, .replay { padding-inline: 5px; }
+    [data-view="phone"] .stage { padding: 0; }
+    [data-view="phone"] .workspace { width: 100%; border: 0; border-radius: 0; }
+  }
+</style>
+</head>
+<body>
+<header class="preview">
+  <strong>M-PI 对话原型</strong>
+  <div class="controls">
+    <select id="view" aria-label="预览设备"><option value="desktop">桌面</option><option value="phone">手机 · 390px</option></select>
+    <select id="width" aria-label="聊天列宽"><option value="760">760px</option><option value="840" selected>840px</option><option value="960">960px</option><option value="full">铺满右侧</option></select>
+    <select id="tint" aria-label="用户气泡配色"><option value="blue">蓝灰气泡</option><option value="slate">灰蓝气泡</option></select>
+    <button class="replay" id="replay" type="button">演示生成</button>
+  </div>
+</header>
+<div class="stage">
+<div class="workspace" id="workspace">
+  <button type="button" class="backdrop" aria-label="关闭项目列表"></button>
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><span class="mark" aria-hidden="true">π</span> m-pi <button type="button" class="menu close-sidebar" aria-label="关闭项目列表">×</button></div>
+    <nav class="nav" aria-label="项目与会话">
+      <details open>
+        <summary class="folder"><span class="chevron" aria-hidden="true">›</span> m-pi</summary>
+        <div class="sessions">
+          <div class="session" aria-current="true"><span class="dot" id="nav-dot"></span>修复登录后的跳转</div>
+          <div class="session"><span class="dot unread"></span>检查模型切换</div>
+          <div class="session"><span class="dot"></span>整理端到端测试</div>
+        </div>
+      </details>
+      <details open><summary class="folder"><span class="chevron" aria-hidden="true">›</span> m-doc</summary><div class="sessions"><div class="session"><span class="dot"></span>确认文档首页结构</div></div></details>
+    </nav>
+  </aside>
+  <main class="main" id="main">
+    <header class="session-head">
+      <button type="button" class="menu open-sidebar" aria-label="打开项目列表" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="session-title"><h1>修复登录后的跳转</h1><p>/home/dev/projects/m-pi</p></div>
+      <span class="session-status" role="status"><i class="dot" id="status-dot"></i><span id="status-text">已完成</span></span>
+    </header>
+    <div class="feed column-frame" id="feed" aria-label="对话记录" role="region" tabindex="0">
+      <div class="column thread" id="thread">
+        <section class="turn" id="demo-turn" aria-label="修复登录问题">
+          <p class="user" id="demo-user">登录成功后会回到首页，之前打开的会话丢了。帮我修一下，再跑一遍登录相关的测试。</p>
+          <div class="assistant">
+            <details class="process" id="process">
+              <summary><span class="chevron" aria-hidden="true">›</span><span class="process-name">执行过程</span><span class="summary-note" id="progress">· 4 次工具调用</span><span class="badge" id="failures">1 次失败</span></summary>
+              <div class="process-body">
+                <p class="process-note" id="thinking">先检查登录回调如何保存当前会话，再补上有效会话和已删除会话的回归用例。</p>
+                <details class="tool" id="read-tool">
+                  <summary><span class="chevron" aria-hidden="true">›</span><span class="tool-name">read</span><span class="tool-path">client/src/LoginPage.tsx</span><span class="badge ok">完成</span></summary>
+                  <pre tabindex="0">const next = searchParams.get('next');
+await signIn(password);
+navigate('/');</pre>
+                </details>
+                <details class="tool" id="failed-tool">
+                  <summary><span class="chevron" aria-hidden="true">›</span><span class="tool-name">bash</span><span class="tool-path">npm run test:e2e -- login</span><span class="badge">退出 1</span></summary>
+                  <pre tabindex="0">✗ 登录后返回原会话
+  Expected: /sessions/active-session
+  Received: /</pre>
+                </details>
+                <details class="tool" id="edit-tool">
+                  <summary><span class="chevron" aria-hidden="true">›</span><span class="tool-name">edit</span><span class="tool-path">client/src/LoginPage.tsx</span><span class="badge ok">完成</span></summary>
+                  <pre tabindex="0"><span class="del">- navigate('/');</span>
+<span class="add">+ navigate(restoreSessionPath(next, availableSessions) ?? '/');</span></pre>
+                </details>
+                <details class="tool" id="test-tool">
+                  <summary><span class="chevron" aria-hidden="true">›</span><span class="tool-name">bash</span><span class="tool-path">npm run test:e2e -- login</span><span class="badge ok" id="test-result">通过</span></summary>
+                  <pre tabindex="0" id="test-output">✓ 登录后返回原会话
+✓ 会话已删除时回到会话列表
+✓ 从登录页直接进入会话列表
+3 passed</pre>
+                </details>
+              </div>
+            </details>
+            <div class="answer" id="answer">
+              <p><strong>已修复登录后的跳转。</strong>从会话页面登录后，会回到原来的会话。如果该会话已经被移除，则回到会话列表。</p>
+              <ul><li>更新了 <code>LoginPage.tsx</code> 的登录回调。</li><li>补了回到原会话、会话已删除和直接登录三条回归用例，均已通过。</li></ul>
+            </div>
+            <button type="button" class="copy icon-button" id="copy" aria-label="复制回复" title="复制回复"><span class="action-icon" data-icon="copy" aria-hidden="true"></span></button>
+            <span class="visually-hidden" role="status" id="copy-status"></span>
+          </div>
+        </section>
+      </div>
+    </div>
+    <div class="composer-frame column-frame" id="composer-frame">
+      <form class="composer column" id="composer">
+        <textarea id="message" rows="1" aria-label="输入消息" placeholder="继续对话，或输入 / 查看命令"></textarea>
+        <div class="composer-foot"><span>GPT-5.3-Codex · 思考 中</span><button type="submit" class="send icon-button" id="send" aria-label="发送" title="发送" disabled><span class="action-icon" data-icon="send" aria-hidden="true"></span></button></div>
+      </form>
+    </div>
+  </main>
+</div>
+</div>
+<script>
+  const get = (id) => document.getElementById(id);
+  const root = document.documentElement;
+  const workspace = get('workspace');
+  const main = get('main');
+  const feed = get('feed');
+  const input = get('message');
+  const send = get('send');
+  const process = get('process');
+  const answer = get('answer');
+  const finalAnswer = answer.innerHTML;
+  const tools = [...process.querySelectorAll('.tool')];
+  const drawerButton = document.querySelector('.open-sidebar');
+  const narrowQuery = matchMedia('(max-width: 767px)');
+  let running = false;
+  let timers = [];
+  let copyResetTimer;
+  const originalUserText = get('demo-user').textContent;
+
+  function setDrawer(open) {
+    workspace.classList.toggle('drawer-open', open);
+    drawerButton.setAttribute('aria-expanded', String(open));
+    main.inert = open;
+    if (open) document.querySelector('.close-sidebar').focus();
+    if (!open && drawerButton.offsetWidth) drawerButton.focus();
+  }
+
+  function resizePreview() {
+    root.dataset.narrow = String(narrowQuery.matches);
+    const phone = root.dataset.view === 'phone' || narrowQuery.matches;
+    get('width').disabled = phone;
+    if (!phone && workspace.classList.contains('drawer-open')) setDrawer(false);
+    const gutter = (feed.offsetWidth - feed.clientWidth) / 2;
+    get('composer-frame').style.setProperty('--scroll-gutter', `${gutter}px`);
+  }
+  narrowQuery.addEventListener('change', resizePreview);
+  new ResizeObserver(resizePreview).observe(feed);
+  for (const id of ['view', 'width', 'tint']) {
+    get(id).addEventListener('change', (event) => {
+      root.dataset[id] = event.target.value;
+      if (workspace.classList.contains('drawer-open')) setDrawer(false);
+      resizePreview();
+    });
+  }
+  drawerButton.addEventListener('click', () => setDrawer(true));
+  document.querySelector('.close-sidebar').addEventListener('click', () => setDrawer(false));
+  document.querySelector('.backdrop').addEventListener('click', () => setDrawer(false));
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && workspace.classList.contains('drawer-open')) setDrawer(false);
+  });
+
+  function setRunning(value, label) {
+    running = value;
+    workspace.dataset.running = String(value);
+    get('nav-dot').classList.toggle('active', value);
+    get('status-text').textContent = label;
+    send.firstElementChild.dataset.icon = value ? 'stop' : 'send';
+    send.title = value ? '停止' : '发送';
+    send.setAttribute('aria-label', send.title);
+    send.disabled = !value && !input.value.trim();
+    input.readOnly = value;
+  }
+
+  function recoverBottom(wasAtBottom) {
+    if (wasAtBottom) feed.scrollTop = feed.scrollHeight;
+  }
+  function updateFeed(update) {
+    const wasAtBottom = feed.scrollHeight - feed.clientHeight - feed.scrollTop < 28;
+    update();
+    recoverBottom(wasAtBottom);
+  }
+  function later(delay, callback) {
+    timers.push(setTimeout(() => updateFeed(callback), delay));
+  }
+  function stopReplay() {
+    timers.forEach(clearTimeout);
+    timers = [];
+    get('progress').textContent = '· 已停止';
+    if (!tools[3].hidden && get('test-output').hidden) get('test-result').textContent = '已停止';
+    setRunning(false, '已停止');
+  }
+  function replay(userText) {
+    timers.forEach(clearTimeout);
+    timers = [];
+    get('demo-user').textContent = userText ?? originalUserText;
+    process.open = false;
+    tools.forEach((tool) => { tool.open = false; tool.hidden = true; });
+    get('failures').hidden = true;
+    get('progress').textContent = '· 正在思考';
+    get('test-result').textContent = '运行中';
+    get('test-result').classList.remove('ok');
+    get('test-output').hidden = true;
+    answer.hidden = true;
+    get('copy').hidden = true;
+    setRunning(true, '运行中');
+    feed.scrollTop = 0;
+    later(1000, () => { tools[0].hidden = false; get('progress').textContent = '· 读取登录回调'; });
+    later(2300, () => { tools[1].hidden = false; get('progress').textContent = '· 2 次工具调用'; get('failures').hidden = false; });
+    later(3800, () => { tools[2].hidden = false; get('progress').textContent = '· 更新跳转逻辑'; });
+    later(4700, () => { tools[3].hidden = false; get('progress').textContent = '· 正在运行测试'; });
+    later(6700, () => {
+      get('test-result').textContent = '通过';
+      get('test-result').classList.add('ok');
+      get('test-output').hidden = false;
+      get('progress').textContent = '· 正在生成答复';
+      answer.innerHTML = '<p><strong>已修复登录后的跳转。</strong></p>';
+      answer.hidden = false;
+    });
+    later(7700, () => {
+      answer.innerHTML = finalAnswer;
+      get('copy').hidden = false;
+      get('progress').textContent = '· 4 次工具调用';
+      setRunning(false, '已完成');
+    });
+  }
+  get('replay').addEventListener('click', () => replay());
+  input.addEventListener('input', () => { send.disabled = !running && !input.value.trim(); });
+  get('composer').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (running) { stopReplay(); return; }
+    const text = input.value.trim();
+    if (text) { input.value = ''; replay(text); }
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !running) {
+      event.preventDefault();
+      if (input.value.trim()) get('composer').requestSubmit();
+    }
+  });
+  get('copy').addEventListener('click', () => {
+    const selection = getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(answer);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const copied = document.execCommand('copy');
+    if (copied) selection.removeAllRanges();
+    const button = get('copy');
+    const status = get('copy-status');
+    button.firstElementChild.dataset.icon = copied ? 'check' : 'copy';
+    status.textContent = copied ? '已复制回复' : '回复已选中，可以手动复制';
+    button.title = status.textContent;
+    clearTimeout(copyResetTimer);
+    copyResetTimer = setTimeout(() => {
+      button.firstElementChild.dataset.icon = 'copy';
+      button.title = '复制回复';
+      status.textContent = '';
+    }, 1700);
+  });
+  resizePreview();
+</script>
+</body>
+</html>

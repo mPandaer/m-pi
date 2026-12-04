@@ -1,0 +1,419 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>手机端导航结构 · 三种方案</title>
+<style>
+  :root {
+    --canvas: #1e1f22; --sidebar: #2b2d30; --border: #393b40; --text: #bcbec4;
+    --surface: #25262a; --raised: #303236; --muted: #a6a8ad; --strong: #dfe1e5;
+    --hover: #34363a; --selected: #2e436e; --bubble: #2f3a54; --bubble-border: #3d4a69;
+    --focus: #6c9ef8; --action: #335fba; --warn: #d9a13b; --danger: #e06c60;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 26px 18px 60px; background: #16171a; color: var(--text);
+    font: 15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  .page { max-width: 1180px; margin: 0 auto; }
+  h2 { margin: 0 0 6px; font-size: 21px; color: var(--strong); }
+  .subtitle { margin: 0 0 24px; font-size: 13.5px; color: var(--muted); }
+  .row { display: flex; gap: 24px; flex-wrap: wrap; align-items: flex-start; margin-bottom: 34px; }
+  .col { flex: 1 1 340px; min-width: 300px; }
+  .col-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+  .badge {
+    width: 20px; height: 20px; flex: none; border-radius: 6px; background: #2e436e; color: #eaf0ff;
+    font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .col-head h3 { margin: 0; font-size: 14px; color: var(--strong); font-weight: 600; }
+  .col-head span { font-size: 12px; color: var(--muted); }
+
+  /* ---- 手机框 ---- */
+  .phone {
+    width: 100%; max-width: 390px; height: 720px; margin: 0 auto;
+    display: flex; flex-direction: column; position: relative;
+    background: var(--canvas); border: 1px solid #404347; border-radius: 26px;
+    overflow: hidden; box-shadow: 0 18px 44px rgba(0,0,0,.5);
+  }
+  .status-bar {
+    display: flex; justify-content: space-between; padding: 7px 16px 3px;
+    font-size: 11px; color: var(--muted); flex: none;
+  }
+  .header {
+    display: flex; align-items: center; gap: 10px; padding: 7px 12px 9px;
+    border-bottom: 1px solid var(--border); flex: none;
+  }
+  .header h1 {
+    margin: 0; font-size: 14px; font-weight: 600; color: var(--strong);
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .icon-btn {
+    width: 32px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--border); border-radius: 7px; color: var(--muted); font-size: 15px;
+    background: transparent; flex: none; cursor: pointer; font-family: inherit;
+  }
+  .icon-btn:hover { background: var(--hover); color: var(--strong); }
+  .status-chip {
+    flex: none; font-size: 11px; color: var(--focus); border: 1px solid rgba(108,158,248,.35);
+    background: rgba(108,158,248,.12); border-radius: 999px; padding: 1px 8px;
+  }
+  .body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; }
+  .scroll::-webkit-scrollbar { width: 0; }
+
+  /* ---- 会话列表 ---- */
+  .list { padding: 10px 8px 8px; }
+  .proj {
+    display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 8px;
+    border-radius: 8px; font-size: 13px; font-weight: 600; color: var(--strong);
+  }
+  .proj:hover { background: var(--hover); }
+  .proj .caret { font-size: 10px; color: var(--muted); }
+  .proj .plus {
+    margin-left: auto; width: 28px; height: 28px; display: inline-flex; align-items: center;
+    justify-content: center; border-radius: 7px; color: var(--muted); font-size: 15px;
+  }
+  .proj .count {
+    font-size: 10px; font-weight: 600; border-radius: 999px; padding: 0 6px;
+    background: var(--warn); color: #17181a; line-height: 16px;
+  }
+  .sessions { list-style: none; margin: 0 0 4px; padding: 0 0 0 10px; }
+  .row-item {
+    display: flex; align-items: center; gap: 8px; padding: 9px 8px 9px 10px;
+    border-left: 1px solid var(--border); border-radius: 0 8px 8px 0; cursor: pointer;
+    font-size: 13px; color: var(--text);
+  }
+  .row-item:hover { background: var(--hover); }
+  .row-item.selected { background: var(--selected); color: #eef2fb; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .dot.run { background: #4d8bff; }
+  .dot.unread { background: var(--warn); }
+  .dot.read { background: #6a6d74; }
+  .row-item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-item .tag {
+    flex: none; font-size: 10px; border-radius: 4px; padding: 0 5px; line-height: 15px;
+    background: rgba(77,139,255,.18); color: #9dc0ff;
+  }
+  .row-item .time { flex: none; font-size: 11px; color: var(--muted); }
+  .list-foot { padding: 6px 8px 12px; border-top: 1px solid var(--border); }
+  .foot-btn {
+    width: 100%; text-align: left; font: inherit; font-size: 13px; color: var(--muted);
+    background: transparent; border: none; padding: 10px 10px; border-radius: 8px; cursor: pointer;
+  }
+  .foot-btn:hover { background: var(--hover); color: var(--strong); }
+
+  /* ---- 对话 ---- */
+  .chat { padding: 12px 14px 8px; }
+  .msg-user {
+    margin-left: auto; width: fit-content; max-width: 86%; background: var(--bubble);
+    border: 1px solid var(--bubble-border); border-radius: 14px; padding: 8px 12px;
+    font-size: 14px; color: var(--strong);
+  }
+  .msg-ai { margin-top: 12px; font-size: 14px; color: var(--text); }
+  .msg-ai p { margin: 0 0 8px; }
+  .msg-ai code { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; background: #2b2d30; padding: 1px 5px; border-radius: 4px; }
+
+  .proc { border: 1px solid var(--border); background: var(--surface); border-radius: 12px; overflow: hidden; margin: 12px 0; }
+  .proc-head { display: flex; align-items: center; gap: 9px; padding: 10px 12px; cursor: pointer; }
+  .proc-head:hover { background: var(--raised); }
+  .pulse { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 2px solid rgba(108,158,248,.25); border-top-color: var(--focus); animation: spin 900ms linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .proc-head .title { font-size: 13px; color: var(--strong); flex: none; }
+  .proc-head .activity { font-size: 13px; min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .proc-head .activity .mono { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; color: #cfd3d9; }
+  .proc-head .chev { flex: none; color: var(--muted); font-size: 11px; }
+  .proc-body { display: none; border-top: 1px solid var(--border); padding: 4px 0; }
+  .proc.open .proc-body { display: block; }
+  .proc.open .chev { transform: rotate(90deg); }
+  .step { display: flex; gap: 9px; padding: 6px 12px; font-size: 12.5px; }
+  .step .mark { flex: none; width: 12px; color: #6fbf8f; font-size: 11px; padding-top: 2px; }
+  .step.running .mark { color: var(--focus); }
+  .step code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--canvas); padding: 1px 5px; border-radius: 4px; }
+
+  /* ---- 输入区 ---- */
+  .composer { flex: none; border-top: 1px solid var(--border); padding: 10px 12px 14px; }
+  .composer-box { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+  .composer-input { padding: 10px 12px 4px; font-size: 14px; color: #6a6d74; min-height: 44px; }
+  .composer-row { display: flex; align-items: center; gap: 8px; padding: 4px 8px 8px; }
+  .chip { font-size: 11.5px; color: var(--muted); padding: 2px 6px; border-radius: 6px; white-space: nowrap; }
+  .chip.model { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+  .ring { margin-left: auto; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--focus); flex: none; }
+  .attach { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+  .send { width: 34px; height: 34px; flex: none; border-radius: 9px; background: var(--action); display: inline-flex; align-items: center; justify-content: center; color: #fff; }
+
+  /* ---- 抽屉 / 底部动作表 / 底部 tab ---- */
+  .backdrop { position: absolute; inset: 0; background: rgba(0,0,0,.6); z-index: 20; }
+  .drawer {
+    position: absolute; top: 0; bottom: 0; left: 0; width: 84%; max-width: 320px; z-index: 21;
+    background: var(--sidebar); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+  }
+  .drawer .drawer-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 12px 8px; font-size: 13px; font-weight: 600; color: var(--strong);
+  }
+  .sheet {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 22;
+    background: var(--surface); border-top: 1px solid var(--border);
+    border-radius: 16px 16px 0 0; padding: 8px 8px 12px;
+  }
+  .sheet .grabber { width: 36px; height: 4px; border-radius: 999px; background: #55585e; margin: 2px auto 10px; }
+  .sheet .sheet-title { padding: 0 10px 8px; font-size: 12px; color: var(--muted); }
+  .sheet button {
+    width: 100%; text-align: left; font: inherit; font-size: 15px; color: var(--text);
+    background: transparent; border: none; padding: 13px 10px; border-radius: 9px; cursor: pointer;
+  }
+  .sheet button:hover { background: var(--hover); }
+  .sheet button.danger { color: var(--danger); }
+  .sheet .cancel { margin-top: 4px; border-top: 1px solid var(--border); border-radius: 0 0 9px 9px; color: var(--muted); }
+
+  .tabbar {
+    flex: none; display: flex; border-top: 1px solid var(--border); background: var(--sidebar);
+    padding-bottom: 6px;
+  }
+  .tab {
+    flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px;
+    padding: 7px 0 3px; font-size: 10.5px; color: var(--muted); background: none; border: none;
+    font-family: inherit; cursor: pointer; position: relative;
+  }
+  .tab[aria-selected="true"] { color: var(--focus); }
+  .tab .ico { font-size: 16px; line-height: 1; }
+  .tab .dot-badge {
+    position: absolute; top: 5px; right: 26%; width: 6px; height: 6px; border-radius: 50%; background: var(--warn);
+  }
+
+  .caption { margin: 10px 4px 0; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+  .caption b { color: var(--strong); font-weight: 600; }
+  .tick { color: #6fbf8f; }
+  .cross { color: var(--danger); }
+  .hint { text-align: center; font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+  @media (max-width: 760px) {
+    body { padding: 18px 10px 40px; }
+    .phone { height: 640px; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <h2>手机端导航：三种方案</h2>
+  <p class="subtitle">可以直接点：A 里点会话行进对话、点 ← 回列表、点 ⋯ 弹动作表；B 里点 ☰ 开抽屉；C 里点底部 tab 切换。</p>
+
+  <!-- ========== A ========== -->
+  <div class="row">
+    <div class="col" style="flex: 1 1 100%;">
+      <div class="col-head">
+        <span class="badge">A</span>
+        <h3>列表页 → 对话页</h3>
+        <span>两级导航，对话占满整屏（推荐）</span>
+      </div>
+    </div>
+
+    <div class="col" style="flex: 1 1 340px;">
+      <p class="col-head" style="margin-bottom:10px"><span style="font-size:12px;color:var(--muted)">第一级 · 会话列表</span></p>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header">
+          <h1 style="margin-left:2px">会话</h1>
+          <button class="icon-btn" title="设置">⚙</button>
+        </div>
+        <div class="body">
+          <div class="scroll list">
+            <div class="proj"><span class="caret">▾</span> m-pi <span class="count">2</span><span class="plus">＋</span></div>
+            <ul class="sessions">
+              <li class="row-item" onclick="goChat()"><span class="dot run"></span><span class="name">加一个导出按钮</span><span class="time">9:38</span></li>
+              <li class="row-item"><span class="dot unread"></span><span class="name">修 diff 卡片的横向滚动</span><span class="time">昨天</span></li>
+              <li class="row-item"><span class="dot read"></span><span class="name">移动端固定壳验收</span><span class="time">周一</span></li>
+            </ul>
+            <div class="proj"><span class="caret">▾</span> m-doc <span class="plus">＋</span></div>
+            <ul class="sessions">
+              <li class="row-item"><span class="dot unread"></span><span class="name">白板预览缩略图</span><span class="tag">需要操作</span><span class="time">昨天</span></li>
+              <li class="row-item"><span class="dot read"></span><span class="name">大纲卡片悬浮时机</span><span class="time">11-29</span></li>
+            </ul>
+          </div>
+          <div class="list-foot"><button class="foot-btn">＋ 添加项目…</button></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col" style="flex: 1 1 340px;">
+      <p class="col-head" style="margin-bottom:10px"><span style="font-size:12px;color:var(--muted)">第二级 · 对话（返回键回列表）</span></p>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header">
+          <button class="icon-btn" onclick="goList()" aria-label="返回会话列表">←</button>
+          <h1>加一个导出按钮</h1>
+          <span class="status-chip">运行中</span>
+          <button class="icon-btn" onclick="openSheet(true)" aria-label="更多">⋯</button>
+        </div>
+        <div class="body">
+          <div class="scroll chat">
+            <div class="msg-user">帮我在这页加一个导出按钮</div>
+            <div class="proc">
+              <div class="proc-head" onclick="this.parentElement.classList.toggle('open')">
+                <span class="pulse"></span><span class="title">执行中</span>
+                <span class="activity">正在运行 <span class="mono">pnpm test</span></span>
+                <span class="chev">›</span>
+              </div>
+              <div class="proc-body">
+                <div class="step"><span class="mark">✓</span><span>读取 <code>Composer.tsx</code></span></div>
+                <div class="step"><span class="mark">✓</span><span>修改 <code>Composer.tsx</code></span></div>
+                <div class="step running"><span class="mark">◐</span><span>运行 <code>pnpm test</code></span></div>
+              </div>
+            </div>
+            <div class="msg-ai"><p>已经加好了，另外我顺手把按钮的 <code>aria-label</code> 也补上了。</p></div>
+          </div>
+
+          <div class="composer">
+            <div class="composer-box">
+              <div class="composer-input">输入消息…</div>
+              <div class="composer-row">
+                <span class="chip model">claude-sonnet-4.5</span>
+                <span class="ring"></span><span class="attach">📎</span><span class="send">↑</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 底部动作表 -->
+          <div id="sheetLayer" style="display:none">
+            <div class="backdrop" onclick="openSheet(false)"></div>
+            <div class="sheet">
+              <div class="grabber"></div>
+              <div class="sheet-title">加一个导出按钮</div>
+              <button>重命名</button>
+              <button>关闭进程</button>
+              <button>导出会话</button>
+              <button class="danger">从列表移除</button>
+              <button class="cancel" onclick="openSheet(false)">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>对话页没有抽屉。</b>项目与会话只存在于列表页；对话页左上只有返回，右上 ⋯ 是会话自己的操作。切会话 = 返回一步。</p>
+    </div>
+  </div>
+
+  <!-- ========== B / C ========== -->
+  <div class="row">
+    <div class="col">
+      <div class="col-head">
+        <span class="badge" style="background:#3a3d42">B</span>
+        <h3>保留抽屉</h3>
+        <span>点 ☰ 拉出列表（现在是这个）</span>
+      </div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header">
+          <button class="icon-btn" onclick="openDrawer(true)" aria-label="打开项目列表">☰</button>
+          <h1>加一个导出按钮</h1>
+          <span class="status-chip">运行中</span>
+          <button class="icon-btn">⋯</button>
+        </div>
+        <div class="body">
+          <div class="scroll chat">
+            <div class="msg-user">帮我在这页加一个导出按钮</div>
+            <div class="proc">
+              <div class="proc-head"><span class="pulse"></span><span class="title">执行中</span>
+                <span class="activity">正在运行 <span class="mono">pnpm test</span></span><span class="chev">›</span></div>
+            </div>
+            <div class="msg-ai"><p>已经加好了，另外我顺手把按钮的 <code>aria-label</code> 也补上了。</p></div>
+          </div>
+          <div class="composer">
+            <div class="composer-box">
+              <div class="composer-input">输入消息…</div>
+              <div class="composer-row">
+                <span class="chip model">claude-sonnet-4.5</span><span class="ring"></span>
+                <span class="attach">📎</span><span class="send">↑</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="drawerLayer" style="display:none">
+            <div class="backdrop" onclick="openDrawer(false)"></div>
+            <div class="drawer">
+              <div class="drawer-head">m-pi <span style="font-size:16px;color:var(--muted);cursor:pointer" onclick="openDrawer(false)">×</span></div>
+              <div class="scroll">
+                <div class="list">
+                  <div class="proj"><span class="caret">▾</span> m-pi <span class="plus">＋</span></div>
+                  <ul class="sessions">
+                    <li class="row-item selected"><span class="dot run"></span><span class="name">加一个导出按钮</span></li>
+                    <li class="row-item"><span class="dot unread"></span><span class="name">修 diff 卡片的横向滚动</span></li>
+                    <li class="row-item"><span class="dot read"></span><span class="name">移动端固定壳验收</span></li>
+                  </ul>
+                  <div class="proj"><span class="caret">▸</span> m-doc <span class="plus">＋</span></div>
+                </div>
+              </div>
+              <div class="list-foot"><button class="foot-btn">＋ 添加项目…</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><span class="cross">×</span> 列表压在对话上，切会话要开一次、选一次、关一次；对话永远没有真正的整屏。</p>
+    </div>
+
+    <div class="col">
+      <div class="col-head">
+        <span class="badge" style="background:#3a3d42">C</span>
+        <h3>底部标签栏</h3>
+        <span>会话 / 设置 作为并列 tab</span>
+      </div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header">
+          <h1 id="tabTitle">会话</h1>
+          <button class="icon-btn">＋</button>
+        </div>
+        <div class="body">
+          <div class="scroll list" id="tabList">
+            <div class="proj"><span class="caret">▾</span> m-pi</div>
+            <ul class="sessions">
+              <li class="row-item"><span class="dot run"></span><span class="name">加一个导出按钮</span><span class="time">9:38</span></li>
+              <li class="row-item"><span class="dot unread"></span><span class="name">修 diff 卡片的横向滚动</span><span class="time">昨天</span></li>
+            </ul>
+            <div class="proj"><span class="caret">▾</span> m-doc</div>
+            <ul class="sessions">
+              <li class="row-item"><span class="dot unread"></span><span class="name">白板预览缩略图</span><span class="time">昨天</span></li>
+            </ul>
+          </div>
+          <div class="scroll chat" id="tabSettings" style="display:none; padding:16px">
+            <div style="font-size:13px;color:var(--strong);margin-bottom:10px">设置</div>
+            <div style="font-size:13px;color:var(--text);padding:12px 0;border-bottom:1px solid var(--border)">模型与供应商 ›</div>
+            <div style="font-size:13px;color:var(--text);padding:12px 0;border-bottom:1px solid var(--border)">外观 ›</div>
+            <div style="font-size:13px;color:var(--text);padding:12px 0">退出登录</div>
+          </div>
+        </div>
+        <div class="tabbar" role="tablist">
+          <button class="tab" role="tab" aria-selected="true" onclick="pickTab('sessions', this)"><span class="ico">💬</span>会话</button>
+          <button class="tab" role="tab" aria-selected="false" onclick="pickTab('settings', this)"><span class="ico">⚙</span>设置<span class="dot-badge"></span></button>
+        </div>
+      </div>
+      <p class="caption" style="margin-top:10px">列表和设置同级，但<b>没有“对话”这个 tab</b>——点会话后仍然要进二级页，和 A 一样的层级问题，只多了个 tab 占位。</p>
+    </div>
+  </div>
+
+  <p class="hint">看完在终端说选哪个；A 里如果哪里别扭（返回键、⋯ 的位置、列表里的信息密度）也可以直接提。</p>
+</div>
+
+<script>
+  function goChat() { location.hash = 'chat'; }
+  function goList() { location.hash = ''; }
+  function openSheet(open) {
+    const el = document.getElementById('sheetLayer');
+    if (el) el.style.display = open ? 'block' : 'none';
+  }
+  function openDrawer(open) {
+    const el = document.getElementById('drawerLayer');
+    if (el) el.style.display = open ? 'block' : 'none';
+  }
+  function pickTab(which, button) {
+    for (const tab of button.parentElement.querySelectorAll('.tab')) {
+      tab.setAttribute('aria-selected', String(tab === button));
+    }
+    document.getElementById('tabList').style.display = which === 'sessions' ? '' : 'none';
+    document.getElementById('tabSettings').style.display = which === 'settings' ? '' : 'none';
+    document.getElementById('tabTitle').textContent = which === 'sessions' ? '会话' : '设置';
+  }
+</script>
+</body>
+</html>

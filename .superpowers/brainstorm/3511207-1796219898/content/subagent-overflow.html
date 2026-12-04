@@ -1,0 +1,125 @@
+<style>
+  .ov-wrap { --border:#393b40; --text:#bcbec4; --surface:#25262a; --raised:#303236; --muted:#a6a8ad;
+    --strong:#dfe1e5; --focus:#6c9ef8; --canvas:#1e1f22; }
+  .ov-row { display:flex; align-items:center; gap:6px; padding: 6px 2px 8px; font-size:12px; color: var(--muted);
+    min-width:0; font-family: ui-sans-serif, system-ui, sans-serif; }
+  .ov-chip { border:1px solid var(--border); background: var(--raised); border-radius:999px; padding:1px 9px;
+    font-size:11.5px; color: var(--strong); white-space:nowrap; }
+  .ov-chip.count { border-color:#3b4a6b; background:#2b3448; color:#c3d0ea; display:flex; align-items:center; gap:5px; }
+  .ov-chip.more { border-style:dashed; color:#c3d0ea; border-color:#4a5878; cursor:pointer; }
+  .ov-pulse { width:5px; height:5px; border-radius:50%; background: var(--focus); flex:none;
+    box-shadow:0 0 0 0 rgba(108,158,248,.5); animation: ov-pulse 2s ease-out infinite; }
+  @keyframes ov-pulse { 0%{box-shadow:0 0 0 0 rgba(108,158,248,.45)} 70%{box-shadow:0 0 0 6px rgba(108,158,248,0)} 100%{box-shadow:0 0 0 0 rgba(108,158,248,0)} }
+  .ov-frame { width: 330px; background: var(--canvas); border:1px solid var(--border); border-radius:10px; padding: 10px 12px 12px; }
+  .ov-cap { font-size:11px; color: var(--muted); margin: 0 0 6px; }
+  .ov-clip { overflow:hidden; }
+  .ov-scroll { overflow-x:auto; scrollbar-width:none; }
+  .ov-scroll::-webkit-scrollbar { display:none; }
+  .ov-fade { position:relative; }
+  .ov-fade::after { content:""; position:absolute; right:0; top:0; bottom:0; width:26px;
+    background:linear-gradient(to right, rgba(30,31,34,0), var(--canvas)); pointer-events:none; }
+  .ov-wrap2 { display:flex; flex-wrap:wrap; gap:6px; }
+  .ov-composer { border:1px solid var(--border); background: var(--surface); border-radius:8px; }
+  .ov-input { padding:8px 11px; font-size:13px; color:#6f7176; }
+  .ov-crow { display:flex; justify-content:flex-end; gap:8px; padding:0 8px 8px; align-items:center; }
+  .ov-ring { width:13px; height:13px; border-radius:50%; border:2px solid var(--focus); border-right-color:#3a3c41; border-bottom-color:#3a3c41; }
+  .ov-model { font-size:11px; color:#8b8d93; }
+  .ov-send { width:24px; height:24px; border-radius:6px; background:#3a3c41; color:#aeb0b6; display:grid; place-items:center; font-size:12px; }
+  .ov-grid { display:flex; gap:18px; flex-wrap:wrap; }
+  .ov-note { font-size:12px; color: var(--muted); margin: 4px 0 14px; }
+</style>
+
+<div class="ov-wrap">
+  <h2>手机上名字放不下时怎么办</h2>
+  <p class="subtitle">330px 窄屏，6 个子代理在跑。三种收法，输入框位置和高度都不变（避免输入区跳动）。</p>
+
+  <div class="ov-grid">
+    <div>
+      <p class="ov-cap"><b>1 · 放不下的折成 +3，点开两行</b>（推荐）</p>
+      <div class="ov-frame">
+        <div class="ov-row">
+          <span class="ov-chip count"><span class="ov-pulse"></span>6 个运行中</span>
+          <span class="ov-chip">explorer</span>
+          <span class="ov-chip">reviewer</span>
+          <span class="ov-chip">builder</span>
+          <span class="ov-chip more">+3</span>
+        </div>
+        <div class="ov-composer">
+          <div class="ov-input">输入消息…</div>
+          <div class="ov-crow"><span class="ov-ring"></span><span class="ov-model">sonnet-4.5</span><span class="ov-send">↑</span></div>
+        </div>
+      </div>
+      <p class="ov-note" style="margin-top:8px">点 +3 后：</p>
+      <div class="ov-frame">
+        <div class="ov-row" style="align-items:flex-start">
+          <span class="ov-chip count"><span class="ov-pulse"></span>6 个运行中</span>
+          <div class="ov-wrap2">
+            <span class="ov-chip">explorer</span><span class="ov-chip">reviewer</span><span class="ov-chip">builder</span>
+            <span class="ov-chip">tester</span><span class="ov-chip">docs</span><span class="ov-chip">ops</span>
+            <span class="ov-chip more" style="border-style:solid;color:#8b8d93">收起</span>
+          </div>
+        </div>
+        <div class="ov-composer">
+          <div class="ov-input">输入消息…</div>
+          <div class="ov-crow"><span class="ov-ring"></span><span class="ov-model">sonnet-4.5</span><span class="ov-send">↑</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <p class="ov-cap"><b>2 · 一行横向滑动</b>（名字藏在右边）</p>
+      <div class="ov-frame">
+        <div class="ov-row ov-fade">
+          <div class="ov-row ov-scroll" style="padding:0;flex:1">
+            <span class="ov-chip count"><span class="ov-pulse"></span>6 个</span>
+            <span class="ov-chip">explorer</span><span class="ov-chip">reviewer</span>
+            <span class="ov-chip">builder</span><span class="ov-chip">tester</span>
+            <span class="ov-chip">docs</span><span class="ov-chip">ops</span>
+          </div>
+        </div>
+        <div class="ov-composer">
+          <div class="ov-input">输入消息…</div>
+          <div class="ov-crow"><span class="ov-ring"></span><span class="ov-model">sonnet-4.5</span><span class="ov-send">↑</span></div>
+        </div>
+      </div>
+      <p class="ov-note" style="margin-top:8px">整行高度不变，但右边那几个名字默认看不见，手指划过才出来。</p>
+    </div>
+
+    <div>
+      <p class="ov-cap"><b>3 · 固定换两行</b>（超过就 +N）</p>
+      <div class="ov-frame">
+        <div class="ov-row" style="align-items:flex-start">
+          <span class="ov-chip count"><span class="ov-pulse"></span>6 个</span>
+          <div class="ov-wrap2">
+            <span class="ov-chip">explorer</span><span class="ov-chip">reviewer</span>
+            <span class="ov-chip">builder</span><span class="ov-chip">tester</span>
+            <span class="ov-chip more">+2</span>
+          </div>
+        </div>
+        <div class="ov-composer">
+          <div class="ov-input">输入消息…</div>
+          <div class="ov-crow"><span class="ov-ring"></span><span class="ov-model">sonnet-4.5</span><span class="ov-send">↑</span></div>
+        </div>
+      </div>
+      <p class="ov-note" style="margin-top:8px">平时就占两行、把消息区顶高一点；少于 4 个时又会缩回一行。</p>
+    </div>
+  </div>
+
+  <div class="section" style="margin-top:20px">
+    <div class="label">选一个</div>
+    <div class="options">
+      <div class="option" data-choice="1" onclick="toggleSelect(this)">
+        <div class="letter">1</div>
+        <div class="content"><h3>+N，点开</h3><p>一行不变高，名字可展开；不滑不藏。</p></div>
+      </div>
+      <div class="option" data-choice="2" onclick="toggleSelect(this)">
+        <div class="letter">2</div>
+        <div class="content"><h3>横向滑动</h3><p>实现最简单，但名字默认在屏幕外。</p></div>
+      </div>
+      <div class="option" data-choice="3" onclick="toggleSelect(this)">
+        <div class="letter">3</div>
+        <div class="content"><h3>固定两行</h3><p>名字最完整，输入区高度会随数量变。</p></div>
+      </div>
+    </div>
+  </div>
+</div>

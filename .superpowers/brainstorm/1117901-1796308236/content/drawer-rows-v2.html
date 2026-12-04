@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>抽屉行：两行会话行 + 项目行怎么排</title>
+<style>
+  :root {
+    --canvas:#1e1f22; --sidebar:#2b2d30; --border:#393b40; --text:#bcbec4; --surface:#25262a;
+    --raised:#303236; --muted:#a6a8ad; --strong:#dfe1e5; --hover:#34363a; --selected:#2e436e;
+    --focus:#6c9ef8; --warn:#d9a13b; --danger:#e06c60;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; padding:26px 18px 60px; background:#16171a; color:var(--text);
+    font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-text-size-adjust:100%;
+  }
+  .page { max-width:1180px; margin:0 auto; }
+  h2 { margin:0 0 6px; font-size:21px; color:var(--strong); }
+  .subtitle { margin:0 0 22px; font-size:13.5px; color:var(--muted); }
+  .row { display:flex; gap:24px; flex-wrap:wrap; align-items:flex-start; }
+  .col { flex:1 1 380px; min-width:320px; }
+  .head { display:flex; align-items:baseline; gap:8px; margin-bottom:9px; }
+  .badge { width:20px; height:20px; flex:none; border-radius:6px; background:#2e436e; color:#eaf0ff;
+           font-size:12px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; }
+  .head h3 { margin:0; font-size:14px; color:var(--strong); font-weight:600; }
+  .head span { font-size:12px; color:var(--muted); }
+
+  .phone {
+    width:100%; max-width:390px; height:680px; margin:0 auto; display:flex; flex-direction:column;
+    position:relative; background:var(--canvas); border:1px solid #404347; border-radius:26px;
+    overflow:hidden; box-shadow:0 18px 44px rgba(0,0,0,.5);
+  }
+  .status-bar { display:flex; justify-content:space-between; padding:7px 16px 3px; font-size:11px; color:var(--muted); flex:none; }
+  .body { flex:1; min-height:0; position:relative; display:flex; flex-direction:column; }
+  .drawer { flex:1; min-height:0; display:flex; flex-direction:column; background:var(--sidebar); }
+  .drawer-head { display:flex; align-items:center; justify-content:space-between; padding:12px 14px 9px;
+                 font-size:13px; font-weight:600; color:var(--strong); border-bottom:1px solid var(--border); }
+  .list { flex:1; min-height:0; overflow-y:auto; padding:8px 8px 12px; }
+  .list::-webkit-scrollbar { width:0; }
+
+  /* ---- 项目行 ---- */
+  .proj {
+    display:flex; align-items:center; gap:7px; padding:8px 4px 8px 6px;
+    border-radius:9px; font-size:13px; font-weight:600; color:var(--strong);
+  }
+  .proj:hover { background:var(--hover); }
+  .proj .caret { font-size:10px; color:var(--muted); flex:none; width:10px; }
+  .proj .folder { color:var(--muted); font-size:13px; flex:none; }
+  .proj .pname { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .proj .count { flex:none; font-size:10px; font-weight:600; border-radius:999px; padding:0 6px;
+                 background:var(--warn); color:#17181a; line-height:16px; }
+  .icon-mini {
+    flex:none; width:30px; height:30px; display:inline-flex; align-items:center; justify-content:center;
+    border-radius:7px; color:var(--muted); background:transparent; border:none; cursor:pointer;
+    font-family:inherit; font-size:15px; letter-spacing:1px;
+  }
+  .icon-mini:hover { background:var(--raised); color:var(--strong); }
+
+  /* ---- 会话行（两行） ---- */
+  .sessions { list-style:none; margin:0 0 2px; padding:0 0 0 12px; }
+  .srow {
+    display:flex; align-items:flex-start; gap:8px; padding:9px 4px 9px 10px;
+    border-left:1px solid var(--border); border-radius:0 9px 9px 0; cursor:pointer;
+  }
+  .srow:hover { background:var(--hover); }
+  .srow.selected { background:var(--selected); }
+  .srow .dot { width:7px; height:7px; border-radius:50%; flex:none; margin-top:7px; }
+  .dot.run{background:#4d8bff} .dot.unread{background:var(--warn)} .dot.read{background:#6a6d74}
+  .srow .text { flex:1; min-width:0; }
+  .srow .line1 { font-size:13px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .srow.selected .line1 { color:#f0f3fa; font-weight:500; }
+  .srow .line2 { display:flex; align-items:center; gap:6px; margin-top:1px; font-size:11px; color:var(--muted); }
+  .srow.selected .line2 { color:#b9c8e8; }
+  .srow .line2 .sep { opacity:.5; }
+  .tiny-tag { font-size:10px; border-radius:4px; padding:0 5px; line-height:15px;
+              background:rgba(77,139,255,.18); color:#9dc0ff; }
+  .srow .more { margin-top:1px; }
+  .srow.selected .more { color:#c7d6f5; }
+  .srow.selected .more:hover { background:rgba(255,255,255,.12); }
+
+  .list-foot { border-top:1px solid var(--border); padding:6px 8px 12px; }
+  .foot-btn { width:100%; text-align:left; font:inherit; font-size:13px; color:var(--muted);
+              background:none; border:none; padding:10px; border-radius:8px; cursor:pointer; }
+  .foot-btn:hover { background:var(--hover); color:var(--strong); }
+
+  .backdrop { position:absolute; inset:0; background:rgba(0,0,0,.55); z-index:20; }
+  .sheet { position:absolute; left:0; right:0; bottom:0; z-index:22; background:var(--surface);
+           border-top:1px solid var(--border); border-radius:16px 16px 0 0; padding:8px 8px 12px; }
+  .sheet .grabber { width:36px; height:4px; border-radius:999px; background:#55585e; margin:2px auto 10px; }
+  .sheet .sheet-title { padding:0 10px 6px; font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .sheet button { width:100%; text-align:left; font:inherit; font-size:15px; color:var(--text);
+                  background:none; border:none; padding:13px 10px; border-radius:9px; cursor:pointer; }
+  .sheet button:hover { background:var(--hover); }
+  .sheet button.danger { color:var(--danger); }
+  .sheet .cancel { margin-top:4px; border-top:1px solid var(--border); border-radius:0 0 9px 9px; color:var(--muted); }
+
+  .caption { margin:10px 4px 0; font-size:12.5px; color:var(--muted); line-height:1.6; }
+  .caption b { color:var(--strong); font-weight:600; }
+  .hint { text-align:center; font-size:12.5px; color:var(--muted); margin-top:24px; }
+  @media (max-width:760px){ body{padding:18px 10px 40px} .phone{height:620px} }
+</style>
+</head>
+<body>
+<div class="page">
+  <h2>抽屉行定稿：两行会话行 + 项目行</h2>
+  <p class="subtitle">会话行按你选的 A（行尾 ⋯）。项目行有两种排法，两种都能点开动作表。</p>
+
+  <div class="row">
+    <!-- 变体 1 -->
+    <div class="col">
+      <div class="head"><span class="badge">1</span><h3>项目行：＋ 新建 + ⋯ 更多</h3><span>新建会话一眼可见</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="body">
+          <div class="drawer">
+            <div class="drawer-head">m-pi <span style="color:var(--muted);font-size:15px">×</span></div>
+            <div class="list">
+              <div class="proj">
+                <span class="caret">▾</span><span class="folder">▣</span>
+                <span class="pname">m-pi</span><span class="count">2</span>
+                <button class="icon-mini" title="新建会话" onclick="openSheet('p1a','在 m-pi 中新建会话','new')">＋</button>
+                <button class="icon-mini" title="项目操作" onclick="openSheet('p1a','m-pi','project')">⋯</button>
+              </div>
+              <ul class="sessions">
+                <li class="srow selected">
+                  <span class="dot run"></span>
+                  <span class="text">
+                    <div class="line1">加一个导出按钮</div>
+                    <div class="line2"><span>运行中</span><span class="sep">·</span><span>3 分钟前</span></div>
+                  </span>
+                  <button class="icon-mini more" onclick="openSheet('p1a','加一个导出按钮','session')">⋯</button>
+                </li>
+                <li class="srow">
+                  <span class="dot unread"></span>
+                  <span class="text">
+                    <div class="line1">修 diff 卡片的横向滚动</div>
+                    <div class="line2"><span>已完成未读</span><span class="sep">·</span><span>昨天 22:14</span></div>
+                  </span>
+                  <button class="icon-mini more" onclick="openSheet('p1a','修 diff 卡片的横向滚动','session')">⋯</button>
+                </li>
+                <li class="srow">
+                  <span class="dot read"></span>
+                  <span class="text">
+                    <div class="line1">移动端固定壳验收</div>
+                    <div class="line2"><span>已完成已读</span><span class="sep">·</span><span>周一</span></div>
+                  </span>
+                  <button class="icon-mini more" onclick="openSheet('p1a','移动端固定壳验收','session')">⋯</button>
+                </li>
+              </ul>
+
+              <div class="proj">
+                <span class="caret">▾</span><span class="folder">▣</span>
+                <span class="pname">m-doc</span>
+                <button class="icon-mini" title="新建会话" onclick="openSheet('p1a','在 m-doc 中新建会话','new')">＋</button>
+                <button class="icon-mini" title="项目操作" onclick="openSheet('p1a','m-doc','project')">⋯</button>
+              </div>
+              <ul class="sessions">
+                <li class="srow">
+                  <span class="dot unread"></span>
+                  <span class="text">
+                    <div class="line1">白板预览缩略图</div>
+                    <div class="line2"><span class="tiny-tag">需要操作</span><span class="sep">·</span><span>昨天</span></div>
+                  </span>
+                  <button class="icon-mini more" onclick="openSheet('p1a','白板预览缩略图','session')">⋯</button>
+                </li>
+                <li class="srow">
+                  <span class="dot read"></span>
+                  <span class="text">
+                    <div class="line1">大纲卡片悬浮时机</div>
+                    <div class="line2"><span>已完成已读</span><span class="sep">·</span><span>11-29</span></div>
+                  </span>
+                  <button class="icon-mini more" onclick="openSheet('p1a','大纲卡片悬浮时机','session')">⋯</button>
+                </li>
+              </ul>
+            </div>
+            <div class="list-foot"><button class="foot-btn">＋ 添加项目…</button></div>
+          </div>
+          <div id="p1a" style="display:none">
+            <div class="backdrop" onclick="closeSheet('p1a')"></div>
+            <div class="sheet">
+              <div class="grabber"></div><div class="sheet-title" id="p1aTitle"></div>
+              <div id="p1aItems"></div>
+              <button class="cancel" onclick="closeSheet('p1a')">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：新建会话是高频动作，留在项目行上直接点。<br><b>代价</b>：项目行出现了两个图标 + 未读数，300px 宽里有点挤。</p>
+    </div>
+
+    <!-- 变体 2 -->
+    <div class="col">
+      <div class="head"><span class="badge">2</span><h3>项目行：只留 ⋯</h3><span>新建会话收进动作表</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="body">
+          <div class="drawer">
+            <div class="drawer-head">m-pi <span style="color:var(--muted);font-size:15px">×</span></div>
+            <div class="list">
+              <div class="proj">
+                <span class="caret">▾</span><span class="folder">▣</span>
+                <span class="pname">m-pi</span><span class="count">2</span>
+                <button class="icon-mini" title="项目操作" onclick="openSheet('p2a','m-pi','project2')">⋯</button>
+              </div>
+              <ul class="sessions">
+                <li class="srow selected">
+                  <span class="dot run"></span>
+                  <span class="text">
+                    <div class="line1">加一个导出按钮</div>
+                    <div class="line2"><span>运行中</span><span class="sep">·</span><span>3 分钟前</span></div>
+                  </span>
+                  <button class="icon-mini more" onclick="openSheet('p2a','加一个导出按钮','session')">⋯</button>
+                </li>
+                <li class="srow">
+                  <span class="dot unread"></span>
+                  <span class="text">
+                    <div class="line1">修 diff 卡片的横向滚动</div>
+                    <div class="line2"><span>已完成未读</span><span class="sep">·</span><span>昨天 22:14</span></div>
+                  </span>
+                  <button class="icon-mini more" onclick="openSheet('p2a','修 diff 卡片的横向滚动','session')">⋯</button>
+                </li>
+                <li class="srow">
+                  <span class="dot read"></span>
+                  <span class="text">
+                    <div class="line1">移动端固定壳验收</div>
+                    <div class="line2"><span>已完成已读</span><span class="sep">·</span><span>周一</span></div>
+                  </span>
+                  <button class="icon-mini more" onclick="openSheet('p2a','移动端固定壳验收','session')">⋯</button>
+                </li>
+              </ul>
+
+              <div class="proj">
+                <span class="caret">▾</span><span class="folder">▣</span>
+                <span class="pname">m-doc</span>
+                <button class="icon-mini" title="项目操作" onclick="openSheet('p2a','m-doc','project2')">⋯</button>
+              </div>
+              <ul class="sessions">
+                <li class="srow">
+                  <span class="dot unread"></span>
+                  <span class="text">
+                    <div class="line1">白板预览缩略图</div>
+                    <div class="line2"><span class="tiny-tag">需要操作</span><span class="sep">·</span><span>昨天</span></div>
+                  </span>
+                  <button class="icon-mini more" onclick="openSheet('p2a','白板预览缩略图','session')">⋯</button>
+                </li>
+                <li class="srow">
+                  <span class="dot read"></span>
+                  <span class="text">
+                    <div class="line1">大纲卡片悬浮时机</div>
+                    <div class="line2"><span>已完成已读</span><span class="sep">·</span><span>11-29</span></div>
+                  </span>
+                  <button class="icon-mini more" onclick="openSheet('p2a','大纲卡片悬浮时机','session')">⋯</button>
+                </li>
+              </ul>
+            </div>
+            <div class="list-foot"><button class="foot-btn">＋ 添加项目…</button></div>
+          </div>
+          <div id="p2a" style="display:none">
+            <div class="backdrop" onclick="closeSheet('p2a')"></div>
+            <div class="sheet">
+              <div class="grabber"></div><div class="sheet-title" id="p2aTitle"></div>
+              <div id="p2aItems"></div>
+              <button class="cancel" onclick="closeSheet('p2a')">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：项目行只有名字、未读出、⋯，一眼干净；所有项目级动作在同一个表里。<br><b>代价</b>：新建会话多一次点击。</p>
+    </div>
+  </div>
+
+  <p class="hint">点两个项目行的 ⋯、点会话行的 ⋯，看动作表内容对不对。</p>
+</div>
+
+<script>
+  const ITEMS = {
+    session: [['重命名', 0], ['关闭进程', 0], ['导出会话', 0], ['从列表移除', 1]],
+    project: [['新建会话', 0], ['项目设置', 0], ['移除项目', 1]],
+    project2: [['新建会话', 0], ['项目设置', 0], ['移除项目', 1]],
+    new: [['新建会话', 0]],
+  };
+  function openSheet(id, title, kind) {
+    document.getElementById(id).style.display = 'block';
+    document.getElementById(id + 'Title').textContent = title || '';
+    const box = document.getElementById(id + 'Items');
+    box.innerHTML = '';
+    for (const [label, danger] of ITEMS[kind] || []) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      if (danger) button.className = 'danger';
+      button.onclick = () => closeSheet(id);
+      box.append(button);
+    }
+  }
+  function closeSheet(id) { document.getElementById(id).style.display = 'none'; }
+</script>
+</body>
+</html>

@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="zh-CN" data-scroll="quiet">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>m-pi · 界面原型</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+    --canvas: #121318; --sidebar: #15161d; --surface: #191b23; --raised: #1d1f28;
+    --line: #2a2c36; --hairline: #242630; --text: #eeedf4; --body: #cacbd6;
+    --muted: #a3a5b7; --dim: #878a9f; --accent: #c4b9ff;
+    --selection: #2a263c; --selection-line: #443959; --hover: #20222c;
+    --green: #a9d6b9; --amber: #e3b976; --blue: #93afff;
+    --mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+    background: var(--canvas); color: var(--text); font-size: 14px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0,1fr); }
+  button, textarea { font: inherit; }
+  button { color: inherit; border: 0; background: none; cursor: pointer; }
+  button:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: -2px;
+  }
+  svg.icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
+  .defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+  [hidden] { display: none !important; }
+  .prototype-bar {
+    min-height: 47px; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 7px 22px; background: #1d1b29; border-bottom: 1px solid #353049;
+  }
+  .preview-label { display: flex; align-items: center; gap: 9px; font-size: 12px; color: #ded6ff; font-weight: 650; white-space: nowrap; }
+  .preview-label .icon { color: #ae9bfa; }
+  .preview-controls { display: flex; align-items: center; gap: 10px; }
+  .preview-controls > span { color: #b4abc9; font-size: 11px; white-space: nowrap; }
+  .segmented { display: flex; gap: 2px; padding: 2px; border: 1px solid #3e3651; border-radius: 8px; background: #171522; }
+  .segmented button { min-height: 25px; padding: 2px 10px; border-radius: 5px; font-size: 11px; color: #b9afce; white-space: nowrap; }
+  .segmented button:hover { color: #fff; }
+  .segmented button[aria-pressed="true"] { color: #f1eaff; background: #3a3053; box-shadow: inset 0 0 0 1px #57466f; }
+  .shell { display: grid; grid-template-columns: clamp(244px, 21vw, 292px) minmax(0,1fr); min-height: 0; position: relative; }
+  .sidebar { background: var(--sidebar); border-right: 1px solid var(--line); display: grid; grid-template-rows: auto minmax(0,1fr) auto; min-height: 0; }
+  .brand { height: 70px; display: flex; align-items: center; gap: 11px; padding: 0 19px; }
+  .brand-mark { height: 30px; width: 30px; border-radius: 9px; display: grid; place-items: center; background: #2d2443; color: #e0d5ff; border: 1px solid #453759; }
+  .brand b { font-size: 16px; letter-spacing: -.035em; }
+  .nav-body { min-height: 0; overflow: auto; padding: 3px 11px 16px 13px; }
+  .nav-label { margin: 0 7px 10px; font-size: 11px; font-weight: 600; color: var(--dim); letter-spacing: .045em; }
+  .project { margin-bottom: 8px; }
+  .project-head { min-height: 36px; display: flex; align-items: center; gap: 3px; border: 1px solid transparent; border-radius: 7px; }
+  .project-head:hover, .project-head:focus-within { border-color: #30313d; background: var(--hover); }
+  .project-toggle { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; min-height: 34px; padding: 0 5px 0 7px; border-radius: 6px; text-align: left; }
+  .project-toggle .name, .session .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .project-toggle .name { font-size: 13px; font-weight: 640; color: var(--text); }
+  .chevron { color: var(--dim); transition: transform .16s ease, color .16s ease; }
+  .project-toggle .chevron { width: 13px; height: 13px; }
+  .project-toggle[aria-expanded="true"] .chevron, details[open] > summary .chevron { transform: rotate(90deg); }
+  .project-toggle:hover .chevron, summary:hover .chevron { color: var(--text); }
+  .project-toggle .folder { color: #9a94b2; width: 15px; height: 15px; }
+  .unread-count { color: var(--amber); font: 11px var(--mono); padding-left: 2px; }
+  .icon-action { display: grid; flex: none; place-items: center; width: 28px; height: 28px; color: var(--muted); border-radius: 6px; }
+  .icon-action:hover, .icon-action:focus-visible { color: var(--text); background: #2a2c38; }
+  .new-session { margin-right: 4px; }
+  .project-sessions { list-style: none; margin: 2px 0 5px 13px; padding: 1px 0 1px 10px; border-left: 1px solid #30313f; }
+  .project-sessions li + li { margin-top: 2px; }
+  .session { display: flex; align-items: center; width: 100%; gap: 9px; min-height: 33px; padding: 0 9px; text-align: left; border: 1px solid transparent; border-radius: 7px; color: var(--muted); font-size: 12px; }
+  .session:hover { background: var(--hover); color: var(--text); }
+  .session[aria-current="true"] { color: #ede5ff; background: var(--selection); border-color: var(--selection-line); font-weight: 600; }
+  .session:has(.unread) .name { font-weight: 650; color: #f1edf6; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: #727488; }
+  .dot.unread { background: var(--amber); }
+  .dot.running { background: var(--blue); box-shadow: 0 0 0 3px #93afff24; }
+  .sidebar-foot { border-top: 1px solid var(--line); padding: 10px 12px; }
+  .add-project { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px; border-radius: 7px; text-align: left; font-size: 12px; color: var(--muted); }
+  .add-project:hover { color: var(--text); background: var(--hover); }
+  .main { min-height: 0; min-width: 0; display: grid; grid-template-rows: auto minmax(0,1fr) auto; }
+  .session-head { min-height: 70px; display: flex; align-items: center; gap: 12px; padding: 10px clamp(16px, 3.3vw, 46px); border-bottom: 1px solid var(--line); }
+  .head-copy { flex: 1; min-width: 0; }
+  .breadcrumb { display: flex; gap: 6px; align-items: center; color: var(--dim); font-size: 11px; line-height: 18px; }
+  .breadcrumb .icon { width: 13px; height: 13px; }
+  .breadcrumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .session-head h1 { margin: 2px 0 0; font-size: 16px; font-weight: 670; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -.025em; }
+  .session-status { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; white-space: nowrap; padding: 5px 9px; border: 1px solid var(--line); border-radius: 999px; }
+  .session-status .done { background: #8bb49a; }
+  .mobile-toggle { display: none; }
+  .feed-wrap { min-height: 0; min-width: 0; position: relative; }
+  .feed { height: 100%; overflow-y: auto; overflow-x: hidden; }
+  .thread { width: min(100%, 1040px); margin: 0 auto; padding: 23px clamp(16px, 3.3vw, 46px) 32px; }
+  .date-divider { display: flex; justify-content: center; align-items: center; gap: 11px; margin: 0 0 20px; color: var(--dim); font-size: 11px; }
+  .date-divider::before, .date-divider::after { content: ''; width: 25px; height: 1px; background: #383a45; }
+  .user-message { display: grid; justify-items: end; gap: 7px; margin: 0 0 24px; }
+  .timestamp { color: var(--dim); font: 11px var(--mono); }
+  .bubble { margin: 0; max-width: min(91%, 660px); background: #252137; border: 1px solid #3a3150; border-radius: 12px 12px 3px 12px; padding: 11px 15px; color: #eee7fd; font-size: 13px; line-height: 1.65; }
+  .assistant-label { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; font-weight: 650; }
+  .assistant-label .avatar { width: 24px; height: 24px; display: grid; place-items: center; border: 1px solid #453759; border-radius: 7px; background: #292239; color: var(--accent); }
+  .assistant-label .icon { width: 14px; height: 14px; }
+  .assistant-label .timestamp { font-weight: 400; padding-left: 2px; }
+  .reply { color: var(--body); font-size: 13px; line-height: 1.8; }
+  .reply p { margin: 0 0 13px; }
+  .reply h2 { margin: 22px 0 8px; color: var(--text); font-size: 14px; font-weight: 660; }
+  .reply ul { padding-left: 22px; margin: 0 0 18px; }
+  .reply li { padding-bottom: 3px; }
+  .reply code:not(pre code) { font: .92em var(--mono); color: #d8c9fa; }
+  .tool { margin: 10px 0; min-width: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); overflow: hidden; }
+  summary { display: flex; align-items: center; gap: 8px; min-height: 39px; padding: 0 11px; cursor: pointer; list-style: none; user-select: none; }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { background: var(--raised); }
+  summary .chevron { width: 13px; height: 13px; }
+  summary .tool-icon { width: 14px; height: 14px; color: var(--muted); }
+  .tool-name { color: var(--text); font-size: 12px; font-weight: 650; white-space: nowrap; }
+  .tool-hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--mono); color: var(--dim); }
+  .tool-result { font-size: 11px; white-space: nowrap; color: var(--green); }
+  .tool[open] summary { border-bottom: 1px solid var(--line); }
+  .code-panel { margin: 10px 0 15px; min-width: 0; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; background: #15171e; }
+  .code-header { display: flex; align-items: center; gap: 9px; padding: 4px 9px 4px 12px; min-height: 37px; background: #1b1d26; border-bottom: 1px solid var(--hairline); color: var(--muted); font: 11px var(--mono); }
+  .code-header .icon { color: var(--dim); }
+  .code-header .filename { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .copy { display: flex; align-items: center; gap: 6px; padding: 4px 6px; min-height: 26px; border-radius: 5px; color: var(--muted); font: 11px Inter, system-ui, sans-serif; white-space: nowrap; }
+  .copy .icon { width: 13px; height: 13px; }
+  .copy:hover { background: #292b37; color: var(--text); }
+  .x-frame { padding: 0 5px 3px; background: #15171e; }
+  .code-scroll { margin: 0; padding: 10px 9px 9px; overflow-x: auto; font: 12px/1.75 var(--mono); color: #d8d9e4; tab-size: 2; }
+  .code-scroll code { display: block; width: max-content; min-width: 100%; padding-right: 14px; }
+  .comment { color: #9e9eb1; }
+  .keyword { color: #cab7fe; }
+  .string { color: #abd0b7; }
+  .minus { color: #e6a4ae; }
+  .plus { color: #a9d6b9; }
+  .note { border-left: 2px solid #68568c; padding: 8px 12px; margin-top: 16px; color: var(--muted); background: #1a1824; border-radius: 0 6px 6px 0; }
+  .jump { position: absolute; bottom: 12px; left: 50%; translate: -50% 0; display: flex; align-items: center; gap: 6px; padding: 6px 11px; color: #e6dcff; background: #252031; border: 1px solid #493d5c; border-radius: 999px; font-size: 11px; box-shadow: 0 4px 15px #08070e80; }
+  .jump:hover { background: #342943; }
+  .jump .icon { width: 13px; height: 13px; }
+  .composer { background: var(--canvas); border-top: 1px solid var(--hairline); padding: 11px clamp(16px, 3.3vw, 46px) 12px; }
+  .composer form { width: min(100%, 948px); margin: 0 auto; overflow: hidden; border-radius: 11px; border: 1px solid #353647; background: var(--surface); }
+  .composer form:focus-within { border-color: #706187; }
+  .composer textarea { resize: none; display: block; border: 0; background: transparent; width: 100%; padding: 11px 13px 3px; min-height: 41px; outline: none; color: var(--text); font-size: 13px; }
+  .composer textarea::placeholder { color: var(--dim); }
+  .composer-foot { display: flex; align-items: center; gap: 12px; padding: 3px 7px 7px 12px; }
+  .keyboard-hint { margin-right: auto; color: var(--dim); font-size: 10px; }
+  .model { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .send { width: 29px; height: 29px; color: #201a2d; border-radius: 7px; background: #bcabf4; display: grid; place-items: center; flex: none; }
+  .send:hover { background: #d8caff; }
+  .send:disabled { color: #a6a1bc; background: #312a43; cursor: default; }
+  dialog { max-width: min(90vw, 440px); width: 100%; background: var(--surface); color: var(--text); padding: 20px; border: 1px solid #453c57; border-radius: 12px; }
+  dialog::backdrop { background: #09080db3; }
+  dialog h2 { margin: 0 0 12px; font-size: 16px; }
+  dialog label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  dialog input { background: var(--canvas); color: var(--text); border: 1px solid #453c57; padding: 8px; border-radius: 6px; width: 100%; font: inherit; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  .dialog-actions button { padding: 6px 11px; border-radius: 6px; background: var(--raised); }
+  .dialog-actions button[type="submit"] { background: #3a3053; }
+
+  /* Native scrolling with the same palette on all three surfaces. */
+  .scroll { --thumb: #454656; --thumb-hover: #79768d; --rail: transparent; scrollbar-color: var(--thumb) var(--rail); scrollbar-width: thin; }
+  .vertical { scrollbar-gutter: stable; }
+  html[data-scroll="quiet"] .nav-body { --thumb: #3d3e4d; }
+  html[data-scroll="quiet"] .feed { --thumb: #4a4b5d; }
+  html[data-scroll="quiet"] .code-scroll { --thumb: #4f4f64; }
+  html[data-scroll="focus"] .vertical { --thumb: transparent; }
+  html[data-scroll="focus"] .vertical:is(:hover,:focus-within,.is-scrolling) { --thumb: #62647b; }
+  html[data-scroll="focus"] .code-scroll { --thumb: #3f4051; }
+  html[data-scroll="focus"] .code-scroll:is(:hover,:focus) { --thumb: #72728b; --rail: #20222c; }
+  @supports selector(::-webkit-scrollbar) {
+    .scroll { scrollbar-color: auto; scrollbar-width: auto; }
+    .scroll::-webkit-scrollbar { width: 10px; height: 9px; }
+    .scroll::-webkit-scrollbar-track { background: var(--rail); border-radius: 8px; }
+    .scroll::-webkit-scrollbar-thumb { background: var(--thumb); background-clip: padding-box; border: 2px solid transparent; border-radius: 999px; }
+    .scroll::-webkit-scrollbar-thumb:hover { background-color: var(--thumb-hover); }
+    .scroll::-webkit-scrollbar-thumb:active { background-color: #a5a1bc; }
+    .scroll::-webkit-scrollbar-corner { background: transparent; }
+    .scroll::-webkit-scrollbar-button { display: none; }
+  }
+  @media (max-width: 700px) {
+    .prototype-bar { padding-inline: 10px; }
+    .preview-controls > span { display: none; }
+    .shell { grid-template-columns: minmax(0, 1fr); }
+    .sidebar { display: none; position: absolute; z-index: 3; inset: 0 auto 0 0; width: min(280px, 82vw); box-shadow: 16px 0 42px #060509a8; }
+    .shell[data-sidebar="open"] .sidebar { display: grid; }
+    .mobile-toggle { display: grid; }
+    .model, .keyboard-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .model { max-width: 44%; }
+  }
+  @media (prefers-reduced-motion: reduce) { .chevron { transition: none; } }
+  @media (forced-colors: active) { .scroll { scrollbar-color: auto !important; } .session[aria-current="true"] { outline: 1px solid Highlight; } }
+</style>
+</head>
+<body>
+<svg class="defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5m8 1h6"/></symbol>
+  <symbol id="i-preview" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18m-12 0v11"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14m-6-6 6 6 6-6"/></symbol>
+</svg>
+<header class="prototype-bar">
+  <div class="preview-label"><svg class="icon" aria-hidden="true"><use href="#i-preview"/></svg>界面原型</div>
+  <div class="preview-controls">
+    <span>滚动条</span>
+    <div class="segmented" role="group" aria-label="滚动条显示方式">
+      <button type="button" data-mode="quiet" aria-pressed="true">低调常驻</button>
+      <button type="button" data-mode="focus" aria-pressed="false">按需显现</button>
+    </div>
+  </div>
+</header>
+<div class="shell">
+  <aside class="sidebar" id="sidebar" aria-label="会话侧栏">
+    <div class="brand"><span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg></span><b>m-pi</b></div>
+    <nav class="nav-body scroll vertical" aria-label="按项目浏览会话">
+      <div class="nav-label">项目与会话</div>
+      <div id="projects"></div>
+    </nav>
+    <div class="sidebar-foot"><button type="button" class="add-project"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加项目</button></div>
+  </aside>
+  <main class="main">
+    <header class="session-head">
+      <button type="button" class="icon-action mobile-toggle" aria-label="切换会话侧栏" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-preview"/></svg></button>
+      <div class="head-copy"><div class="breadcrumb"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span id="path">示例工作区 / agent-work</span></div><h1 id="title">当前仓库有 Superpowers 技能吗？</h1></div>
+      <span class="session-status"><span class="dot done" aria-hidden="true"></span><span id="status">已完成</span></span>
+    </header>
+    <div class="feed-wrap">
+      <section class="feed scroll vertical" aria-label="对话记录" tabindex="0"><div class="thread" id="thread"></div></section>
+      <button type="button" class="jump" hidden><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg>回到底部</button>
+    </div>
+    <footer class="composer">
+      <form>
+        <textarea class="scroll" name="message" rows="1" placeholder="输入消息…" aria-label="输入消息"></textarea>
+        <div class="composer-foot"><span class="keyboard-hint">Enter 发送 · Shift+Enter 换行</span><span class="model">deepseek-flash　·　思考 中</span><button type="submit" class="send" aria-label="发送消息" disabled><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button></div>
+      </form>
+    </footer>
+  </main>
+</div>
+<dialog id="add-dialog" aria-labelledby="add-title">
+  <form><h2 id="add-title">添加示例项目</h2><label for="project-name">项目名称</label><input id="project-name" maxlength="35" required autocomplete="off"><div class="dialog-actions"><button type="button" data-close>取消</button><button type="submit">添加</button></div></form>
+</dialog>
+<template id="demo-thread">
+  <div class="date-divider">今天</div>
+  <article class="user-message" aria-label="你的消息"><time class="timestamp">14:24</time><p class="bubble">当前仓库下有 Superpowers 技能吗？帮我确认 Claude Code 和 Pi 都能用。</p></article>
+  <article aria-label="Pi 的回复">
+    <div class="assistant-label"><span class="avatar"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg></span>Pi <time class="timestamp">14:25</time></div>
+    <div class="reply">
+      <p>有。这个仓库共安装了 <strong>15 个 Superpowers 技能</strong>，Claude Code 和 Pi 共用一份技能目录。</p>
+      <details class="tool">
+        <summary><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg><svg class="icon tool-icon" aria-hidden="true"><use href="#i-terminal"/></svg><span class="tool-name">bash</span><span class="tool-hint">检查工作区和符号链接</span><span class="tool-result">退出码 0</span></summary>
+        <div class="x-frame"><pre class="code-scroll scroll" tabindex="0" aria-label="bash 输出，可横向滚动"><code><span class="comment">$ git ls-files -s .claude/skills/*</span>
+120000 069f84fd1a91ceecd9068dc6e1937bc9a0d7134a 0	.claude/skills/brainstorming
+120000 35b174adae37a817dbc28fe8774d4733968db474 0	.claude/skills/verification-before-completion
+<span class="comment">$ readlink -f .claude/skills/brainstorming/SKILL.md</span>
+/home/demo/workspace/agent-work/.agents/skills/brainstorming/SKILL.md  →  Pi 与 Claude Code 使用同一份技能文件</code></pre></div>
+      </details>
+      <h2>安装与验证</h2>
+      <div class="code-panel">
+        <div class="code-header"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg><span class="filename">bash</span><button type="button" class="copy"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>复制代码</span></button></div>
+        <div class="x-frame"><pre class="code-scroll scroll" tabindex="0" aria-label="安装与验证代码，可横向滚动"><code><span class="comment"># 安装技能并验证两个客户端共用的目录</span>
+<span class="keyword">npx</span> skills add obra/superpowers --agent claude-code pi --skill <span class="string">'*'</span>
+<span class="keyword">git</span> ls-files --stage .claude/skills/* | grep -E <span class="string">'brainstorming|writing-plans|systematic-debugging|test-driven-development|using-superpowers|verification-before-completion'</span>
+<span class="string">.claude/skills/brainstorming</span> → <span class="string">../../.agents/skills/brainstorming</span></code></pre></div>
+      </div>
+      <p>Pi 首次在工作区启动时会询问是否信任项目。确认后，就可以在会话里调用 <code>/skill:brainstorming</code>。</p>
+      <details class="tool">
+        <summary><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg><svg class="icon tool-icon" aria-hidden="true"><use href="#i-code"/></svg><span class="tool-name">diff</span><span class="tool-hint">AGENTS.md</span><span class="tool-result">+2 −1</span></summary>
+        <div class="x-frame"><pre class="code-scroll scroll" tabindex="0" aria-label="代码差异，可横向滚动"><code><span class="comment">@@ -20,1 +20,2 @@ Skills</span>
+<span class="minus">- Superpowers 技能安装在 .claude/skills/。</span>
+<span class="plus">+ Superpowers 技能集中安装在 .agents/skills/，并通过 .claude/skills/ 的符号链接共享给 Claude Code。</span>
+<span class="plus">+ 安装版本和技能来源记录在 skills-lock.json，后续更新可用 npx skills update。</span></code></pre></div>
+      </details>
+      <h2>会话中的用法</h2>
+      <p>直接在输入区键入 <code>/skill:</code>，或者用自然语言指定想用的技能。技能会在当前会话以内加载，适合先探索需求再写正式设计。</p>
+      <div class="note">技能目录、复制结果和会话内容均为原型示例。</div>
+    </div>
+  </article>
+</template>
+<script>
+  const icon = (name, extra = '') => `<svg class="icon ${extra}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+  const projects = [
+    { name: 'agent-work', open: true, rows: [
+      { name: '当前仓库有 Superpowers 技能吗？', demo: true },
+      { name: '优化 m-pi 的界面样式', state: 'running' },
+      { name: '整理共享工作区说明', state: 'unread' },
+      { name: '确认项目级技能加载', state: 'read' },
+      { name: '新会话', state: 'read' },
+    ] },
+    { name: 'm-pi', open: true, rows: [
+      { name: '会话协议 V2 回归检查', state: 'unread' },
+      { name: 'Provider 设置交接', state: 'unread' },
+      { name: '打磨工具结果卡片', state: 'read' },
+      { name: '验证流式输出表现', state: 'read' },
+      { name: '检查真实 Pi 冒烟记录', state: 'read' },
+      { name: '修订部署指引', state: 'read' },
+    ] },
+    { name: 'm-doc', open: true, rows: [
+      { name: '讨论文档页设计', state: 'read' },
+      { name: '整理第一版页面范围', state: 'read' },
+      { name: '确认搜索交互', state: 'read' },
+      { name: '安排原型评审', state: 'read' },
+    ] },
+    { name: 'dev-notes', open: true, rows: [
+      { name: '复盘本周发布', state: 'read' },
+      { name: '整理环境搭建记录', state: 'read' },
+      { name: '补充会话命名约定', state: 'read' },
+    ] },
+    { name: 'sandbox', open: true, rows: [
+      { name: '浏览器交互验证', state: 'read' },
+      { name: '窄屏预览检查', state: 'read' },
+      { name: '清点样例数据', state: 'read' },
+    ] },
+  ];
+  const descriptions = { running: '运行中', unread: '已完成未读', read: '已完成' };
+  const projectsRoot = document.querySelector('#projects');
+  const feed = document.querySelector('.feed');
+  const thread = document.querySelector('#thread');
+  const jump = document.querySelector('.jump');
+  const shell = document.querySelector('.shell');
+  const mobileToggle = document.querySelector('.mobile-toggle');
+  const composer = document.querySelector('.composer form');
+  const input = composer.elements.message;
+  const send = document.querySelector('.send');
+  const demo = document.querySelector('#demo-thread');
+  let selected = projects[0].rows[0];
+
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function closeSidebar() {
+    shell.dataset.sidebar = 'closed';
+    mobileToggle.setAttribute('aria-expanded', 'false');
+  }
+
+  function updateJump() {
+    jump.hidden = feed.scrollTop < 24 || feed.scrollHeight - feed.clientHeight - feed.scrollTop < 25;
+  }
+
+  function addMessage(text, time) {
+    const article = element('article', 'user-message');
+    article.setAttribute('aria-label', '你的消息');
+    article.append(element('time', 'timestamp', time), element('p', 'bubble', text));
+    article.lastElementChild.style.whiteSpace = 'pre-wrap';
+    thread.append(article);
+  }
+
+  function showSession(row, project) {
+    selected = row;
+    document.querySelector('#path').textContent = `示例工作区 / ${project.name}`;
+    document.querySelector('#title').textContent = row.name;
+    document.querySelector('#status').textContent = row.state === 'running' ? '运行中' : row.empty ? '新会话' : '已完成';
+    document.querySelector('.session-status .dot').className = 'dot ' + (row.state === 'running' ? 'running' : 'done');
+    projectsRoot.querySelector('[aria-current="true"]')?.removeAttribute('aria-current');
+    row.button.setAttribute('aria-current', 'true');
+    thread.replaceChildren();
+    if (row.demo) thread.append(demo.content.cloneNode(true));
+    else if (!row.empty) {
+      thread.append(element('div', 'date-divider', '今天'));
+      addMessage(row.name, '14:10');
+      thread.append(element('p', 'note', '这是一条示例会话。切回 agent-work 的首个会话，可以体验长对话和横向滚动。'));
+    } else if (!row.messages?.length) thread.append(element('p', 'note', '输入一条消息，试试会话输入区。'));
+    for (const message of row.messages ?? []) addMessage(message.text, message.time);
+    input.value = row.draft ?? '';
+    send.disabled = !input.value.trim();
+    feed.scrollTop = 0;
+    updateJump();
+    closeSidebar();
+  }
+
+  function appendSession(row, project, list, prepend = false) {
+    const item = element('li', '');
+    const button = element('button', 'session');
+    button.type = 'button';
+    const dot = element('span', `dot ${row.state ?? 'read'}`);
+    dot.setAttribute('aria-label', descriptions[row.state ?? 'read']);
+    dot.title = descriptions[row.state ?? 'read'];
+    button.append(dot, element('span', 'name', row.name));
+    button.title = row.name;
+    button.addEventListener('click', () => showSession(row, project));
+    row.button = button;
+    item.append(button);
+    if (prepend) list.prepend(item); else list.append(item);
+  }
+
+  function renderProject(project) {
+    const section = element('section', 'project');
+    const head = element('div', 'project-head');
+    const toggle = element('button', 'project-toggle');
+    toggle.type = 'button';
+    toggle.innerHTML = icon('chevron', 'chevron') + icon('folder', 'folder');
+    toggle.append(element('span', 'name', project.name));
+    const unread = project.rows.filter((row) => row.state === 'unread').length;
+    if (unread) {
+      const count = element('span', 'unread-count', unread);
+      count.setAttribute('aria-label', `${unread} 个未读`);
+      toggle.append(count);
+    }
+    const add = element('button', 'icon-action new-session');
+    add.type = 'button';
+    add.innerHTML = icon('plus');
+    add.title = `在 ${project.name} 中新建会话`;
+    add.setAttribute('aria-label', add.title);
+    const list = element('ul', 'project-sessions');
+    list.id = `project-sessions-${projectsRoot.childElementCount + 1}`;
+    toggle.setAttribute('aria-controls', list.id);
+    function setExpanded(expanded) {
+      toggle.setAttribute('aria-expanded', String(expanded));
+      list.hidden = !expanded;
+    }
+    toggle.addEventListener('click', () => setExpanded(list.hidden));
+    add.addEventListener('click', () => {
+      const row = { name: '新会话', empty: true };
+      project.rows.unshift(row);
+      appendSession(row, project, list, true);
+      setExpanded(true);
+      showSession(row, project);
+    });
+    for (const row of project.rows) appendSession(row, project, list);
+    setExpanded(project.open);
+    head.append(toggle, add);
+    section.append(head, list);
+    projectsRoot.append(section);
+  }
+
+  for (const project of projects) renderProject(project);
+  showSession(selected, projects[0]);
+
+  document.querySelectorAll('[data-mode]').forEach((button) => {
+    button.addEventListener('click', () => {
+      document.documentElement.dataset.scroll = button.dataset.mode;
+      document.querySelectorAll('[data-mode]').forEach((option) => option.setAttribute('aria-pressed', String(option === button)));
+      window.brainstorm?.send({ type: 'click', choice: button.dataset.mode, text: button.textContent });
+    });
+  });
+  document.querySelectorAll('.vertical').forEach((scroller) => {
+    let timeout;
+    scroller.addEventListener('scroll', () => {
+      scroller.classList.add('is-scrolling');
+      clearTimeout(timeout);
+      timeout = setTimeout(() => scroller.classList.remove('is-scrolling'), 600);
+    }, { passive: true });
+  });
+  feed.addEventListener('scroll', updateJump, { passive: true });
+  new ResizeObserver(updateJump).observe(thread);
+  new ResizeObserver(updateJump).observe(feed);
+  jump.addEventListener('click', () => feed.scrollTo({ top: feed.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
+  mobileToggle.addEventListener('click', () => {
+    const open = mobileToggle.getAttribute('aria-expanded') !== 'true';
+    shell.dataset.sidebar = open ? 'open' : 'closed';
+    mobileToggle.setAttribute('aria-expanded', String(open));
+  });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && shell.dataset.sidebar === 'open') closeSidebar(); });
+
+  thread.addEventListener('click', async (event) => {
+    const button = event.target.closest('.copy');
+    if (!button) return;
+    const code = button.closest('.code-panel').querySelector('pre').textContent;
+    const label = button.querySelector('span');
+    let copied = false;
+    try {
+      if (navigator.clipboard) { await navigator.clipboard.writeText(code); copied = true; }
+    } catch { /* Try the LAN HTTP fallback below. */ }
+    if (!copied) {
+      const temp = element('textarea', '');
+      temp.value = code;
+      temp.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
+      document.body.append(temp);
+      temp.select();
+      copied = document.execCommand('copy');
+      temp.remove();
+      button.focus({ preventScroll: true });
+    }
+    label.textContent = copied ? '已复制' : '复制失败';
+    clearTimeout(button.copyTimeout);
+    button.copyTimeout = setTimeout(() => { label.textContent = '复制代码'; }, 1500);
+  });
+
+  input.addEventListener('input', () => {
+    selected.draft = input.value;
+    send.disabled = !input.value.trim();
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      composer.requestSubmit();
+    }
+  });
+  composer.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    const time = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    selected.messages ??= [];
+    selected.messages.push({ text, time });
+    if (selected.empty && selected.messages.length === 1) thread.replaceChildren();
+    addMessage(text, time);
+    input.value = '';
+    selected.draft = '';
+    send.disabled = true;
+    feed.scrollTop = feed.scrollHeight;
+  });
+
+  const dialog = document.querySelector('#add-dialog');
+  document.querySelector('.add-project').addEventListener('click', () => dialog.showModal());
+  dialog.querySelector('[data-close]').addEventListener('click', () => dialog.close());
+  dialog.querySelector('form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const field = document.querySelector('#project-name');
+    const name = field.value.trim();
+    if (!name) return;
+    const project = { name, open: true, rows: [] };
+    projects.push(project);
+    renderProject(project);
+    field.value = '';
+    dialog.close();
+    projectsRoot.lastElementChild.scrollIntoView({ block: 'nearest' });
+  });
+</script>
+</body>
+</html>

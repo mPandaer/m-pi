@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>抽屉里的会话行：操作入口怎么进</title>
+<style>
+  :root {
+    --canvas:#1e1f22; --sidebar:#2b2d30; --border:#393b40; --text:#bcbec4; --surface:#25262a;
+    --raised:#303236; --muted:#a6a8ad; --strong:#dfe1e5; --hover:#34363a; --selected:#2e436e;
+    --focus:#6c9ef8; --warn:#d9a13b; --danger:#e06c60;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin:0; padding:26px 18px 60px; background:#16171a; color:var(--text);
+    font:15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-text-size-adjust:100%;
+  }
+  .page { max-width:1180px; margin:0 auto; }
+  h2 { margin:0 0 6px; font-size:21px; color:var(--strong); }
+  .subtitle { margin:0 0 22px; font-size:13.5px; color:var(--muted); }
+  .row { display:flex; gap:22px; flex-wrap:wrap; align-items:flex-start; }
+  .col { flex:1 1 340px; min-width:300px; }
+  .head { display:flex; align-items:baseline; gap:8px; margin-bottom:9px; }
+  .badge { width:20px; height:20px; flex:none; border-radius:6px; background:#2e436e; color:#eaf0ff;
+           font-size:12px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; }
+  .head h3 { margin:0; font-size:14px; color:var(--strong); font-weight:600; }
+  .head span { font-size:12px; color:var(--muted); }
+
+  .phone {
+    width:100%; max-width:390px; height:660px; margin:0 auto; display:flex; flex-direction:column;
+    position:relative; background:var(--canvas); border:1px solid #404347; border-radius:26px;
+    overflow:hidden; box-shadow:0 18px 44px rgba(0,0,0,.5);
+  }
+  .status-bar { display:flex; justify-content:space-between; padding:7px 16px 3px; font-size:11px; color:var(--muted); flex:none; }
+  .header { display:flex; align-items:center; gap:10px; padding:7px 12px 9px; border-bottom:1px solid var(--border); flex:none; }
+  .header h1 { margin:0; font-size:14px; font-weight:600; color:var(--strong); flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .icon-btn { width:32px; height:30px; display:inline-flex; align-items:center; justify-content:center;
+              border:1px solid var(--border); border-radius:7px; color:var(--muted); font-size:15px;
+              background:transparent; flex:none; cursor:pointer; font-family:inherit; }
+  .status-chip { flex:none; font-size:11px; color:var(--focus); border:1px solid rgba(108,158,248,.35);
+                 background:rgba(108,158,248,.12); border-radius:999px; padding:1px 8px; }
+  .body { flex:1; min-height:0; position:relative; display:flex; flex-direction:column; }
+  .dimmed { flex:1; min-height:0; background:linear-gradient(180deg,#1e1f22,#1a1b1e); }
+
+  /* 抽屉海报版：整屏展示抽屉本身 */
+  .drawer { flex:1; min-height:0; display:flex; flex-direction:column; background:var(--sidebar); border-right:1px solid var(--border); }
+  .drawer-head { display:flex; align-items:center; justify-content:space-between; padding:12px 12px 9px;
+                 font-size:13px; font-weight:600; color:var(--strong); border-bottom:1px solid var(--border); }
+  .list { flex:1; min-height:0; overflow-y:auto; padding:8px 8px 12px; }
+  .list::-webkit-scrollbar { width:0; }
+  .proj { display:flex; align-items:center; gap:6px; padding:7px 6px 7px 8px; border-radius:8px;
+          font-size:13px; font-weight:600; color:var(--strong); }
+  .proj .caret { font-size:10px; color:var(--muted); }
+  .proj .plus { margin-left:auto; width:30px; height:30px; display:inline-flex; align-items:center;
+                justify-content:center; border-radius:7px; color:var(--muted); font-size:16px; cursor:pointer; }
+  .proj .plus:hover { background:var(--hover); color:var(--strong); }
+  .proj .count { font-size:10px; font-weight:600; border-radius:999px; padding:0 6px; background:var(--warn); color:#17181a; line-height:16px; }
+  .sessions { list-style:none; margin:0; padding:0 0 4px 10px; }
+  .srow {
+    display:flex; align-items:center; gap:8px; padding:10px 8px 10px 10px;
+    border-left:1px solid var(--border); border-radius:0 8px 8px 0; font-size:13px; cursor:pointer;
+  }
+  .srow:hover { background:var(--hover); }
+  .srow.selected { background:var(--selected); color:#eef2fb; }
+  .dot { width:7px; height:7px; border-radius:50%; flex:none; }
+  .dot.run{background:#4d8bff} .dot.unread{background:var(--warn)} .dot.read{background:#6a6d74}
+  .srow .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .srow .tag { flex:none; font-size:10px; border-radius:4px; padding:0 5px; line-height:15px;
+               background:rgba(77,139,255,.18); color:#9dc0ff; }
+  .srow .time { flex:none; font-size:11px; color:var(--muted); }
+  .more {
+    flex:none; width:28px; height:28px; display:inline-flex; align-items:center; justify-content:center;
+    border-radius:7px; color:var(--muted); background:transparent; border:none; cursor:pointer; font-family:inherit;
+    font-size:15px; letter-spacing:1px;
+  }
+  .more:hover { background:var(--raised); color:var(--strong); }
+  .list-foot { border-top:1px solid var(--border); padding:6px 8px 12px; }
+  .foot-btn { width:100%; text-align:left; font:inherit; font-size:13px; color:var(--muted);
+              background:none; border:none; padding:10px; border-radius:8px; cursor:pointer; }
+  .foot-btn:hover { background:var(--hover); color:var(--strong); }
+
+  .backdrop { position:absolute; inset:0; background:rgba(0,0,0,.55); z-index:20; }
+  .sheet {
+    position:absolute; left:0; right:0; bottom:0; z-index:22; background:var(--surface);
+    border-top:1px solid var(--border); border-radius:16px 16px 0 0; padding:8px 8px 12px;
+  }
+  .sheet .grabber { width:36px; height:4px; border-radius:999px; background:#55585e; margin:2px auto 10px; }
+  .sheet .sheet-title { padding:0 10px 6px; font-size:12px; color:var(--muted); }
+  .sheet button {
+    width:100%; text-align:left; font:inherit; font-size:15px; color:var(--text);
+    background:none; border:none; padding:13px 10px; border-radius:9px; cursor:pointer;
+  }
+  .sheet button:hover { background:var(--hover); }
+  .sheet button.danger { color:var(--danger); }
+  .sheet .cancel { margin-top:4px; border-top:1px solid var(--border); border-radius:0 0 9px 9px; color:var(--muted); }
+
+  .caption { margin:10px 4px 0; font-size:12.5px; color:var(--muted); line-height:1.6; }
+  .caption b { color:var(--strong); font-weight:600; }
+  .hold-hint { font-size:11px; color:#7f838a; margin-top:4px; }
+  .hint { text-align:center; font-size:12.5px; color:var(--muted); margin-top:24px; }
+  @media (max-width:760px){ body{padding:18px 10px 40px} .phone{height:600px} }
+</style>
+</head>
+<body>
+<div class="page">
+  <h2>抽屉里的会话行，操作入口放哪</h2>
+  <p class="subtitle">抽屉保留，那“重命名 / 关闭进程 / 从列表移除”就得有一处能进。三种做法，右边两个可以点。</p>
+
+  <div class="row">
+    <!-- A -->
+    <div class="col">
+      <div class="head"><span class="badge">A</span><h3>行尾常驻 ⋯</h3><span>每行右边一个小按钮</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="body">
+          <div class="drawer">
+            <div class="drawer-head">m-pi <span style="color:var(--muted);font-size:15px">×</span></div>
+            <div class="list">
+              <div class="proj"><span class="caret">▾</span> m-pi <span class="count">2</span><span class="plus">＋</span></div>
+              <ul class="sessions">
+                <li class="srow selected"><span class="dot run"></span><span class="name">加一个导出按钮</span>
+                  <button class="more" onclick="openSheet('sheetA','加一个导出按钮')">⋯</button></li>
+                <li class="srow"><span class="dot unread"></span><span class="name">修 diff 卡片的横向滚动</span>
+                  <button class="more" onclick="openSheet('sheetA','修 diff 卡片的横向滚动')">⋯</button></li>
+                <li class="srow"><span class="dot read"></span><span class="name">移动端固定壳验收</span>
+                  <button class="more" onclick="openSheet('sheetA','移动端固定壳验收')">⋯</button></li>
+              </ul>
+              <div class="proj"><span class="caret">▾</span> m-doc <span class="plus">＋</span></div>
+              <ul class="sessions">
+                <li class="srow"><span class="dot unread"></span><span class="name">白板预览缩略图</span><span class="tag">需要操作</span>
+                  <button class="more" onclick="openSheet('sheetA','白板预览缩略图')">⋯</button></li>
+                <li class="srow"><span class="dot read"></span><span class="name">大纲卡片悬浮时机</span>
+                  <button class="more" onclick="openSheet('sheetA','大纲卡片悬浮时机')">⋯</button></li>
+              </ul>
+            </div>
+            <div class="list-foot"><button class="foot-btn">＋ 添加项目…</button></div>
+          </div>
+          <div id="sheetA" style="display:none">
+            <div class="backdrop" onclick="closeSheet('sheetA')"></div>
+            <div class="sheet">
+              <div class="grabber"></div>
+              <div class="sheet-title" id="sheetATitle"></div>
+              <button>重命名</button><button>关闭进程</button><button>导出会话</button>
+              <button class="danger">从列表移除</button>
+              <button class="cancel" onclick="closeSheet('sheetA')">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：一眼看见每行都能操作，点一下就到。<br><b>代价</b>：标题被挤窄约 30px，长标题更早省略；抽屉本来就只有 300px 宽。</p>
+    </div>
+
+    <!-- B -->
+    <div class="col">
+      <div class="head"><span class="badge">B</span><h3>长按行 → 动作表</h3><span>行上不加任何元素</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="body">
+          <div class="drawer">
+            <div class="drawer-head">m-pi <span style="color:var(--muted);font-size:15px">×</span></div>
+            <div class="list">
+              <div class="proj"><span class="caret">▾</span> m-pi <span class="count">2</span><span class="plus">＋</span></div>
+              <ul class="sessions">
+                <li class="srow selected" data-hold><span class="dot run"></span><span class="name">加一个导出按钮</span><span class="time">9:38</span></li>
+                <li class="srow" data-hold><span class="dot unread"></span><span class="name">修 diff 卡片的横向滚动</span><span class="time">昨天</span></li>
+                <li class="srow" data-hold><span class="dot read"></span><span class="name">移动端固定壳验收</span><span class="time">周一</span></li>
+              </ul>
+              <div class="proj"><span class="caret">▾</span> m-doc <span class="plus">＋</span></div>
+              <ul class="sessions">
+                <li class="srow" data-hold><span class="dot unread"></span><span class="name">白板预览缩略图</span><span class="tag">需要操作</span></li>
+                <li class="srow" data-hold><span class="dot read"></span><span class="name">大纲卡片悬浮时机</span></li>
+              </ul>
+              <p class="hold-hint">按住任意一行 0.4 秒试试</p>
+            </div>
+            <div class="list-foot"><button class="foot-btn">＋ 添加项目…</button></div>
+          </div>
+          <div id="sheetB" style="display:none">
+            <div class="backdrop" onclick="closeSheet('sheetB')"></div>
+            <div class="sheet">
+              <div class="grabber"></div>
+              <div class="sheet-title" id="sheetBTitle"></div>
+              <button>重命名</button><button>关闭进程</button><button>导出会话</button>
+              <button class="danger">从列表移除</button>
+              <button class="cancel" onclick="closeSheet('sheetB')">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：列表最干净，标题能占满宽度。<br><b>代价</b>：没有任何可见提示，不试不知道能按；长按和“拖动”手势容易互相误触。</p>
+    </div>
+
+    <!-- C -->
+    <div class="col">
+      <div class="head"><span class="badge">C</span><h3>列表只管选，操作只在对话页</h3><span>抽屉里没有危险操作</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header">
+          <button class="icon-btn">☰</button>
+          <h1>加一个导出按钮</h1>
+          <span class="status-chip">运行中</span>
+          <button class="icon-btn">⋯</button>
+        </div>
+        <div class="body">
+          <div class="dimmed" style="padding:14px">
+            <div style="margin-left:auto;width:fit-content;max-width:86%;background:#2f3a54;border:1px solid #3d4a69;border-radius:14px;padding:8px 12px;font-size:14px;color:var(--strong)">帮我在这页加一个导出按钮</div>
+            <div style="margin-top:12px;border:1px solid var(--border);background:var(--surface);border-radius:12px;padding:10px 12px;font-size:13px;display:flex;gap:9px;align-items:center">
+              <span style="width:14px;height:14px;border-radius:50%;border:2px solid rgba(108,158,248,.25);border-top-color:var(--focus);flex:none"></span>
+              <span style="color:var(--strong)">执行中</span>
+              <span style="font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:#cfd3d9">正在运行 pnpm test</span>
+            </div>
+            <p style="font-size:13.5px;color:var(--muted);margin-top:14px">抽屉里只有：项目折叠、点选会话、＋ 新建、设置、添加项目。<br>要重命名或删会话，先进对话页，再点右上 ⋯。</p>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：一处操作入口，规则最简单；抽屉不会有误删风险。<br><b>代价</b>：想清理列表就得先打开那个会话；正在跑的会话不能从列表直接关掉。</p>
+    </div>
+  </div>
+
+  <p class="hint">点 A 的 ⋯、按住 B 的行，都能看到动作表。选一个（或者告诉我组合）。</p>
+</div>
+
+<script>
+  function openSheet(id, title) {
+    document.getElementById(id).style.display = 'block';
+    const t = document.getElementById(id + 'Title');
+    if (t) t.textContent = title || '';
+  }
+  function closeSheet(id) { document.getElementById(id).style.display = 'none'; }
+
+  // 长按（桌面按住 0.4s，触屏同理）
+  for (const row of document.querySelectorAll('[data-hold]')) {
+    let timer = null;
+    const start = () => {
+      timer = setTimeout(() => {
+        openSheet('sheetB', row.querySelector('.name').textContent);
+      }, 400);
+    };
+    const cancel = () => { if (timer) clearTimeout(timer); timer = null; };
+    row.addEventListener('pointerdown', start);
+    row.addEventListener('pointerup', cancel);
+    row.addEventListener('pointerleave', cancel);
+    row.addEventListener('pointercancel', cancel);
+    row.addEventListener('contextmenu', (event) => event.preventDefault());
+  }
+</script>
+</body>
+</html>

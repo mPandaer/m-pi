@@ -1,0 +1,123 @@
+<h2>运行中的时候怎么发？</h2>
+<p class="subtitle">默认排队（等这一轮跑完再发）。「直接发送」= 停掉当前轮，立刻发这条。三种放法，点一个。</p>
+
+<style>
+  .qgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1rem; }
+  .qcard { background: #25262a; border: 1px solid #393b40; border-radius: 12px; overflow: hidden; cursor: pointer; transition: border-color .15s ease; }
+  .qcard:hover { border-color: #6c9ef8; }
+  .qcard.selected { border-color: #6c9ef8; box-shadow: 0 0 0 1px #6c9ef8 inset; }
+  .q-stage { background: #1e1f22; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
+  .q-feed { display: flex; flex-direction: column; gap: 7px; min-height: 128px; }
+  .q-line { font-size: 11px; color: #8b8d93; line-height: 1.45; }
+  .q-bubble-row { display: flex; justify-content: flex-end; }
+  .q-bubble { background: #2f3a54; border: 1px solid #3d4a69; color: #dfe1e5; font-size: 11px; padding: 5px 8px; border-radius: 10px; max-width: 86%; line-height: 1.45; }
+  .q-bubble.queued { background: #262c38; border-style: dashed; border-color: #4a5670; color: #b9c2d4; position: relative; padding-right: 40px; }
+  .q-badge { font-size: 9px; color: #8fb0e8; border: 1px solid #3d4a69; border-radius: 999px; padding: 0 5px; margin-right: 5px; }
+  .q-now { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); font-size: 9px; color: #8fb0e8; border: 1px solid #3d4a69; border-radius: 5px; padding: 1px 4px; background: #2b3446; }
+  .q-sep { height: 1px; background: #393b40; }
+  .q-box { border: 1px solid #393b40; background: #25262a; border-radius: 8px; }
+  .q-input { padding: 9px 10px 1px; font-size: 11px; color: #bcbec4; }
+  .q-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px 7px; }
+  .q-hint { font-size: 10px; color: #8b8d93; }
+  .q-right { display: flex; align-items: center; gap: 6px; }
+  .q-ring { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #6c9ef8; border-right-color: #393b40; }
+  .q-model { font-size: 10.5px; color: #a6a8ad; }
+  .q-btn { height: 22px; min-width: 22px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; border: 1px solid #393b40; color: #bcbec4; background: #303236; gap: 3px; padding: 0 6px; }
+  .q-btn.stop { border-color: #7f3a35; background: #3a2422; color: #e0a09a; }
+  .q-btn.queue { background: #335fba; border-color: #335fba; color: #fff; }
+  .q-btn.direct { border-color: #8a4a44; background: #3a2725; color: #f0c3bd; }
+  .q-btn .sq { width: 7px; height: 7px; border-radius: 1.5px; background: currentColor; }
+  .q-note { padding: 10px 14px 12px; border-top: 1px solid #393b40; }
+  .q-note h3 { font-size: 13px; color: #dfe1e5; margin: 0 0 3px; }
+  .q-note p { font-size: 11.5px; color: #a6a8ad; margin: 0; line-height: 1.5; }
+  .q-label { font-size: 9.5px; letter-spacing: .08em; text-transform: uppercase; color: #8b8d93; }
+</style>
+
+<div class="qgrid">
+  <div class="qcard" data-choice="g1" onclick="toggleSelect(this)">
+    <div class="q-stage">
+      <div class="q-label">对话区</div>
+      <div class="q-feed">
+        <div class="q-line">正在跑 npm test…</div>
+        <div class="q-bubble-row"><div class="q-bubble queued"><span class="q-badge">排队中</span>顺便看下 e2e 为什么超时</div></div>
+      </div>
+      <div class="q-sep"></div>
+      <div class="q-box">
+        <div class="q-input">再补一个单元测试</div>
+        <div class="q-row">
+          <span class="q-hint">Enter 排队 · 正在运行</span>
+          <span class="q-right">
+            <span class="q-ring"></span><span class="q-model">claude-sonnet-4.5</span>
+            <span class="q-btn direct" title="停止并发送"><span class="sq"></span>↑</span>
+            <span class="q-btn queue" title="排队发送">↑</span>
+            <span class="q-btn stop" title="停止"><span class="sq"></span></span>
+          </span>
+        </div>
+      </div>
+    </div>
+    <div class="q-note">
+      <h3>G1 · 三个按钮</h3>
+      <p>「停止并发送」+「排队」+「停止」都摆出来。最直白，但右下角会比较挤。</p>
+    </div>
+  </div>
+
+  <div class="qcard" data-choice="g2" onclick="toggleSelect(this)">
+    <div class="q-stage">
+      <div class="q-label">对话区</div>
+      <div class="q-feed">
+        <div class="q-line">正在跑 npm test…</div>
+        <div class="q-bubble-row"><div class="q-bubble queued"><span class="q-badge">排队中</span>顺便看下 e2e 为什么超时<span class="q-now">立即发</span></div></div>
+      </div>
+      <div class="q-sep"></div>
+      <div class="q-box">
+        <div class="q-input">再补一个单元测试</div>
+        <div class="q-row">
+          <span class="q-hint">Enter 排队 · 正在运行</span>
+          <span class="q-right">
+            <span class="q-ring"></span><span class="q-model">claude-sonnet-4.5</span>
+            <span class="q-btn queue" title="排队发送">↑</span>
+            <span class="q-btn stop" title="停止"><span class="sq"></span></span>
+          </span>
+        </div>
+      </div>
+    </div>
+    <div class="q-note">
+      <h3>G2 · 两键 + 气泡上的「立即发」</h3>
+      <p>输入区只有排队和停止；想插队就直接点那条排队消息上的「立即发」。</p>
+    </div>
+  </div>
+
+  <div class="qcard" data-choice="g3" onclick="toggleSelect(this)">
+    <div class="q-stage">
+      <div class="q-label">对话区</div>
+      <div class="q-feed">
+        <div class="q-line">正在跑 npm test…</div>
+        <div class="q-bubble-row"><div class="q-bubble queued"><span class="q-badge">排队中</span>顺便看下 e2e 为什么超时</div></div>
+      </div>
+      <div class="q-sep"></div>
+      <div class="q-box">
+        <div class="q-input">再补一个单元测试</div>
+        <div class="q-row">
+          <span class="q-hint">Enter 排队 · 正在运行</span>
+          <span class="q-right">
+            <span class="q-ring"></span><span class="q-model">claude-sonnet-4.5</span>
+            <span class="q-btn queue" title="排队发送">↑<span style="font-size:8px;opacity:.85">▾</span></span>
+            <span class="q-btn stop" title="停止"><span class="sq"></span></span>
+          </span>
+        </div>
+      </div>
+    </div>
+    <div class="q-note">
+      <h3>G3 · 排队键带个小箭头</h3>
+      <p>点箭头展开「停止并发送」。占地最少，但「直接发送」藏了一层。</p>
+    </div>
+  </div>
+</div>
+
+<div class="section" style="margin-top: 1.6rem;">
+  <div class="label">顺带说明</div>
+  <p class="subtitle" style="margin-bottom: 0;">
+    排队消息在对话里显示为虚线气泡 + 「排队中」，可以点 × 撤回放回输入框；一轮结束前最多排队 5 条，超了提示。
+    输入框在运行时不再只读，可以边跑边打字。
+  </p>
+</div>

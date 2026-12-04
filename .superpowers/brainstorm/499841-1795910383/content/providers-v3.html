@@ -1,0 +1,1492 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>m-pi · 设置 / 供应商（可点原型 v3）</title>
+<style>
+  :root{
+    --bg:#0a0a0a; --panel:#0d0d0d; --raised:#151515;
+    --line:#262626; --line2:#3a3a3a;
+    --ink:#ededed; --dim:#a3a3a3; --dim2:#737373; --faint:#525252;
+    --ok:#22c55e; --bad:#f87171; --warn:#fbbf24;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font:13px/1.55 ui-sans-serif,system-ui,"Noto Sans SC","PingFang SC",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  button,input,select,textarea{font:inherit;color:inherit}
+  button{background:none;border:0;padding:0;cursor:pointer}
+  code,.mono{font-family:var(--mono)}
+
+  .app{display:flex;height:100vh;overflow:hidden}
+  .rail{
+    width:212px;flex:none;display:flex;flex-direction:column;
+    border-right:1px solid var(--line);padding:14px 10px 12px;background:var(--bg);
+  }
+  .rail-title{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim2);padding:0 8px 12px}
+  .nav{display:flex;flex-direction:column;gap:2px}
+  .nav-item{
+    display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:6px;
+    color:var(--dim);text-align:left;font-size:13px;width:100%;
+  }
+  .nav-item:hover{background:#141414;color:var(--ink)}
+  .nav-item.on{background:var(--raised);color:var(--ink);font-weight:500}
+  .nav-item svg{opacity:.85}
+  .rail-note{margin-top:10px;padding:0 9px;color:var(--faint);font-size:11.5px;line-height:1.5}
+  .rail-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--line)}
+  .rail-foot a{display:block;padding:6px 9px;border-radius:6px;color:var(--dim);text-decoration:none;font-size:12.5px}
+  .rail-foot a:hover{background:#141414;color:var(--ink)}
+
+  .main{flex:1;min-width:0;overflow-y:auto;overflow-x:hidden}
+  .page{max-width:840px;margin:0 auto;padding:24px 28px 112px}
+
+  .crumb{display:flex;align-items:center;gap:6px;margin-bottom:14px;font-size:12.5px;color:var(--dim2);flex-wrap:wrap}
+  .crumb .link{color:var(--dim)}
+  .crumb .link:hover{color:var(--ink)}
+  .page-head{display:flex;align-items:flex-start;gap:16px;margin-bottom:20px}
+  .page-head h1{margin:0;font-size:16px;font-weight:600;letter-spacing:-.01em}
+  .page-head .sub{margin:5px 0 0;color:var(--dim2);font-size:12.5px;max-width:58ch}
+  .head-actions{display:flex;align-items:center;gap:8px;margin-left:auto;flex:none;padding-top:2px}
+
+  .btn{
+    display:inline-flex;align-items:center;gap:6px;height:29px;padding:0 11px;
+    border:1px solid var(--line2);border-radius:6px;color:var(--ink);background:#121212;
+    font-size:12.5px;white-space:nowrap;transition:background .12s,border-color .12s,opacity .12s;
+  }
+  .btn:hover{background:#1b1b1b;border-color:#4a4a4a}
+  .btn:disabled{opacity:.5;cursor:default}
+  .btn.pri{background:var(--ink);color:#0a0a0a;border-color:var(--ink);font-weight:600}
+  .btn.pri:hover{background:#fff}
+  .btn.danger{color:var(--bad);border-color:#3a2020;background:#130d0d}
+  .btn.danger:hover{background:#1d1010;border-color:#5b2b2b}
+  .btn.ghost{background:transparent;border-color:transparent;color:var(--dim)}
+  .btn.ghost:hover{color:var(--ink);background:#141414}
+  .link{color:var(--dim);font-size:12.5px;text-decoration:none;white-space:nowrap}
+  .link:hover{color:var(--ink);text-decoration:underline}
+  .link.danger{color:#d98a8a}
+  .link.danger:hover{color:var(--bad)}
+
+  /* ---------- 接管条 ---------- */
+  .tk{
+    display:flex;align-items:flex-start;gap:12px;padding:11px 13px;border-radius:9px;
+    border:1px solid var(--line);background:var(--panel);margin-bottom:18px;
+  }
+  .tk.ok{border-color:#23insert;}
+  .tk-ico{width:16px;flex:none;line-height:1.4;font-size:13px}
+  .tk-main{flex:1;min-width:0}
+  .tk-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;font-weight:600}
+  .tk-text{margin:4px 0 0;color:var(--dim2);font-size:11.5px;line-height:1.6}
+  .tk-text code{color:#9a9a9a}
+  .tk-acts{display:flex;align-items:center;gap:8px;flex:none;padding-top:1px}
+  .tk.managed{background:#0c1410;border-color:#22362b}
+  .tk.managed .tk-title{color:#a8dcbb}
+  .tk.foreign{background:#141207;border-color:#3b3320}
+  .tk.foreign .tk-title{color:#dcc07c}
+  .tk.drifted{background:#150d0d;border-color:#3d2323}
+  .tk.drifted .tk-title{color:#e39a9a}
+  .tk.off{background:#0d0d0d}
+  .tk.absent{background:#0b1016;border-color:#23303d}
+  .tk.absent .tk-title{color:#a8c8e8}
+
+  /* ---------- 列表 ---------- */
+  .cards{display:flex;flex-direction:column;gap:8px}
+  .prov{
+    display:flex;align-items:center;gap:12px;width:100%;text-align:left;
+    padding:12px 14px;border:1px solid var(--line);border-radius:9px;background:var(--panel);
+    transition:border-color .12s,background .12s;
+  }
+  .prov:hover{border-color:var(--line2);background:#101010}
+  .dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--faint)}
+  .dot.ok{background:var(--ok);box-shadow:0 0 0 3px rgba(34,197,94,.12)}
+  .dot.bad{background:var(--bad);box-shadow:0 0 0 3px rgba(248,113,113,.12)}
+  .dot.warn{background:var(--warn);box-shadow:0 0 0 3px rgba(251,191,36,.12)}
+  .pv-main{min-width:0;flex:1}
+  .pv-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .pv-title b{font-weight:600;font-size:13.5px}
+  .pv-url{display:block;margin-top:2px;color:var(--dim2);font-family:var(--mono);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pv-id{color:#5f5f5f}
+  .pv-side{display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex:none}
+  .pv-count{color:var(--dim);font-size:12px}
+  .pv-status{font-size:11.5px;color:var(--dim2)}
+  .pv-status.ok{color:#7fd49a}
+  .pv-status.bad{color:#e39a9a}
+  .pv-status.warn{color:#dcc07c}
+  .chev{color:var(--faint);font-size:16px;line-height:1;padding-left:2px}
+  .tag{
+    display:inline-block;padding:0 6px;height:18px;line-height:17px;border-radius:4px;
+    border:1px solid #333;color:var(--dim);font-size:11px;font-weight:400;
+  }
+  .tag.off{color:var(--faint);border-color:#2b2b2b}
+  .tag.ok{color:#7fd49a;border-color:#22402d;background:#0c1710}
+  .tag.bad{color:#e39a9a;border-color:#3d2323;background:#160e0e}
+  .empty{
+    border:1px dashed #2f2f2f;border-radius:10px;padding:34px 20px;text-align:center;color:var(--dim2);
+  }
+  .empty b{display:block;color:var(--ink);font-weight:600;margin-bottom:4px}
+  .foot-note{margin-top:18px;color:var(--faint);font-size:11.5px;line-height:1.7}
+  .foot-note code{color:var(--dim2)}
+
+  /* ---------- sections ---------- */
+  .sec{padding:18px 0;border-top:1px solid #1c1c1c}
+  .sec:first-of-type{border-top:0;padding-top:0}
+  .sec-head{display:flex;align-items:baseline;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+  .sec-head b{font-size:13px;font-weight:600}
+  .hint{color:var(--dim2);font-size:11.5px}
+  .hint.pad{padding:6px 0 2px}
+  .hint.warn{color:#dcc07c}
+  .hint.err{color:#e39a9a}
+  .field{display:flex;gap:14px;margin-bottom:14px}
+  .field>label{width:86px;flex:none;padding-top:6px;color:var(--dim);font-size:12.5px}
+  .ctl{flex:1;min-width:0}
+  .ctl .hint{margin:5px 0 0}
+  .row{display:flex;align-items:center;gap:8px}
+  .row.end{justify-content:flex-end;margin-top:6px}
+  .row .input{flex:1}
+  .grow{flex:1}
+
+  .input,select,textarea{
+    width:100%;height:30px;padding:0 9px;border:1px solid var(--line2);border-radius:6px;
+    background:#0b0b0b;color:var(--ink);outline:none;font-size:12.5px;
+    transition:border-color .12s,box-shadow .12s;
+  }
+  .input.mono{font-family:var(--mono);font-size:12px}
+  .input:focus,select:focus,textarea:focus{border-color:#5c5c5c;box-shadow:0 0 0 3px rgba(255,255,255,.05)}
+  .input::placeholder{color:#5a5a5a}
+  textarea{height:auto;min-height:68px;padding:8px 9px;resize:vertical;font-family:var(--mono);font-size:11.5px;line-height:1.6}
+  select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,#777 50%),linear-gradient(135deg,#777 50%,transparent 50%);background-position:calc(100% - 14px) 13px,calc(100% - 9px) 13px;background-size:5px 5px;background-repeat:no-repeat;padding-right:26px}
+
+  .segs{display:inline-flex;border:1px solid var(--line2);border-radius:6px;overflow:hidden;background:#0b0b0b;flex-wrap:wrap}
+  .seg{padding:5px 11px;color:var(--dim);font-size:12px;border-right:1px solid #232323;white-space:nowrap}
+  .seg:last-child{border-right:0}
+  .seg:hover{color:var(--ink);background:#141414}
+  .seg.on{background:var(--ink);color:#0a0a0a;font-weight:600}
+
+  .panel{margin-top:9px;border:1px solid #232323;border-radius:8px;background:#0b0b0b;overflow:hidden}
+  .panel-head{padding:6px 10px;border-bottom:1px solid #1e1e1e;color:var(--dim2);font-size:11.5px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .panel-head code{color:#9a9a9a;font-size:11px}
+  .dt-row,.tp-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border-bottom:1px solid #191919;font-size:12px;flex-wrap:wrap}
+  .dt-row:last-child,.tp-row:last-child{border-bottom:0}
+  .dt-row .pl{width:112px;flex:none;color:var(--dim)}
+  .dt-row code{flex:1;min-width:0;color:#8f8f8f;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .res{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;flex:none}
+  .res.ok{color:#7fd49a}
+  .res.bad{color:#e39a9a}
+  .res.bad code{color:#a98a8a;font-size:11px}
+
+  .legend{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:10px;font-size:11.5px}
+  .legend .hint{margin:0}
+  .src{
+    display:inline-block;font-size:10.5px;line-height:16px;padding:0 5px;border-radius:4px;
+    border:1px solid #2f2f2f;color:var(--dim2);white-space:nowrap;flex:none;
+  }
+  .src.vendor{color:#7fd49a;border-color:#24402f;background:#0c1710}
+  .src.catalog{border-style:dashed;color:#8f8f8f}
+  .src.default{border-style:dashed;color:var(--faint);border-color:#282828}
+  .src.user{color:#a8c8e8;border-color:#243548;background:#0c1219}
+  .withsrc{display:flex;align-items:center;gap:6px}
+  .withsrc .input{flex:1;min-width:0}
+
+  .toolbar{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+  .toolbar .filter{width:210px;height:29px}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;min-height:28px}
+  .chip{
+    display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:999px;
+    border:1px solid #2f2f2f;color:var(--dim);font-size:12px;background:#0d0d0d;max-width:100%;
+  }
+  .chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chip:hover{border-color:#4a4a4a;color:var(--ink)}
+  .chip.on{border-color:#5d5d5d;background:#1d1d1d;color:var(--ink)}
+  .chip.on:hover{border-color:#777;background:#242424}
+  .chip svg{color:#9bd8ae;flex:none}
+  .chip .chipid{color:#5f5f5f;font-family:var(--mono);font-size:10.5px}
+  .chip .vid{color:#5f5f5f;font-family:var(--mono);font-size:10.5px}
+  .manual{display:flex;gap:8px;margin-top:12px}
+  .manual .input{max-width:340px;height:29px}
+
+  .mfold{margin-top:14px;border:1px solid #212121;border-radius:8px;background:#0b0b0b;overflow:hidden}
+  .mfold>summary{
+    list-style:none;cursor:pointer;padding:9px 12px;color:var(--ink);font-size:12.5px;
+    display:flex;align-items:center;gap:10px;
+  }
+  .mfold>summary::-webkit-details-marker{display:none}
+  .mfold>summary::before{content:"▸";color:var(--faint);font-size:10px;transition:transform .12s}
+  .mfold[open]>summary::before{transform:rotate(90deg)}
+  .mfold>summary:hover{background:#101010}
+  .mrows{border-top:1px solid #1e1e1e}
+  .mrow{border-bottom:1px solid #191919}
+  .mrow:last-child{border-bottom:0}
+  .mrow-head{display:flex;align-items:center;gap:10px;width:100%;padding:8px 12px;text-align:left;font-size:12px}
+  .mrow-head:hover{background:#101010}
+  .mrow-head .id{color:var(--ink);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none;max-width:38%}
+  .mrow-body{padding:2px 12px 12px;background:#0a0a0a}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .grid2 label{display:flex;flex-direction:column;gap:4px;color:var(--dim2);font-size:11.5px}
+  .grid2 .input{height:28px;font-size:12px}
+  .row-ticks{display:flex;align-items:center;gap:16px;margin-top:10px;flex-wrap:wrap}
+  .tick{display:inline-flex;align-items:center;gap:7px;color:var(--dim);font-size:12px;cursor:pointer;user-select:none}
+  .tick input{accent-color:#d4d4d4;width:13px;height:13px}
+
+  .adv{margin-top:6px;border-top:1px solid #1c1c1c;padding-top:14px}
+  .adv>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:9px;color:var(--dim);font-size:12.5px;margin-bottom:0}
+  .adv>summary::-webkit-details-marker{display:none}
+  .adv>summary::before{content:"▸";color:var(--faint);font-size:10px;transition:transform .12s}
+  .adv[open]>summary{margin-bottom:16px}
+  .adv[open]>summary::before{transform:rotate(90deg)}
+  .hrow{display:flex;gap:8px;margin-bottom:7px}
+  .hrow .input{font-family:var(--mono);font-size:11.5px;height:28px}
+  .hrow .hk{max-width:200px}
+
+  .switch{display:inline-flex;align-items:center;gap:8px;color:var(--dim);font-size:12.5px;cursor:pointer;user-select:none}
+  .switch input{position:absolute;opacity:0;pointer-events:none}
+  .switch i{position:relative;width:30px;height:17px;border-radius:999px;background:#2b2b2b;transition:background .15s;flex:none}
+  .switch i::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#8a8a8a;transition:transform .15s,background .15s}
+  .switch input:checked+i{background:#2f5b3f}
+  .switch input:checked+i::after{transform:translateX(13px);background:#b7e7c6}
+
+  .savebar{
+    position:sticky;bottom:0;display:flex;align-items:center;gap:10px;
+    margin-top:20px;padding:12px 0 14px;border-top:1px solid var(--line);
+    background:linear-gradient(to bottom,rgba(10,10,10,.86),#0a0a0a 40%);
+    backdrop-filter:blur(6px);
+  }
+  .dirty{color:var(--warn);font-size:12px;display:inline-flex;align-items:center;gap:6px}
+  .dirty::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--warn)}
+
+  /* 备份列表 */
+  .bkrow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid #191919;font-size:11.5px}
+  .bkrow:last-child{border-bottom:0}
+  .bkrow .when{color:var(--ink);font-family:var(--mono);font-size:11px}
+  .bkrow .why{color:var(--dim2);flex:1;min-width:0}
+  .bkrow .sz{color:#5f5f5f;font-family:var(--mono)}
+
+  .pickrow{display:flex;align-items:center;gap:9px;padding:8px 10px;border:1px solid #1f1f1f;border-radius:8px;background:var(--panel);margin-bottom:6px;text-align:left;width:100%}
+  .pickrow:hover{border-color:var(--line2);background:#101010}
+  .pickfull{font-family:var(--mono);font-size:12px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pickfull .pre{color:#8f8f8f}
+  .single .pickfull .pre{color:#5f5f5f}
+  .pickmeta{display:flex;align-items:center;gap:6px;margin-left:auto;flex:none;color:var(--dim2);font-size:11.5px}
+  .grouphd{display:flex;align-items:center;gap:8px;margin:14px 0 8px;font-size:12px;color:var(--dim)}
+  .grouphd:first-of-type{margin-top:2px}
+  .grouphd b{color:var(--ink);font-weight:600}
+
+  #toasts{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;gap:8px;z-index:80;align-items:flex-end;pointer-events:none}
+  .toast{
+    padding:8px 14px;border-radius:8px;border:1px solid #333;background:#171717;color:var(--ink);
+    font-size:12.5px;box-shadow:0 10px 30px rgba(0,0,0,.5);animation:tin .16s ease-out;
+    max-width:min(460px,90vw);
+  }
+  .toast.ok{border-color:#294a35}
+  .toast.warn{border-color:#4a3d20}
+  .toast.bad{border-color:#4a2a2a}
+  @keyframes tin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  #modal{position:fixed;inset:0;z-index:90;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.62);padding:20px}
+  #modal.on{display:flex}
+  .dialog{
+    width:100%;max-width:440px;border:1px solid #333;border-radius:12px;background:#111;
+    padding:18px;box-shadow:0 20px 60px rgba(0,0,0,.6);max-height:84vh;overflow:auto;
+  }
+  .dialog h2{margin:0 0 8px;font-size:14.5px;font-weight:600}
+  .dialog p{margin:0 0 12px;color:var(--dim);font-size:12.5px;line-height:1.65}
+  .dialog ul{margin:0 0 14px;padding-left:18px;color:var(--dim);font-size:12.5px;line-height:1.7}
+  .dialog code{color:#c9c9c9;font-size:11.5px}
+  .dialog .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:14px;flex-wrap:wrap}
+
+  @media (max-width:820px){
+    .pickmeta .src,.pickmeta .mono{display:none}
+    .pickrow{gap:6px;align-items:flex-start}
+    .pickfull{white-space:normal;word-break:break-all;line-height:1.4}
+    .chip .chipid{display:none}
+    .mrow-head .mid,.mfold>summary .hint{display:none}
+    .mrow-head .mctx{white-space:nowrap}
+    .mrow-head .id{max-width:52%}
+    .rail{width:64px;padding:12px 8px}
+    .rail-title,.rail-note,.nav-item span,.rail-foot a span{display:none}
+    .nav-item{justify-content:center}
+    .page{padding:18px 16px 96px}
+    .field{flex-direction:column;gap:6px}
+    .field>label{width:auto;padding-top:0}
+    .grid2{grid-template-columns:1fr}
+    .toolbar .filter{width:100%}
+    .tk{flex-wrap:wrap}
+    .tk-acts{width:100%}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="rail-title">设置</div>
+    <nav class="nav">
+      <button class="nav-item on" title="供应商">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 6.2h11M2.5 9.8h11M5.6 2.5v11M10.4 2.5v11" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/></svg>
+        <span>供应商</span>
+      </button>
+    </nav>
+    <p class="rail-note">模型、会话、通知等设置页后续加入</p>
+    <div class="rail-foot">
+      <a href="#" data-act="noop">← <span>返回会话</span></a>
+    </div>
+  </aside>
+  <main class="main" id="main"></main>
+</div>
+<div id="toasts"></div>
+<div id="modal"></div>
+
+<script>
+/* ================= 常量 ================= */
+const API_LABEL = { openai: "OpenAI Chat", responses: "OpenAI Responses", anthropic: "Anthropic", gemini: "Gemini" };
+const API_HINT = {
+  openai: "https://host/v1 — 兼容 chat/completions 的服务，最常见；/models 一般只回 id",
+  responses: "https://host/v1 — 只提供 Responses API 的服务",
+  anthropic: "https://host — Anthropic Messages，填根地址（ANTHROPIC_BASE_URL 那个）；/models 常带上下文和输出上限",
+  gemini: "https://host/v1beta — Gemini generateContent，Key 放在 x-goog-api-key",
+};
+const API_PH = {
+  openai: "https://api.example.com/v1", responses: "https://api.example.com/v1",
+  anthropic: "https://api.example.com", gemini: "https://api.example.com/v1beta",
+};
+const BUILTIN_IDS = ["openai","openai-codex","anthropic","google","google-vertex","azure","amazon-bedrock","openrouter","deepseek","moonshot","zai","zhipuai","groq","xai","mistral","ollama","fireworks","together","siliconflow","modelscope","qwen","volcengine","qianfan","hunyuan","minimax","stepfun"];
+
+/* models.dev 目录（真实条目）：第二层，供应商没说时拿它猜 */
+const CATALOG = {
+  "deepseek-flash":    { name: "DeepSeek V4.1 Flash", context: 1048576, maxTokens: 393216, images: true,  reasoning: true,  price: [0.15, 0.6] },
+  "glm-5.3-flash":     { name: "GLM-5.3-Flash",       context: 1000000, maxTokens: 131072, images: true,  reasoning: true,  price: [0.11952, 0.41831] },
+  "gpt-6.1-sol":       { name: "GPT-6.1 Sol",         context: 500000,  maxTokens: 16384,  images: true,  reasoning: true,  price: [2, 10] },
+  "claude-sonnet-5-5": { name: "Claude Sonnet 5.5",   context: 200000,  maxTokens: 64000,  images: true,  reasoning: true,  price: [3, 15] },
+  "qwen3-max":         { name: "Qwen3 Max",           context: 262144,  maxTokens: 32768,  images: false, reasoning: true,  price: [0.9, 3.5] },
+  "kimi-k3":           { name: "Kimi K3",             context: 256000,  maxTokens: 32000,  images: false, reasoning: true,  price: [0.6, 2.4] },
+  "llama-4-405b":      { name: "Llama 4 405B",        context: 128000,  maxTokens: 16384,  images: false, reasoning: false, price: [0.5, 1.2] },
+};
+
+/* 供应商 /models 真会回的 id —— 注意 (high)/(medium) 那几条是这家代理自己配的别名，
+   就当成独立模型原样对待，不做合并 */
+const SERVED_IDS = [
+  "deepseek-flash", "deepseek-flash(high)", "deepseek-flash(medium)",
+  "glm-5.3-flash", "glm-5.3-flash(high)",
+  "gpt-6.1-sol", "claude-sonnet-5-5", "qwen3-max", "kimi-k3", "llama-4-405b", "homegrown-7b",
+];
+/* 供应商自己报的上下文 / 最大输出（照 CLIProxyAPI 实测，和目录故意不同） */
+const RELAY_LIMITS = {
+  "deepseek-flash": [272000, 16384], "deepseek-flash(high)": [272000, 16384], "deepseek-flash(medium)": [272000, 16384],
+  "glm-5.3-flash": [272000, 16384], "glm-5.3-flash(high)": [272000, 16384],
+  "claude-sonnet-5-5": [200000, 64000], "qwen3-max": [262144, 32768],
+  "kimi-k3": [256000, 32000], "llama-4-405b": [128000, 16384],
+};
+
+const SRC_LABEL = { vendor: "供应商", catalog: "目录", default: "默认", user: "手填" };
+const SRC_TIP = {
+  vendor: "供应商的 /models 自己报的，按它算",
+  catalog: "供应商没报，从 models.dev 按 id 查到（参考值，可能差几倍）",
+  default: "目录里也没有这个模型，用 pi 的默认值 128000 / 16384",
+  user: "你手动改过，按你填的",
+};
+
+/* ================= 工具 ================= */
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const clone = (x) => JSON.parse(JSON.stringify(x));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const $ = (sel) => document.querySelector(sel);
+const CHECK = '<svg width="11" height="11" viewBox="0 0 16 16" fill="none"><path d="M3 8.5l3.2 3.2L13 5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const fmtCtx = (n) => { const v = Number(n); if (!v) return "—"; return v >= 1000 ? Math.round(v / 1000) + "K" : String(v); };
+const slug = (t) => String(t).toLowerCase().trim().replace(/[^a-z0-9._-]+/g, "-").replace(/[-_.]{2,}/g, "-").replace(/^[-_.]+|[-_.]+$/g, "");
+const srcBadge = (k) => `<span class="src ${k}" title="${SRC_TIP[k]}">${SRC_LABEL[k]}</span>`;
+const ctxLabel = (m) => { const n = Number(m.context); return n ? fmtCtx(n) + " 上下文" : "未设置上下文"; };
+
+function toast(msg, kind = "ok") {
+  const el = document.createElement("div");
+  el.className = "toast " + kind;
+  el.textContent = msg;
+  $("#toasts").append(el);
+  setTimeout(() => el.remove(), 3000);
+}
+
+function modelOf(id, o = {}) {
+  const cat = CATALOG[id];
+  return {
+    id,
+    name: o.name || (cat ? cat.name : id),
+    context: o.context ?? (cat ? cat.context : 128000),
+    maxTokens: o.maxTokens ?? (cat ? cat.maxTokens : 16384),
+    images: o.images ?? (cat ? cat.images : false),
+    reasoning: o.reasoning ?? (cat ? cat.reasoning : false),
+    price: cat ? [...cat.price] : null,
+    srcContext: o.srcContext || (cat ? "catalog" : "default"),
+    srcMax: o.srcMax || (cat ? "catalog" : "default"),
+    api: "auto",
+  };
+}
+
+/* 供应商 /models 的三种回答形状（照 CLIProxyAPI 实测） */
+function relayAnswer(api) {
+  const nameOf = (id) => (CATALOG[id] || {}).name || id;
+  const lim = (id) => RELAY_LIMITS[id] || [];
+  const shapes = {
+    openai: { header: "Authorization: Bearer", path: "/models", filled: "只回 id / object / owned_by", make: (id) => ({ id }) },
+    responses: { header: "Authorization: Bearer", path: "/models", filled: "只回 id / object", make: (id) => ({ id }) },
+    anthropic: {
+      header: "x-api-key + anthropic-version", path: "/models",
+      filled: "多出 display_name / max_input_tokens / max_tokens",
+      make: (id) => ({ id, display_name: nameOf(id), max_input_tokens: lim(id)[0], max_tokens: lim(id)[1] }),
+    },
+    gemini: {
+      header: "x-goog-api-key", path: "/v1beta/models",
+      filled: "超集，带 inputTokenLimit / outputTokenLimit",
+      make: (id) => ({ id, displayName: nameOf(id), inputTokenLimit: lim(id)[0], outputTokenLimit: lim(id)[1] }),
+    },
+  };
+  const conf = shapes[api] || shapes.openai;
+  return { ...conf, entries: SERVED_IDS.map(conf.make) };
+}
+function fromRelay(e) {
+  const ctx = e.max_input_tokens ?? e.inputTokenLimit;
+  const max = e.max_tokens ?? e.outputTokenLimit;
+  return modelOf(e.id, {
+    name: e.display_name || e.displayName || undefined,
+    context: ctx ?? undefined, maxTokens: max ?? undefined,
+    srcContext: ctx != null ? "vendor" : undefined,
+    srcMax: max != null ? "vendor" : undefined,
+  });
+}
+
+/* ================= 状态 ================= */
+const HOME = "~/.pi/agent/models.json";
+const BACKUP_DIR = "~/.local/state/m-pi/backups/models";
+const vendorOf = (api) => relayAnswer(api).entries.map(fromRelay);
+
+const state = {
+  screen: "list",
+  /* 接管状态：off | absent | foreign | managed | drifted */
+  takeover: {
+    mode: "foreign",
+    switchOn: false,
+    path: HOME,
+    backupDir: BACKUP_DIR,
+    managedSince: null,
+    lastWriteAt: null,
+    fileHash: "9f3c1a2e…",
+    oursHash: null,
+    diskProviders: 3,
+    backups: [],
+  },
+  providers: [
+    {
+      id: "cliproxyapi", name: "CLIProxyAPI", api: "openai", baseUrl: "http://127.0.0.1:8317/v1",
+      keyMasked: "sk-…9f2a", enabled: true, status: "ok", latency: 42,
+      vendor: vendorOf("openai"),
+      models: ["deepseek-flash", "claude-sonnet-5-5", "gpt-6.1-sol", "qwen3-max"].map((id) =>
+        modelOf(id, { context: (RELAY_LIMITS[id] || [])[0], maxTokens: (RELAY_LIMITS[id] || [])[1], srcContext: "user", srcMax: "user" })),
+      defContext: "128000", defMax: "16384", headers: [], extra: "", insecure: false,
+    },
+    {
+      id: "my-relay", name: "My Relay", api: "anthropic", baseUrl: "https://relay.example.com",
+      keyMasked: "sk-…1c33", enabled: false, status: "bad", latency: null,
+      vendor: [], models: [], defContext: "", defMax: "", headers: [], extra: "", insecure: false,
+    },
+    {
+      id: "ollama-local", name: "本地 Ollama", api: "openai", baseUrl: "http://127.0.0.1:11434/v1",
+      keyMasked: "", enabled: true, status: "warn", latency: null,
+      vendor: [modelOf("qwen2.5-coder:14b", { context: 32768, maxTokens: 8192, srcContext: "vendor", srcMax: "vendor" })],
+      models: [modelOf("qwen2.5-coder:14b", { context: 32768, maxTokens: 8192, srcContext: "vendor", srcMax: "vendor" })],
+      defContext: "32768", defMax: "8192", headers: [], extra: "", insecure: false,
+    },
+  ],
+  draft: null,
+  ui: { modelQuery: "", openRow: null, reveal: false, dirty: false, pickQuery: "", showBackups: false },
+};
+
+const managed = () => state.takeover.mode === "managed" || state.takeover.mode === "drifted";
+
+/* ================= 接管条 ================= */
+function takeoverBar() {
+  const t = state.takeover;
+  if (t.mode === "off") {
+    return `<div class="tk off">
+      <span class="tk-ico">○</span>
+      <div class="tk-main">
+        <div class="tk-title">m-pi 没有接管供应商配置</div>
+        <p class="tk-text">会话里的模型来自 pi 自己的 <code>${HOME}</code>。打开接管后，m-pi 会先把这个文件备份到 <code>${BACKUP_DIR}</code>，再改由自己维护；你随时可以还原。</p>
+      </div>
+      <div class="tk-acts"><button class="btn" data-act="takeover-on">开启接管</button></div>
+    </div>`;
+  }
+  if (t.mode === "absent") {
+    return `<div class="tk absent">
+      <span class="tk-ico">＋</span>
+      <div class="tk-main">
+        <div class="tk-title">服务器上还没有 models.json</div>
+        <p class="tk-text">接管会新建 <code>${HOME}</code>，并在文件里写一个 <code>$m-pi</code> 标记，以后只认带这个标记的文件。没有旧文件要备份。</p>
+      </div>
+      <div class="tk-acts"><button class="btn pri" data-act="takeover-go">接管并新建</button></div>
+    </div>`;
+  }
+  if (t.mode === "foreign") {
+    return `<div class="tk foreign">
+      <span class="tk-ico">!</span>
+      <div class="tk-main">
+        <div class="tk-title">这个 models.json 不是 m-pi 写的，接管会把你的配置搬过来</div>
+        <p class="tk-text">检测到 <code>${HOME}</code>，里面有 ${t.diskProviders} 个供应商，没有 <code>$m-pi</code> 标记。接管步骤：① 原样备份到 <code>${BACKUP_DIR}/&lt;时间&gt;.json</code>（带 md5 和来源说明）② 读进设置页 ③ 写成带标记的新文件。原来的文件内容一条都不会丢。</p>
+      </div>
+      <div class="tk-acts">
+        <button class="btn" data-act="show-backups">看备份</button>
+        <button class="btn pri" data-act="takeover-go">备份并接管</button>
+      </div>
+    </div>`;
+  }
+  if (t.mode === "managed") {
+    return `<div class="tk managed">
+      <span class="tk-ico">✓</span>
+      <div class="tk-main">
+        <div class="tk-title">由 m-pi 接管 · 文件带 $m-pi 标记</div>
+        <p class="tk-text"><code>${HOME}</code> · 接管于 ${esc(t.managedSince)} · 最后写入 ${esc(t.lastWriteAt)} · 指纹 ${esc(t.oursHash)} 与磁盘一致
+          <button class="link" data-act="drift-demo" style="font-size:11px;margin-left:4px" title="原型演示：模拟这个文件被别的程序或手动改过">（模拟被外部改过）</button></p>
+      </div>
+      <div class="tk-acts">
+        <button class="btn" data-act="show-backups">备份 (${t.backups.length})</button>
+        <button class="btn ghost" data-act="takeover-off">关闭接管</button>
+      </div>
+    </div>`;
+  }
+  return `<div class="tk drifted">
+    <span class="tk-ico">!</span>
+    <div class="tk-main">
+      <div class="tk-title">文件被 m-pi 之外的东西改过了</div>
+      <p class="tk-text">标记还在，但内容指纹对不上：记录的是 <code>${esc(t.oursHash)}</code>，磁盘上是 <code>${esc(t.fileHash)}</code>。可能是你手动编辑过，也可能是别的程序写的。继续保存会用设置页的内容覆盖它。</p>
+    </div>
+    <div class="tk-acts">
+      <button class="btn" data-act="reload-disk">以磁盘为准重载</button>
+      <button class="btn" data-act="overwrite">先备份再覆盖</button>
+    </div>
+  </div>`;
+}
+
+function backupList() {
+  const t = state.takeover;
+  if (!t.showBackups) return "";
+  return `
+  <div class="panel" style="margin-bottom:18px">
+    <div class="panel-head">备份目录 <code>${BACKUP_DIR}</code><span class="grow"></span><button class="link" data-act="show-backups">收起</button></div>
+    ${t.backups.length ? t.backups.map((b) => `
+      <div class="bkrow">
+        <span class="when">${esc(b.at)}</span>
+        <span class="why">${esc(b.reason)}</span>
+        <span class="sz">${esc(b.size)}</span>
+        <button class="link" data-act="restore" data-id="${b.id}">还原</button>
+      </div>`).join("") : `<div class="bkrow"><span class="why">还没有备份。</span></div>`}
+  </div>`;
+}
+
+/* ================= 列表 ================= */
+function viewList() {
+  const list = state.providers;
+  const ro = !managed();
+  return `
+  <div class="page">
+    <header class="page-head">
+      <div>
+        <h1>供应商</h1>
+        <p class="sub">目前只支持自定义供应商。会话里选模型时会显示「供应商标识/模型名」，一眼看出是谁提供的。</p>
+      </div>
+      <div class="head-actions">
+        <button class="btn" data-act="picker">预览模型列表</button>
+        <button class="btn pri" data-act="new" ${ro ? "disabled" : ""}>＋ 添加供应商</button>
+      </div>
+    </header>
+
+    ${takeoverBar()}
+    ${backupList()}
+
+    ${ro ? `<div class="panel" style="margin-bottom:14px"><div class="tp-row"><span class="hint">接管之前，这里是只读的：下面显示的是磁盘上那份文件的内容。要改，先接管。</span></div></div>` : ""}
+
+    ${list.length ? `<div class="cards">${list.map(provRow).join("")}</div>` : `
+      <div class="empty"><b>还没有供应商</b>会话里的模型来自供应商。接管后点右上角添加一个。</div>`}
+
+    <p class="foot-note">
+      预设供应商（阿里云 Token Plan、OpenRouter 等）暂未内置。<br>
+      接管只动 <code>${HOME}</code> 一个文件；<code>auth.json</code>（登录凭证）、<code>settings.json</code> 都不碰。
+    </p>
+  </div>`;
+}
+
+function provRow(p) {
+  const st = statusOf(p);
+  return `
+  <button class="prov" data-act="open" data-id="${p.id}">
+    <span class="dot ${st.cls}"></span>
+    <span class="pv-main">
+      <span class="pv-title">
+        <b>${esc(p.name)}</b>
+        <span class="tag">${API_LABEL[p.api]}</span>
+        ${p.enabled ? "" : '<span class="tag off">已停用</span>'}
+      </span>
+      <span class="pv-url"><span class="pv-id">${esc(p.id)}/</span>${esc(p.baseUrl || "未填写 Base URL")}</span>
+    </span>
+    <span class="pv-side">
+      <span class="pv-count">${p.models.length} 个模型</span>
+      <span class="pv-status ${st.cls}">${st.text}</span>
+    </span>
+    <span class="chev">›</span>
+  </button>`;
+}
+
+function statusOf(p) {
+  if (!p.enabled) return { cls: "", text: "已停用" };
+  if (p.status === "ok") return { cls: "ok", text: `连接正常${p.latency ? " · " + p.latency + "ms" : ""}` };
+  if (p.status === "bad") return { cls: "bad", text: "连接失败 · 401" };
+  return { cls: "warn", text: "未测试" };
+}
+
+/* ================= 编辑器 ================= */
+function blankDraft() {
+  return {
+    id: null, providerId: "", idTouched: false, name: "", api: "openai", baseUrl: "",
+    key: "", keyPlain: "", keyMasked: "", enabled: true, status: "", latency: null,
+    vendor: [], models: [], defContext: "", defMax: "", headers: [], extra: "", insecure: false,
+    fetching: false, detecting: false, detect: null, testing: false, test: null,
+    fetchInfo: null, fetchError: null,
+  };
+}
+
+function openEditor(p) {
+  state.draft = p ? clone(p) : blankDraft();
+  Object.assign(state.draft, { key: "", keyPlain: "", fetching: false, detecting: false, detect: null, testing: false, test: null, fetchInfo: null, fetchError: null });
+  if (p) { state.draft.providerId = p.id; state.draft.idTouched = true; }
+  state.ui = { modelQuery: "", openRow: null, reveal: false, dirty: false, pickQuery: "", showBackups: false };
+  state.screen = "editor";
+  render();
+  window.scrollTo(0, 0);
+}
+
+function viewEditor() {
+  const d = state.draft;
+  const isNew = d.id === null;
+  return `
+  <div class="page">
+    <div class="crumb">
+      <button class="link" data-act="back">← 供应商</button>
+      ${isNew ? "<span>/ 添加</span>" : "<span>/ " + esc(d.name || "未命名") + "</span>"}
+    </div>
+
+    <header class="page-head">
+      <div>
+        <h1>${isNew ? "添加自定义供应商" : esc(d.name || "未命名供应商")}</h1>
+        <p class="sub">${isNew
+          ? "填名称、标识、接口协议、Base URL 与 API Key。保存后写进 m-pi 接管的 models.json。"
+          : `${API_LABEL[d.api]} · <span id="sub-count">${d.models.length} 个模型</span> · ${esc(d.baseUrl || "未填写 Base URL")}`}</p>
+      </div>
+      ${isNew ? "" : `
+      <div class="head-actions">
+        <span class="tag ${statusOf(d).cls}" id="head-status">${statusOf(d).text}</span>
+        <label class="switch" title="停用后，会话里不再看到它的模型；配置保留">
+          <input type="checkbox" data-role="enabled" ${d.enabled ? "checked" : ""}><i></i>
+          <span id="enabled-label">${d.enabled ? "已启用" : "已停用"}</span>
+        </label>
+        <button class="btn danger" data-act="del">删除</button>
+      </div>`}
+    </header>
+
+    ${basicsSection()}
+    ${modelsSection()}
+    ${advancedSection()}
+
+    <div class="savebar">
+      <span class="dirty" id="dirty" ${state.ui.dirty ? "" : 'style="display:none"'}>未保存的改动</span>
+      <span class="grow"></span>
+      <button class="btn" data-act="cancel">取消</button>
+      <button class="btn pri" data-act="save">保存</button>
+    </div>
+  </div>`;
+}
+
+function idHint(d) {
+  const id = (d.providerId || "").trim();
+  if (!id) return { kind: "", text: "写进 models.json 的 key，会话里显示为「标识/模型」。跟着名称自动生成；中文名生成不出来，请手填。" };
+  if (!/^[a-z0-9][a-z0-9._-]*$/.test(id)) return { kind: "err", text: "只能用小写字母、数字和 . _ -，并以字母或数字开头。" };
+  if (BUILTIN_IDS.includes(id)) {
+    if (d.id === id) return { kind: "warn", text: `「${id}」是 pi 内置供应商的标识。这个名字保留没问题，但它会和内置的那一条合并，不是纯新增。` };
+    return { kind: "err", text: `「${id}」是 pi 内置供应商的标识：保存会改写它，而不是新增一个。换一个，例如 ${id}-relay。` };
+  }
+  const clash = state.providers.find((x) => x.id === id && x.id !== d.id);
+  if (clash) return { kind: "err", text: `已经有一个供应商叫「${esc(clash.name)}」用了这个标识。` };
+  if (d.id && id !== d.id) return { kind: "warn", text: `已打开的会话里存的 ${d.id}/… 会失效。会话里显示为 ${id}/模型名。` };
+  return { kind: "", text: `会话里显示为 ${id}/模型名 · 改名不影响已保存的会话。` };
+}
+
+function basicsSection() {
+  const d = state.draft;
+  const h = idHint(d);
+  return `
+  <section class="sec">
+    <div class="sec-head"><b>连接</b><span class="hint">这些字段直接对应 models.json 里的一条 provider</span></div>
+
+    <div class="field">
+      <label>名称</label>
+      <div class="ctl"><input class="input" data-role="name" value="${esc(d.name)}" placeholder="例如 My Relay、公司网关"></div>
+    </div>
+
+    <div class="field">
+      <label>标识</label>
+      <div class="ctl">
+        <input class="input mono" data-role="providerId" value="${esc(d.providerId)}" placeholder="例如 my-relay">
+        <p class="hint ${h.kind}" id="idhint">${h.text}</p>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>接口协议</label>
+      <div class="ctl">
+        <div class="segs">
+          ${["openai", "responses", "anthropic", "gemini"].map((a) =>
+            `<button class="seg ${d.api === a ? "on" : ""}" data-act="api" data-api="${a}">${API_LABEL[a]}</button>`).join("")}
+        </div>
+        <p class="hint">${API_HINT[d.api]}</p>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>Base URL</label>
+      <div class="ctl">
+        <div class="row">
+          <input class="input mono" data-role="baseUrl" value="${esc(d.baseUrl)}" placeholder="${API_PH[d.api]}">
+          <button class="btn" data-act="detect">${d.detecting ? "探测中…" : "检测协议"}</button>
+          <button class="btn" data-act="test">${d.testing ? "正在连接…" : "测试连接"}</button>
+        </div>
+        <p class="hint">不确定协议时：先填 URL 和 Key，点“检测协议”，用最小请求把四种各试一遍。</p>
+        ${detectPanel()}
+        ${testPanel()}
+      </div>
+    </div>
+
+    <div class="field">
+      <label>API Key</label>
+      <div class="ctl">
+        <div class="row">
+          <input class="input mono" id="keyinput" data-role="key" type="${state.ui.reveal ? "text" : "password"}"
+            value="${esc(d.key || (state.ui.reveal ? d.keyPlain || "" : ""))}"
+            placeholder="${d.keyMasked ? "已保存 " + esc(d.keyMasked) + " · 粘贴新的以替换" : "粘贴 API Key（本地服务可留空）"}">
+          <button class="btn" data-act="reveal">${state.ui.reveal ? "隐藏" : "显示"}</button>
+        </div>
+        <p class="hint">写进 models.json 的 <code>apiKey</code>。也可以填 <code>$ENV_NAME</code> 引用环境变量，或 <code>!command</code> 取命令输出。</p>
+      </div>
+    </div>
+  </section>`;
+}
+
+function detectPanel() {
+  const d = state.draft;
+  if (!d.detect) return "";
+  if (d.detect === "pending") return `<div class="panel"><div class="panel-head">正在用最小的请求试四种协议…</div></div>`;
+  const rows = [
+    ["OpenAI Chat", d.detect.openai, "openai"],
+    ["Anthropic", d.detect.anthropic, "anthropic"],
+  ];
+  return `<div class="panel">
+    <div class="panel-head">探测结果 <span style="color:#5f5f5f">· 同一个 Key 各发一条最小请求</span></div>
+    ${rows.map(([label, r, api]) => `
+      <div class="tp-row">
+        <span style="width:112px;flex:none;color:var(--dim)">${label}</span>
+        <code style="flex:1;color:#8f8f8f;font-size:11.5px;overflow:hidden;text-overflow:ellipsis">${esc(r.base)}</code>
+        <span class="res ${r.ok ? "ok" : "bad"}">${r.ok ? "✓ " + r.ms + "ms" : "✗ " + r.status}</span>
+        ${r.ok ? `<button class="link" data-act="adopt" data-api="${api}">采用</button>` : ""}
+      </div>`).join("")}
+    <div class="tp-row"><span style="width:112px;flex:none;color:var(--dim)">其余</span><span class="hint">Responses、Gemini 均未应答</span></div>
+  </div>`;
+}
+
+function testPanel() {
+  const d = state.draft;
+  if (!d.test) return "";
+  if (d.test === "pending") return `<div class="panel"><div class="tp-row"><span class="hint">正在连接并请求模型列表…</span></div></div>`;
+  if (d.test.ok) return `<div class="panel"><div class="tp-row"><span class="res ok">✓ 连接正常</span><span class="hint">${d.test.ms}ms · 供应商报了 ${d.test.models} 个模型</span></div></div>`;
+  return `<div class="panel"><div class="tp-row"><span class="res bad">✗ ${esc(d.test.error)}</span><span class="hint">检查 Key 与 Base URL；有的中转还要求额外的请求头</span></div></div>`;
+}
+
+function fetchPanel() {
+  const d = state.draft;
+  if (d.fetchError) {
+    return `<div class="panel"><div class="tp-row"><span class="res bad">✗ ${esc(d.fetchError)}</span><span class="hint">可以先手动加 id，或换个协议再试</span></div></div>`;
+  }
+  if (!d.fetchInfo) return "";
+  const withCtx = d.vendor.filter((x) => x.srcContext === "vendor").length;
+  return `<div class="panel">
+    <div class="panel-head">请求 <code>GET ${esc(d.fetchInfo.url)}</code> · ${esc(d.fetchInfo.header)}</div>
+    <div class="tp-row">
+      <span class="res ok">✓ ${d.vendor.length} 个模型</span>
+      <span class="hint">${esc(d.fetchInfo.filled)}</span>
+      <span class="grow"></span>
+      <span class="hint">带上下文 ${withCtx} · 靠目录/默认补齐 ${d.vendor.length - withCtx}</span>
+    </div>
+  </div>`;
+}
+
+function modelsSection() {
+  const d = state.draft;
+  return `
+  <section class="sec" id="models-sec">
+    <div class="sec-head"><b>模型</b><span class="hint">用同一个 Key 向供应商索取真实列表后勾选；不在列表里的可以手动加 id</span></div>
+
+    <div class="toolbar">
+      <button class="btn" data-act="fetch">${d.fetching ? "正在询问…" : "获取模型列表"}</button>
+      <input class="input filter" id="mfilter" data-role="filter" value="${esc(state.ui.modelQuery)}"
+        placeholder="${d.vendor.length ? "筛选 " + d.vendor.length + " 个模型…" : "先获取模型列表"}">
+      <span class="grow"></span>
+      <span class="hint" id="mcount">${countLabel()}</span>
+      <button class="link" data-act="all">全选</button>
+      <button class="link" data-act="none">清空</button>
+    </div>
+
+    ${fetchPanel()}
+    <div class="chips" id="chips">${chipsHtml()}</div>
+
+    <div class="legend">
+      <span class="hint">数值来源</span>
+      ${srcBadge("vendor")}<span class="hint">供应商 /models 自己报的，最可信</span>
+      ${srcBadge("catalog")}<span class="hint">供应商没报，按 id 查 models.dev（参考值）</span>
+      ${srcBadge("default")}<span class="hint">都没有，用 pi 的 128000 / 16384</span>
+      ${srcBadge("user")}<span class="hint">你手动改过</span>
+    </div>
+
+    <div class="manual">
+      <input class="input mono" id="manual" placeholder="手动添加模型 id，例如 gpt-6-mini（回车添加）">
+      <button class="btn" data-act="addmanual">添加</button>
+    </div>
+
+    ${d.models.length ? `
+    <details class="mfold" ${state.ui.openRow ? "open" : ""}>
+      <summary>已选模型的设置 <span class="hint">显示名、上下文、输出上限、图片、按哪个 API 发</span></summary>
+      <div class="mrows" id="mrows">${rowsHtml()}</div>
+    </details>` : ""}
+  </section>`;
+}
+
+function countLabel() {
+  const d = state.draft;
+  return `已选 ${d.models.length} / ${d.vendor.length || "—"}`;
+}
+
+function chipsHtml() {
+  const d = state.draft;
+  const q = state.ui.modelQuery.trim().toLowerCase();
+  if (!d.vendor.length) {
+    return `<span class="hint pad">${d.fetching ? "正在向供应商询问模型列表…" : "还没有模型列表：点“获取模型列表”，或手动填一个 id。"}</span>`;
+  }
+  const list = d.vendor.filter((x) => !q || x.id.toLowerCase().includes(q) || (x.name || "").toLowerCase().includes(q));
+  if (!list.length) return `<span class="hint pad">没有匹配“${esc(state.ui.modelQuery.trim())}”的模型。</span>`;
+  return list.map((x) => {
+    const on = d.models.some((y) => y.id === x.id);
+    const same = (x.name || x.id) === x.id;
+    return `<button class="chip ${on ? "on" : ""}" data-act="pick" data-model="${esc(x.id)}" title="${esc(x.id)} · ${ctxLabel(x)}">
+      ${on ? CHECK : ""}<span>${esc(x.name || x.id)}</span>
+      ${on ? `<span class="vid">${fmtCtx(x.context)}</span>` : same ? "" : `<span class="chipid">${esc(x.id)}</span>`}
+    </button>`;
+  }).join("");
+}
+
+function rowsHtml() {
+  const d = state.draft;
+  return d.models.map((m) => {
+    const open = state.ui.openRow === m.id;
+    return `
+    <div class="mrow ${open ? "open" : ""}">
+      <button class="mrow-head" data-act="row" data-model="${esc(m.id)}">
+        <span class="dot ok" style="width:5px;height:5px;box-shadow:none"></span>
+        <span class="id">${esc(m.name || m.id)}</span>
+        <span class="hint mono mid" style="color:#5f5f5f">${esc(m.id)}</span>
+        <span class="grow"></span>
+        <span class="hint mctx">${ctxLabel(m)}</span>
+        <span class="chev">›</span>
+      </button>
+      ${open ? `
+      <div class="mrow-body">
+        <div class="grid2">
+          <label>显示名
+            <input class="input" data-mf="name" data-model="${esc(m.id)}" value="${esc(m.name || "")}" placeholder="${esc(m.id)}">
+          </label>
+          <label>请求 API
+            <select data-mf="api" data-model="${esc(m.id)}">
+              <option value="auto" ${m.api === "auto" ? "selected" : ""}>跟随供应商（${API_LABEL[d.api]}）</option>
+              <option value="openai" ${m.api === "openai" ? "selected" : ""}>OpenAI Chat</option>
+              <option value="responses" ${m.api === "responses" ? "selected" : ""}>OpenAI Responses</option>
+              <option value="anthropic" ${m.api === "anthropic" ? "selected" : ""}>Anthropic</option>
+              <option value="gemini" ${m.api === "gemini" ? "selected" : ""}>Gemini</option>
+            </select>
+          </label>
+          <label>上下文窗口
+            <span class="withsrc">
+              <input class="input" data-mf="context" data-model="${esc(m.id)}" value="${esc(m.context ?? "")}" placeholder="200000">
+              ${srcBadge(m.srcContext)}
+            </span>
+          </label>
+          <label>最大输出
+            <span class="withsrc">
+              <input class="input" data-mf="maxTokens" data-model="${esc(m.id)}" value="${esc(m.maxTokens ?? "")}" placeholder="64000">
+              ${srcBadge(m.srcMax)}
+            </span>
+          </label>
+        </div>
+        ${m.srcContext === "catalog" ? `<p class="hint warn" style="margin:0 0 8px">${esc(m.name || m.id)} 的上下文是 models.dev 按 id 猜的（${fmtCtx(m.context)}）。同一个 id 在中转和官方条目常常差几倍，能问清就手动填。</p>` : ""}
+        <div class="row-ticks">
+          <label class="tick"><input type="checkbox" data-mf="images" data-model="${esc(m.id)}" ${m.images ? "checked" : ""}> 支持图片输入</label>
+          <label class="tick"><input type="checkbox" data-mf="reasoning" data-model="${esc(m.id)}" ${m.reasoning ? "checked" : ""}> 支持推理 / 思考级别</label>
+          <span class="grow"></span>
+          <button class="link danger" data-act="unpick" data-model="${esc(m.id)}">从已选移除</button>
+        </div>
+      </div>` : ""}
+    </div>`;
+  }).join("");
+}
+
+function advancedSection() {
+  const d = state.draft;
+  const rows = d.headers.length ? d.headers : [{ k: "", v: "" }];
+  return `
+  <details class="adv" ${d.headers.length || d.extra || d.insecure ? "open" : ""}>
+    <summary>高级 <span class="hint">请求头、额外请求参数、默认上下文与输出上限、自签证书</span></summary>
+
+    <div class="field">
+      <label>默认上下文</label>
+      <div class="ctl">
+        <div class="grid2">
+          <label>上下文窗口<input class="input" data-role="defContext" value="${esc(d.defContext)}" placeholder="128000"></label>
+          <label>最大输出<input class="input" data-role="defMax" value="${esc(d.defMax)}" placeholder="16384"></label>
+        </div>
+        <p class="hint">单个模型没设时用这两个；供应商没报、目录也没有时，pi 用 128000 / 16384。</p>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>请求头</label>
+      <div class="ctl">
+        ${rows.map((h, i) => `
+        <div class="hrow">
+          <input class="input hk" data-role="hk" data-i="${i}" value="${esc(h.k)}" placeholder="Header 名，例如 X-Org">
+          <input class="input" data-role="hv" data-i="${i}" value="${esc(h.v)}" placeholder="值；可写 $ENV_NAME 引用环境变量">
+          <button class="btn ghost" data-act="hdel" data-i="${i}" title="删除这行">✕</button>
+        </div>`).join("")}
+        <button class="link" data-act="hadd">＋ 添加一行</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>额外参数</label>
+      <div class="ctl">
+        <textarea data-role="extra" placeholder='直接并进请求体，例如 {"top_k": 20}'>${esc(d.extra)}</textarea>
+        <p class="hint">写错 JSON 保存时会提示。</p>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>证书</label>
+      <div class="ctl">
+        <label class="tick"><input type="checkbox" data-role="insecure" ${d.insecure ? "checked" : ""}> 不校验它的证书（自签名或公司 CA）</label>
+        <p class="hint">只在你信任的网络里打开。</p>
+      </div>
+    </div>
+  </details>`;
+}
+
+/* ================= 会话里的模型列表（预览） ================= */
+function pickerGroups() {
+  const q = state.ui.pickQuery.trim().toLowerCase();
+  return state.providers.filter((p) => p.enabled && p.models.length).map((p) => ({
+    p,
+    rows: p.models.filter((m) => !q || `${p.id}/${m.id}`.toLowerCase().includes(q) || (m.name || "").toLowerCase().includes(q)),
+  })).filter((g) => g.rows.length);
+}
+
+function pickerBody() {
+  const groups = pickerGroups();
+  const multi = state.providers.filter((p) => p.enabled && p.models.length).length > 1;
+  if (!groups.length) return `<div class="empty" style="margin-top:10px"><b>没有可用的模型</b>启用的供应商里没有模型。</div>`;
+  return groups.map((g) => `
+    <div class="grouphd"><b>${esc(g.p.name)}</b><span class="mono" style="color:#5f5f5f">${esc(g.p.id)}/</span><span class="hint">${g.rows.length} 个</span></div>
+    ${g.rows.map((m) => `
+      <div class="pickrow ${multi ? "" : "single"}">
+        <span class="pickfull"><span class="pre">${esc(g.p.id)}/</span>${esc(m.id)}</span>
+        <span class="pickmeta">
+          ${m.images ? `<span class="src" style="border-style:solid;color:#8f8f8f">看图</span>` : ""}
+          <span>${fmtCtx(m.context)}</span>
+          ${m.price ? `<span class="mono" style="color:#5f5f5f">$${m.price[0]}/$${m.price[1]}</span>` : ""}
+          ${srcBadge(m.srcContext)}
+        </span>
+      </div>`).join("")}
+  `).join("");
+}
+
+function viewPicker() {
+  return `
+  <div class="page">
+    <div class="crumb"><button class="link" data-act="back">← 供应商</button><span>/ 预览</span></div>
+    <header class="page-head">
+      <div>
+        <h1>会话里的模型列表</h1>
+        <p class="sub">聊天界面点「模型」时看到的东西：一行一个「供应商标识/模型名」。同一个模型名出现在两家时，靠前缀区分；ID 里的括号是供应商自己的别名，原样保留。</p>
+      </div>
+    </header>
+    <div class="toolbar">
+      <input class="input filter" id="pickq" data-role="pickquery" value="${esc(state.ui.pickQuery)}" placeholder="搜索供应商或模型…" style="width:260px">
+      <span class="grow"></span>
+      <span class="hint">${pickerGroups().reduce((n, g) => n + g.rows.length, 0)} 个可选模型</span>
+    </div>
+    <div id="pickbody">${pickerBody()}</div>
+    <p class="foot-note">只列出已启用供应商的模型。停用的整组消失，配置和密钥都留着。</p>
+  </div>`;
+}
+
+/* ================= 渲染 ================= */
+const main = $("#main");
+function render() {
+  main.innerHTML = state.screen === "list" ? viewList()
+    : state.screen === "picker" ? viewPicker()
+    : viewEditor();
+}
+function paintChips() {
+  const chips = $("#chips");
+  if (chips) chips.innerHTML = chipsHtml();
+  const c = $("#mcount");
+  if (c) c.textContent = countLabel();
+  const sub = $("#sub-count");
+  if (sub) sub.textContent = state.draft.models.length + " 个模型";
+}
+function paintModels() {
+  const sec = $("#models-sec");
+  if (sec) sec.outerHTML = modelsSection();
+}
+function paintRows() {
+  const rows = $("#mrows");
+  if (rows) rows.innerHTML = rowsHtml();
+  else paintModels();
+}
+function markDirty() {
+  state.ui.dirty = true;
+  const el = $("#dirty");
+  if (el) el.style.display = "";
+}
+
+/* ================= 动作 ================= */
+function validate() {
+  const d = state.draft;
+  if (!d.name.trim()) return "给这个供应商起个名字";
+  if (!d.providerId.trim()) return "填一个标识（写进 models.json 的 key）";
+  const h = idHint(d);
+  if (h.kind === "err") return h.text.replace(/<[^>]+>/g, "");
+  if (!d.baseUrl.trim()) return "填 Base URL";
+  if (!/^https?:\/\//i.test(d.baseUrl.trim())) return "Base URL 要以 http:// 或 https:// 开头";
+  if (d.extra.trim()) { try { JSON.parse(d.extra); } catch { return "“额外参数”不是合法的 JSON"; } }
+  return null;
+}
+
+function commit() {
+  const d = state.draft;
+  const saved = clone(d);
+  saved.name = d.name.trim() || "未命名";
+  saved.baseUrl = d.baseUrl.trim();
+  saved.id = d.providerId.trim();
+  saved.providerId = saved.id;
+  saved.keyMasked = d.keyMasked || (d.key ? "sk-…" + d.key.slice(-4) : "");
+  delete saved.key;
+  delete saved.keyPlain;
+  for (const k of ["fetching", "detecting", "detect", "testing", "test", "fetchInfo", "fetchError", "idTouched"]) delete saved[k];
+  if (saved.headers.length) saved.headers = saved.headers.filter((h) => h.k || h.v);
+
+  if (d.id === null) {
+    saved.status = d.test && d.test !== "pending" && d.test.ok ? "ok" : "warn";
+    saved.latency = d.test && d.test.ok ? d.test.ms : null;
+    state.providers.push(saved);
+    state.takeover.lastWriteAt = nowStamp();
+    toast("已写入 m-pi 接管的 models.json");
+    state.screen = "list"; render(); return;
+  }
+  const i = state.providers.findIndex((p) => p.id === d.id);
+  if (i >= 0) state.providers[i] = { ...state.providers[i], ...saved };
+  else state.providers.push(saved);
+  state.takeover.lastWriteAt = nowStamp();
+  state.takeover.mode = "managed";
+  state.takeover.oursHash = state.takeover.fileHash = randomHash();
+  state.screen = "list"; render();
+  toast("已写入 m-pi 接管的 models.json");
+}
+
+function nowStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function backupStamp() {
+  return nowStamp().replace(" ", "T").replace(":", "-");
+}
+function randomHash() { return Math.random().toString(16).slice(2, 10) + "…"; }
+
+function addBackup(reason, size = "2.1 KB") {
+  state.takeover.backups.unshift({ id: "b" + Date.now(), at: nowStamp(), reason, size });
+}
+
+function confirmBox({ title, message, label, danger, extra, onOk }) {
+  const modal = $("#modal");
+  modal.innerHTML = `
+    <div class="dialog" role="dialog" aria-modal="true">
+      <h2>${esc(title)}</h2>
+      ${message}
+      ${extra || ""}
+      <div class="acts">
+        <button class="btn" data-act="modal-cancel">取消</button>
+        <button class="btn ${danger ? "danger" : "pri"}" data-act="modal-ok">${esc(label)}</button>
+      </div>
+    </div>`;
+  modal.classList.add("on");
+  modal._onOk = onOk;
+}
+function closeModal() {
+  const m = $("#modal");
+  m.classList.remove("on"); m.innerHTML = ""; m._onOk = null;
+}
+
+document.addEventListener("click", (ev) => {
+  const el = ev.target.closest("[data-act]");
+  if (!el) return;
+  const act = el.dataset.act;
+  const d = state.draft;
+  const t = state.takeover;
+
+  if (act === "noop") { ev.preventDefault(); return; }
+  if (act === "new") { if (managed()) openEditor(null); else toast("先接管 models.json 才能添加供应商", "warn"); return; }
+  if (act === "open") {
+    const p = state.providers.find((x) => x.id === el.dataset.id);
+    if (p) openEditor(p);
+    return;
+  }
+  if (act === "picker") { state.screen = "picker"; state.ui.pickQuery = ""; render(); window.scrollTo(0, 0); return; }
+
+  /* ---- 接管 ---- */
+  if (act === "show-backups") { t.showBackups = !t.showBackups; render(); return; }
+  if (act === "takeover-on") {
+    t.mode = t.diskProviders > 0 ? "foreign" : "absent";
+    t.switchOn = true;
+    render();
+    toast("接管已开启：先看提示，再点「备份并接管」", "ok");
+    return;
+  }
+  if (act === "takeover-go") {
+    const hasOld = t.mode === "foreign";
+    confirmBox({
+      title: hasOld ? "备份并接管 models.json" : "接管并新建 models.json",
+      message: hasOld
+        ? `<p>接管前会把这个文件原样复制一份。之后 m-pi 才会改它。</p>
+           <ul>
+             <li>备份到 <code>${BACKUP_DIR}/${backupStamp()}.json</code></li>
+             <li>旁边写一份 <code>.meta.json</code>：来源路径、md5、时间、为什么备份</li>
+             <li>新文件带 <code>"$m-pi": {"managed": true, …}</code> 标记，下次见到它就知道是我们写的</li>
+             <li>原文件里 ${t.diskProviders} 个供应商会读进设置页，内容不丢</li>
+           </ul>`
+        : `<p>服务器上还没有这个文件，直接新建一个带 <code>$m-pi</code> 标记的。</p>`,
+      label: hasOld ? "备份并接管" : "接管并新建",
+      onOk: () => {
+        if (hasOld) addBackup("接管前备份（原文件由外部维护）");
+        t.mode = "managed";
+        t.managedSince = nowStamp();
+        t.lastWriteAt = nowStamp();
+        t.oursHash = t.fileHash = randomHash();
+        closeModal(); render();
+        toast(hasOld ? "已备份并接管，原文件内容已读进列表" : "已接管，新建了 models.json", "ok");
+      },
+    });
+    return;
+  }
+  if (act === "takeover-off") {
+    confirmBox({
+      title: "关闭接管？",
+      message: `<p>关闭后 m-pi 不再改 <code>${HOME}</code>，设置页变只读。文件保留最后一次写入的内容（带 <code>$m-pi</code> 标记），pi 照常读它。</p>
+        <p>想彻底回到接管前，用「备份」里的还原。</p>`,
+      label: "关闭接管", danger: true,
+      onOk: () => { t.mode = "off"; t.switchOn = false; closeModal(); render(); toast("接管已关闭，设置页只读", "warn"); },
+    });
+    return;
+  }
+  if (act === "drift-demo") {
+    t.mode = "drifted";
+    t.fileHash = randomHash();
+    render();
+    toast("原型演示：文件指纹变了，接管条转成红色", "warn");
+    return;
+  }
+  if (act === "reload-disk") {
+    t.mode = "managed"; t.oursHash = t.fileHash = randomHash();
+    render(); toast("已按磁盘内容重载", "ok"); return;
+  }
+  if (act === "overwrite") {
+    confirmBox({
+      title: "先备份再覆盖",
+      message: `<p>当前的磁盘内容会被再备份一份（覆盖前的保险），然后用设置页里的内容写盘。</p>`,
+      label: "备份并覆盖",
+      onOk: () => {
+        addBackup("覆盖前备份（含外部改动）");
+        t.mode = "managed"; t.lastWriteAt = nowStamp();
+        t.oursHash = t.fileHash = randomHash();
+        closeModal(); render(); toast("已备份并覆盖", "ok");
+      },
+    });
+    return;
+  }
+  if (act === "restore") {
+    const b = t.backups.find((x) => x.id === el.dataset.id);
+    confirmBox({
+      title: "还原到这份备份？",
+      message: `<p>会用 <code>${BACKUP_DIR}/${b ? b.at : ""}</code> 覆盖 <code>${HOME}</code>。当前内容会先备份一次。</p>
+        <p>还原后的文件不带 <code>$m-pi</code> 标记，接管状态会变回「未接管」。</p>`,
+      label: "还原", danger: true,
+      onOk: () => {
+        addBackup("还原前备份（当前文件）");
+        t.mode = "foreign"; t.managedSince = null; t.switchOn = false;
+        closeModal(); render(); toast("已还原；这个文件不再由 m-pi 接管", "warn");
+      },
+    });
+    return;
+  }
+
+  /* ---- 编辑器 ---- */
+  if (act === "back" || act === "cancel") {
+    if (state.screen === "picker") { state.screen = "list"; render(); window.scrollTo(0, 0); return; }
+    if (state.ui.dirty) {
+      confirmBox({
+        title: "放弃未保存的改动？",
+        message: `<p>这次的修改还没有写进 models.json，离开后就没了。</p>`,
+        label: "放弃改动", danger: true,
+        onOk: () => { closeModal(); state.screen = "list"; state.draft = null; render(); },
+      });
+      return;
+    }
+    state.screen = "list"; state.draft = null; render(); return;
+  }
+  if (act === "api") { d.api = el.dataset.api; state.ui.dirty = true; render(); return; }
+  if (act === "reveal") {
+    state.ui.reveal = !state.ui.reveal;
+    if (state.ui.reveal && !d.key && !d.keyPlain) d.keyPlain = "sk-live-0f9a7c2b41d8";
+    render(); return;
+  }
+  if (act === "detect") { void runDetect(); return; }
+  if (act === "adopt") {
+    d.api = el.dataset.api;
+    if (d.api === "openai" || d.api === "responses") d.baseUrl = d.baseUrl.replace(/\/+$/, "");
+    state.ui.dirty = true; render();
+    toast("已切换到 " + API_LABEL[d.api], "ok"); return;
+  }
+  if (act === "test") { void runTest(); return; }
+  if (act === "fetch") { void runFetch(); return; }
+
+  if (act === "pick") {
+    const id = el.dataset.model;
+    if (d.models.some((x) => x.id === id)) d.models = d.models.filter((x) => x.id !== id);
+    else {
+      const known = d.vendor.find((x) => x.id === id);
+      d.models.push(known ? clone(known) : modelOf(id, { context: Number(d.defContext) || undefined, maxTokens: Number(d.defMax) || undefined }));
+    }
+    state.ui.dirty = true; paintChips(); paintModels();
+    if (state.ui.openRow && !d.models.some((x) => x.id === state.ui.openRow)) state.ui.openRow = null;
+    return;
+  }
+  if (act === "unpick") {
+    d.models = d.models.filter((x) => x.id !== el.dataset.model);
+    state.ui.openRow = null; state.ui.dirty = true; paintChips(); paintModels(); return;
+  }
+  if (act === "all") {
+    d.vendor.forEach((x) => { if (!d.models.some((y) => y.id === x.id)) d.models.push(clone(x)); });
+    state.ui.dirty = true; paintChips(); paintModels(); return;
+  }
+  if (act === "none") {
+    d.models = []; state.ui.openRow = null; state.ui.dirty = true; paintChips(); paintModels(); return;
+  }
+  if (act === "row") {
+    state.ui.openRow = state.ui.openRow === el.dataset.model ? null : el.dataset.model;
+    paintRows(); return;
+  }
+  if (act === "addmanual") { addManual(); return; }
+  if (act === "hadd") {
+    d.headers.push({ k: "", v: "" }); state.ui.dirty = true; render();
+    const ins = main.querySelectorAll("[data-role=hk]");
+    if (ins.length) ins[ins.length - 1].focus();
+    return;
+  }
+  if (act === "hdel") { d.headers.splice(Number(el.dataset.i), 1); state.ui.dirty = true; render(); return; }
+  if (act === "del") {
+    confirmBox({
+      title: "删除供应商？",
+      message: `<p>会从 m-pi 接管的 models.json 里删掉「${esc(d.name || "这个供应商")}」和它的模型。已开着的会话不受影响，重开会话后生效。</p>`,
+      label: "删除", danger: true,
+      onOk: () => {
+        state.providers = state.providers.filter((p) => p.id !== d.id);
+        state.takeover.lastWriteAt = nowStamp();
+        closeModal(); state.screen = "list"; state.draft = null; render();
+        toast("已删除", "warn");
+      },
+    });
+    return;
+  }
+  if (act === "save") {
+    const bad = validate();
+    if (bad) { toast(bad, "warn"); focusFirstInvalid(); return; }
+    commit(); return;
+  }
+  if (act === "modal-cancel") { closeModal(); return; }
+  if (act === "modal-ok") { const fn = $("#modal")._onOk; if (fn) fn(); return; }
+});
+
+function focusFirstInvalid() {
+  const d = state.draft;
+  const sel = !d.name.trim() ? "[data-role=name]" : !d.providerId.trim() ? "[data-role=providerId]" : !d.baseUrl.trim() ? "[data-role=baseUrl]" : "[data-role=extra]";
+  const el = main.querySelector(sel);
+  if (el) { el.focus(); el.style.borderColor = "#6b3a3a"; setTimeout(() => (el.style.borderColor = ""), 1200); }
+}
+
+function addManual() {
+  const input = $("#manual");
+  if (!input) return;
+  const ids = input.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+  if (!ids.length) { toast("先填一个模型 id", "warn"); return; }
+  let added = 0;
+  for (const id of ids) {
+    const m = modelOf(id, { context: Number(state.draft.defContext) || undefined, maxTokens: Number(state.draft.defMax) || undefined });
+    if (!state.draft.vendor.some((x) => x.id === id)) state.draft.vendor.push(m);
+    if (!state.draft.models.some((x) => x.id === id)) { state.draft.models.push(clone(m)); added++; }
+  }
+  state.ui.dirty = true; paintModels();
+  const again = $("#manual");
+  if (again) { again.value = ""; again.focus(); }
+  toast(added ? `已添加 ${added} 个模型` : "这些模型已经在列表里了", added ? "ok" : "warn");
+}
+
+document.addEventListener("input", (ev) => {
+  const el = ev.target;
+  const role = el.dataset.role;
+  const d = state.draft;
+  if (!d || !role) return;
+
+  if (role === "filter") { state.ui.modelQuery = el.value; paintChips(); return; }
+  if (role === "pickquery") { state.ui.pickQuery = el.value; const b = $("#pickbody"); if (b) b.innerHTML = pickerBody(); return; }
+  if (role === "enabled") {
+    d.enabled = el.checked;
+    const label = $("#enabled-label"); if (label) label.textContent = el.checked ? "已启用" : "已停用";
+    const head = $("#head-status");
+    if (head) { head.className = "tag " + statusOf(d).cls; head.textContent = statusOf(d).text; }
+    toast(el.checked ? "已启用" : "已停用 · 会话里不再显示它的模型", "ok");
+    return;
+  }
+  if (role === "insecure") { d.insecure = el.checked; state.ui.dirty = true; return; }
+  if (role === "name") {
+    d.name = el.value;
+    if (!d.idTouched) {
+      d.providerId = slug(el.value);
+      const idIn = main.querySelector("[data-role=providerId]");
+      if (idIn) idIn.value = d.providerId;
+    }
+    const hint = $("#idhint");
+    if (hint) { const h = idHint(d); hint.className = "hint " + h.kind; hint.textContent = h.text; }
+    state.ui.dirty = true; return;
+  }
+  if (role === "providerId") {
+    d.providerId = el.value.trim(); d.idTouched = true;
+    const hint = $("#idhint");
+    if (hint) { const h = idHint(d); hint.className = "hint " + h.kind; hint.textContent = h.text; }
+    state.ui.dirty = true; return;
+  }
+  if (role === "baseUrl") { d.baseUrl = el.value; state.ui.dirty = true; return; }
+  if (role === "key") { d.key = el.value; state.ui.dirty = true; return; }
+  if (role === "defContext") { d.defContext = el.value; state.ui.dirty = true; return; }
+  if (role === "defMax") { d.defMax = el.value; state.ui.dirty = true; return; }
+  if (role === "extra") { d.extra = el.value; state.ui.dirty = true; return; }
+  if (role === "hk") { d.headers[Number(el.dataset.i)].k = el.value; state.ui.dirty = true; return; }
+  if (role === "hv") { d.headers[Number(el.dataset.i)].v = el.value; state.ui.dirty = true; return; }
+});
+
+document.addEventListener("change", (ev) => {
+  const el = ev.target;
+  const d = state.draft;
+  if (!d) return;
+  if (el.dataset.role === "enabled") { d.enabled = el.checked; const l = $("#enabled-label"); if (l) l.textContent = el.checked ? "已启用" : "已停用"; return; }
+  const mf = el.dataset.mf;
+  if (!mf) return;
+  const m = d.models.find((x) => x.id === el.dataset.model);
+  if (!m) return;
+  if (mf === "images" || mf === "reasoning") m[mf] = el.checked;
+  else if (mf === "context") { m.context = el.value; m.srcContext = "user"; paintRows(); paintChips(); }
+  else if (mf === "maxTokens") { m.maxTokens = el.value; m.srcMax = "user"; paintRows(); }
+  else { m[mf] = el.value; paintRows(); }
+  state.ui.dirty = true;
+});
+
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") {
+    if ($("#modal").classList.contains("on")) { closeModal(); return; }
+    const back = document.querySelector("[data-act=back]");
+    if (back) back.click();
+    return;
+  }
+  if (ev.key === "Enter" && ev.target.id === "manual") { ev.preventDefault(); addManual(); }
+});
+
+/* ================= 假的网络动作 ================= */
+async function runFetch() {
+  const d = state.draft;
+  if (!d.baseUrl.trim()) { toast("先填 Base URL", "warn"); focusFirstInvalid(); return; }
+  if (!d.key.trim() && !d.keyMasked && !d.keyPlain && !/127\.0\.0\.1|localhost/.test(d.baseUrl)) {
+    toast("先填 API Key，再用它向供应商要模型列表", "warn");
+    const k = $("#keyinput"); if (k) k.focus();
+    return;
+  }
+  d.fetching = true; d.fetchError = null; d.fetchInfo = null; paintModels();
+  await sleep(900);
+  d.fetching = false;
+  if (/relay\.example/.test(d.baseUrl) && !d.key.trim()) {
+    d.fetchError = "401 Unauthorized：Key 无效或已过期"; paintModels();
+    toast("拿不到模型列表：Key 无效", "bad"); return;
+  }
+  const answer = relayAnswer(d.api);
+  const got = answer.entries.map(fromRelay);
+  for (const x of got) if (!d.vendor.some((y) => y.id === x.id)) d.vendor.push(x);
+  d.fetchInfo = { url: d.baseUrl.replace(/\/+$/, "") + answer.path, header: answer.header, filled: answer.filled };
+  state.ui.modelQuery = "";
+  paintModels();
+  const said = got.filter((x) => x.srcContext === "vendor").length;
+  toast(`拿到 ${got.length} 个模型 · ${said ? said + " 个带上下文" : "没带上下文，靠目录补齐"}`, "ok");
+}
+
+async function runDetect() {
+  const d = state.draft;
+  if (!d.baseUrl.trim()) { toast("先填 Base URL，才能探测", "warn"); return; }
+  d.detecting = true; d.detect = "pending"; render();
+  await sleep(950);
+  d.detecting = false;
+  const root = d.baseUrl.replace(/\/v1\/?$/, "").replace(/\/+$/, "");
+  const guess = /anthropic|relay|claude/i.test(d.baseUrl);
+  d.detect = {
+    openai: guess ? { ok: false, status: 404, base: root + "/v1" } : { ok: true, ms: 38, base: d.baseUrl.endsWith("/v1") ? d.baseUrl : root + "/v1" },
+    anthropic: guess ? { ok: true, ms: 61, base: root } : { ok: false, status: 404, base: root },
+  };
+  state.ui.dirty = true; render();
+  const ok = d.detect.openai.ok ? "OpenAI Chat" : d.detect.anthropic.ok ? "Anthropic" : "";
+  toast(ok ? `${ok} 应答了，可以点“采用”` : "四种协议都没应答：检查 URL 和 Key", ok ? "ok" : "warn");
+}
+
+async function runTest() {
+  const d = state.draft;
+  if (!d.baseUrl.trim()) { toast("先填 Base URL", "warn"); return; }
+  d.testing = true; d.test = "pending"; render();
+  await sleep(900);
+  d.testing = false;
+  const bad = /relay\.example/.test(d.baseUrl) && !d.key.trim();
+  d.test = bad ? { ok: false, error: "401 Unauthorized：Key 无效或已过期" }
+    : { ok: true, ms: 42 + Math.floor(Math.random() * 60), models: d.vendor.length };
+  d.status = d.test.ok ? "ok" : "bad";
+  d.latency = d.test.ok ? d.test.ms : null;
+  state.ui.dirty = true; render();
+  toast(d.test.ok ? "连接正常" : "连接失败：" + d.test.error, d.test.ok ? "ok" : "bad");
+}
+
+/* ================= 启动 ================= */
+render();
+</script>
+</body>
+</html>

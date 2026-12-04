@@ -1,0 +1,1211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>m-pi · Codex 风格模型选择器（方案 B）</title>
+<style>
+  :root {
+    --canvas: #1e1f22;
+    --sidebar: #2b2d30;
+    --border: #393b40;
+    --surface: #25262a;
+    --raised: #303236;
+    --muted: #a6a8ad;
+    --faint: #7f828a;
+    --text: #bcbec4;
+    --strong: #dfe1e5;
+    --bubble: #2f3a54;
+    --bubble-border: #3d4a69;
+    --focus: #6c9ef8;
+    --action: #335fba;
+    --amber: #e5b567;
+    --red: #e06c75;
+    --radius: 8px;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    background: #141518;
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC",
+      "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body { padding: 28px 24px 56px; }
+
+  .page { max-width: 1240px; margin: 0 auto; }
+
+  .page-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 24px;
+    margin: 0 0 14px;
+  }
+
+  .page-head h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--strong);
+    letter-spacing: .01em;
+  }
+
+  .page-head p {
+    margin: 0;
+    font-size: 12px;
+    color: var(--faint);
+  }
+
+  .page-head kbd {
+    font: inherit;
+    color: var(--muted);
+    border: 1px solid var(--border);
+    border-bottom-color: #2c2e33;
+    background: var(--surface);
+    border-radius: 4px;
+    padding: 0 4px;
+  }
+
+  /* ---------- app frame ---------- */
+
+  .app {
+    display: flex;
+    height: 780px;
+    overflow: hidden;
+    background: var(--canvas);
+    border: 1px solid #34363b;
+    border-radius: 10px;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, .45);
+  }
+
+  .sidebar {
+    width: 236px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+  }
+
+  .sidebar-title {
+    padding: 16px 16px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--strong);
+  }
+
+  .project-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 12px;
+    color: var(--strong);
+    font-size: 12.5px;
+  }
+
+  .project-head .chev { color: var(--muted); font-size: 10px; }
+
+  .session-row {
+    margin: 2px 8px 2px 22px;
+    padding: 7px 10px;
+    border-radius: 5px;
+    font-size: 12.5px;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .session-row.active { background: #2e436e; color: #f0f3fa; }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #8f9298;
+    flex: none;
+  }
+
+  .session-row.active .dot { background: #9db9f5; }
+
+  .sidebar-foot {
+    margin-top: auto;
+    border-top: 1px solid var(--border);
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .main {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .chat-head {
+    flex: none;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 16px 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--canvas);
+  }
+
+  .chat-title { font-size: 14px; font-weight: 600; color: var(--strong); line-height: 1.35; }
+  .chat-meta { margin-top: 3px; font-size: 11.5px; color: var(--faint); }
+
+  .chat-head-actions { display: flex; gap: 6px; }
+
+  .ghost-btn {
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+
+  .ghost-btn:hover { background: var(--hover); background: #34363a; color: var(--strong); }
+
+  .chat {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    padding: 18px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .chat-column { width: 100%; max-width: 840px; margin: 0 auto; }
+
+  .user-row {
+    display: flex;
+    justify-content: flex-end;
+    margin: 0 0 12px;
+  }
+
+  .bubble-wrap { position: relative; max-width: 90%; }
+
+  .bubble {
+    background: var(--bubble);
+    border: 1px solid var(--bubble-border);
+    border-radius: 10px;
+    padding: 8px 12px;
+    color: var(--strong);
+    font-size: 13.5px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+  }
+
+  /* 复制按钮不再占气泡右侧空间：绝对定位到气泡左边，悬停才出现。 */
+  .copy-btn {
+    position: absolute;
+    right: calc(100% + 6px);
+    top: 50%;
+    transform: translateY(-50%);
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity .12s ease, background .12s ease;
+  }
+
+  .bubble-wrap:hover .copy-btn,
+  .copy-btn:focus-visible { opacity: 1; }
+
+  .copy-btn:hover { background: var(--raised); color: var(--strong); }
+
+  .process-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    padding: 0 10px;
+    margin-bottom: 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #232428;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .process-row .chev { color: var(--faint); font-size: 9px; }
+  .process-row .sep { color: #5b5e66; }
+
+  .assistant-text {
+    color: var(--strong);
+    font-size: 13.5px;
+    line-height: 1.7;
+    padding: 1px 2px;
+  }
+
+  .assistant-text p { margin: 0 0 8px; }
+
+  /* ---------- composer ---------- */
+
+  .composer-wrap {
+    flex: none;
+    border-top: 1px solid var(--border);
+    background: var(--canvas);
+    padding: 10px 24px 14px;
+  }
+
+  .composer {
+    position: relative;
+    width: 100%;
+    max-width: 840px;
+    margin: 0 auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    box-shadow: 0 0 0 1px rgba(108, 158, 248, .28), 0 0 0 3px rgba(108, 158, 248, .10);
+  }
+
+  .composer-input {
+    display: block;
+    width: 100%;
+    min-height: 54px;
+    padding: 10px 12px 4px;
+    border: 0;
+    outline: 0;
+    resize: none;
+    background: transparent;
+    color: var(--strong);
+    font: inherit;
+    font-size: 13.5px;
+    line-height: 1.6;
+  }
+
+  .composer-input::placeholder { color: var(--faint); }
+
+  .composer-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 2px 8px 7px;
+  }
+
+  .hint { font-size: 11px; color: var(--faint); white-space: nowrap; }
+
+  .composer-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+  /* context ring */
+  .ring-wrap { position: relative; display: flex; align-items: center; }
+
+  .ring-btn {
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    cursor: default;
+  }
+
+  .ring-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+  .ring-track { stroke: #4b4e56; }
+  .ring-fill { stroke: var(--focus); transition: stroke .2s ease; }
+
+  .ring-tip {
+    position: absolute;
+    z-index: 30;
+    right: -6px;
+    bottom: calc(100% + 9px);
+    width: 196px;
+    padding: 9px 11px 10px;
+    border: 1px solid #45474d;
+    border-radius: 7px;
+    background: #2a2b2f;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, .5);
+    opacity: 0;
+    transform: translateY(3px);
+    pointer-events: none;
+    transition: opacity .12s ease, transform .12s ease;
+  }
+
+  .ring-wrap:hover .ring-tip,
+  .ring-btn:focus-visible + .ring-tip { opacity: 1; transform: none; }
+
+  .ring-tip .big { font-size: 12px; color: var(--strong); }
+  .ring-tip .pct { float: right; color: var(--focus); font-weight: 600; }
+  .ring-tip .sub { margin-top: 4px; font-size: 10.5px; color: var(--faint); }
+
+  .model-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 300px;
+    height: 24px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: #9a9da4;
+    font: inherit;
+    font-size: 11.5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .model-trigger:hover { color: var(--strong); background: var(--raised); }
+  .model-trigger .name { overflow: hidden; text-overflow: ellipsis; }
+  .model-trigger .sep { color: #5f626a; }
+  .model-trigger .lvl { color: #c8cad0; }
+  .model-trigger .chev { color: #74777f; margin-left: 1px; }
+
+  .send-btn {
+    width: 30px;
+    height: 30px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 6px;
+    background: var(--action);
+    color: #fff;
+    cursor: pointer;
+  }
+
+  .send-btn:hover { background: #3c68bf; }
+
+  /* ---------- popover ---------- */
+
+  .popover {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+    width: 430px;
+    overflow: hidden;
+    border: 1px solid #45474d;
+    border-radius: 10px;
+    background: #26272b;
+    box-shadow: 0 22px 55px rgba(0, 0, 0, .58);
+    z-index: 20;
+  }
+
+  .search-row {
+    padding: 9px 10px;
+    border-bottom: 1px solid #35373c;
+  }
+
+  .search-box {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    padding: 0 9px;
+    border: 1px solid #41434a;
+    border-radius: 6px;
+    background: #1e1f22;
+    color: var(--faint);
+  }
+
+  .search-box:focus-within { border-color: #58627d; }
+
+  .search-box input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--strong);
+    font: inherit;
+    font-size: 12px;
+  }
+
+  .search-box input::placeholder { color: #71747c; }
+
+  .model-list {
+    max-height: 252px;
+    overflow-y: auto;
+    padding: 5px 6px 6px;
+    scrollbar-width: thin;
+    scrollbar-color: #555860 transparent;
+  }
+
+  .model-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .model-row:hover { background: #303236; }
+
+  .model-row.current { background: rgba(108, 158, 248, .10); }
+
+  .check {
+    width: 13px;
+    flex: none;
+    color: var(--focus);
+    font-size: 11px;
+  }
+
+  .model-main { min-width: 0; flex: 1; }
+
+  .model-name {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    color: var(--strong);
+  }
+
+  .model-name .provider { color: #8d9098; }
+
+  .model-sub {
+    display: block;
+    margin-top: 1px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10.5px;
+    color: #85888f;
+  }
+
+  .model-meta {
+    flex: none;
+    font-size: 10.5px;
+    color: #85888f;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .thinking {
+    border-top: 1px solid #35373c;
+    padding: 10px 14px 8px;
+  }
+
+  .thinking-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 11px;
+  }
+
+  .thinking-head .label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    color: #8d9098;
+  }
+
+  .thinking-head .value {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--focus);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .slider { padding: 0 5px; }
+
+  .slider-track {
+    position: relative;
+    height: 18px;
+    cursor: pointer;
+    touch-action: none;
+  }
+
+  .slider-rail {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 7px;
+    height: 4px;
+    border-radius: 999px;
+    background: #44464d;
+  }
+
+  .slider-fill {
+    position: absolute;
+    left: 0;
+    top: 7px;
+    height: 4px;
+    width: 75%;
+    border-radius: 999px;
+    background: var(--focus);
+  }
+
+  .tick {
+    position: absolute;
+    top: 6px;
+    width: 6px;
+    height: 6px;
+    margin-left: -3px;
+    border-radius: 50%;
+    background: #5d6068;
+    pointer-events: none;
+  }
+
+  .tick.on { background: var(--focus); }
+
+  .thumb {
+    position: absolute;
+    top: 1px;
+    left: 75%;
+    width: 16px;
+    height: 16px;
+    margin-left: -8px;
+    border: 2px solid #dbe6ff;
+    border-radius: 50%;
+    background: var(--focus);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, .45);
+    outline: none;
+  }
+
+  .thumb:focus-visible { box-shadow: 0 0 0 3px rgba(108, 158, 248, .35); }
+
+  .slider-labels {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    margin-top: 3px;
+    font-size: 10px;
+    color: #85888f;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .slider-labels .on { color: var(--strong); font-weight: 600; }
+
+  .popover-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    border-top: 1px solid #35373c;
+    background: #232428;
+  }
+
+  .mini-btn {
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid #45474d;
+    border-radius: 5px;
+    background: transparent;
+    color: #c5c7cd;
+    font: inherit;
+    font-size: 10.5px;
+    cursor: pointer;
+  }
+
+  .mini-btn:hover { background: #303236; color: var(--strong); }
+  .mini-btn.plain { border-color: transparent; color: #8d9098; }
+  .popover-foot .new-default {
+    margin-left: auto;
+    font-size: 10px;
+    color: #74777f;
+    white-space: nowrap;
+  }
+
+  /* ---------- notes + phone ---------- */
+
+  .below {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 390px;
+    gap: 36px;
+    margin-top: 30px;
+    align-items: start;
+  }
+
+  .notes { max-width: 720px; }
+
+  .notes h2 {
+    margin: 0 0 10px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--strong);
+  }
+
+  .notes ol {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.85;
+  }
+
+  .notes li b { color: var(--strong); font-weight: 600; }
+
+  .notes .tip {
+    margin-top: 16px;
+    padding: 11px 13px;
+    border: 1px solid #35373c;
+    border-radius: 7px;
+    background: #1b1c1f;
+    color: #8d9098;
+    font-size: 11.5px;
+    line-height: 1.7;
+  }
+
+  .phone-block { justify-self: end; }
+
+  .phone-label {
+    margin: 0 0 9px;
+    font-size: 11px;
+    color: var(--faint);
+    text-align: center;
+  }
+
+  .phone {
+    position: relative;
+    width: 390px;
+    height: 640px;
+    overflow: hidden;
+    border: 1px solid #414349;
+    border-radius: 26px;
+    background: var(--canvas);
+    box-shadow: 0 22px 55px rgba(0, 0, 0, .45);
+  }
+
+  .phone-top {
+    height: 48px;
+    display: flex;
+    align-items: center;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border);
+    color: var(--strong);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .phone-chat {
+    padding: 16px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    opacity: .55;
+  }
+
+  .phone .bubble { font-size: 12.5px; padding: 7px 10px; }
+  .phone .process-row { height: 29px; font-size: 11px; margin-bottom: 0; }
+  .phone .assistant-text { font-size: 12.5px; }
+
+  .phone-composer {
+    position: absolute;
+    z-index: 1;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 8px 10px 12px;
+    border-top: 1px solid var(--border);
+    background: var(--canvas);
+  }
+
+  .phone .composer { max-width: none; }
+  .phone .composer-input { min-height: 40px; font-size: 12.5px; padding: 8px 10px 2px; }
+  .phone .composer-foot { padding: 1px 6px 5px; }
+  .phone .hint { display: none; }
+  .phone .composer-actions { width: 100%; justify-content: flex-end; }
+  .phone .model-trigger { max-width: 220px; font-size: 10.5px; }
+
+  .sheet {
+    position: absolute;
+    z-index: 2;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    border-radius: 14px 14px 0 0;
+    border-top: 1px solid #4a4c53;
+    background: #26272b;
+    box-shadow: 0 -18px 45px rgba(0, 0, 0, .55);
+    overflow: hidden;
+  }
+
+  .sheet-handle {
+    width: 34px;
+    height: 4px;
+    margin: 8px auto 4px;
+    border-radius: 999px;
+    background: #4f525a;
+  }
+
+  .sheet .search-row { padding: 6px 10px 8px; }
+  .sheet .model-list { max-height: 200px; }
+  .sheet .model-row { padding: 5px 8px; }
+  .sheet .model-name { font-size: 12px; }
+  .sheet .thinking { padding: 9px 14px 10px; }
+  .sheet .popover-foot { padding: 6px 10px; }
+  .sheet .new-default { display: none; }
+
+  @media (max-width: 1080px) {
+    .below { grid-template-columns: 1fr; }
+    .phone-block { justify-self: start; }
+    .app { height: 720px; }
+  }
+
+  @media (max-width: 720px) {
+    body { padding: 16px 12px 40px; }
+    .page-head { display: block; }
+    .page-head p { margin-top: 6px; }
+    .app { height: 680px; }
+    .sidebar { display: none; }
+    .chat { padding: 14px; }
+    .popover { width: min(430px, calc(100vw - 48px)); }
+    .composer-wrap { padding: 8px 12px 10px; }
+    .hint { display: none; }
+    .composer-foot { justify-content: flex-end; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="page-head">
+    <h1>m-pi · 输入区模型选择器（方案 B）</h1>
+    <p>可交互原型：点模型行切换 · 拖动思考强度滑杆 · 悬停环形看上下文</p>
+  </div>
+
+  <div class="app">
+    <aside class="sidebar">
+      <div class="sidebar-title">m-pi</div>
+      <div class="project-head"><span class="chev">▾</span><span>m-pi</span></div>
+      <div class="session-row active"><span class="dot"></span><span>模型选择器改造</span></div>
+      <div class="session-row"><span class="dot"></span><span>会话协议评审</span></div>
+      <div class="project-head" style="margin-top:8px"><span class="chev">▸</span><span>m-doc</span></div>
+      <div class="session-row"><span class="dot"></span><span>设计文档</span></div>
+      <div class="sidebar-foot"><span>＋ 添加项目…</span><span>⚙</span></div>
+    </aside>
+
+    <main class="main">
+      <div class="chat-head">
+        <div>
+          <div class="chat-title">模型选择器改造</div>
+          <div class="chat-meta">/home/lwh/agent-work/m-pi · 已完成已读</div>
+        </div>
+        <div class="chat-head-actions">
+          <button class="ghost-btn">模型</button>
+          <button class="ghost-btn">⋯</button>
+        </div>
+      </div>
+
+      <div class="chat">
+        <div class="chat-column">
+          <div class="user-row">
+            <div class="bubble-wrap">
+              <button class="copy-btn" aria-label="复制消息" title="复制消息">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3">
+                  <rect x="5.5" y="5.5" width="7" height="8" rx="1.2"/>
+                  <path d="M10.5 3.5v-.2A1.3 1.3 0 0 0 9.2 2H3.8A1.3 1.3 0 0 0 2.5 3.3v6.4A1.3 1.3 0 0 0 3.8 11h.2"/>
+                </svg>
+              </button>
+              <div class="bubble">把模型选择器改成 Codex 那种方式，模型在上，思考强度在下面用滑杆。</div>
+            </div>
+          </div>
+
+          <div class="process-row">
+            <span class="chev">›</span>
+            <span>执行过程</span>
+            <span class="sep">·</span>
+            <span>2 次工具调用</span>
+          </div>
+
+          <div class="assistant-text">
+            <p>已按方案 B 调整：模型列表在上，思考强度滑杆在下；上下文占用常驻在输入区右侧。</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <div class="composer">
+          <div class="popover" role="dialog" aria-label="模型与思考强度">
+            <div class="search-row">
+              <label class="search-box">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/>
+                </svg>
+                <input type="text" placeholder="搜索供应商或模型…" aria-label="搜索模型">
+              </label>
+            </div>
+
+            <div class="model-list" role="listbox" aria-label="模型">
+              <button class="model-row current" data-model="anthropic/claude-sonnet-4" role="option" aria-selected="true">
+                <span class="check">✓</span>
+                <span class="model-main">
+                  <span class="model-name"><span class="provider">anthropic/</span>claude-sonnet-4</span>
+                  <span class="model-sub">Claude Sonnet 4</span>
+                </span>
+                <span class="model-meta">200K · 推理</span>
+              </button>
+              <button class="model-row" data-model="anthropic/claude-opus-4" role="option" aria-selected="false">
+                <span class="check"></span>
+                <span class="model-main">
+                  <span class="model-name"><span class="provider">anthropic/</span>claude-opus-4</span>
+                  <span class="model-sub">Claude Opus 4</span>
+                </span>
+                <span class="model-meta">200K · 推理</span>
+              </button>
+              <button class="model-row" data-model="openai/gpt-5" role="option" aria-selected="false">
+                <span class="check"></span>
+                <span class="model-main">
+                  <span class="model-name"><span class="provider">openai/</span>gpt-5</span>
+                  <span class="model-sub">GPT-5</span>
+                </span>
+                <span class="model-meta">400K · 推理</span>
+              </button>
+              <button class="model-row" data-model="openai/gpt-5-mini" role="option" aria-selected="false">
+                <span class="check"></span>
+                <span class="model-main">
+                  <span class="model-name"><span class="provider">openai/</span>gpt-5-mini</span>
+                  <span class="model-sub">GPT-5 mini</span>
+                </span>
+                <span class="model-meta">400K · 推理</span>
+              </button>
+              <button class="model-row" data-model="e2e-relay/e2e-model" role="option" aria-selected="false">
+                <span class="check"></span>
+                <span class="model-main">
+                  <span class="model-name"><span class="provider">e2e-relay/</span>e2e-model</span>
+                  <span class="model-sub">E2E Model</span>
+                </span>
+                <span class="model-meta">128K</span>
+              </button>
+            </div>
+
+            <div class="thinking">
+              <div class="thinking-head">
+                <span class="label">思考强度</span>
+                <span class="value" id="thinkingValue">medium</span>
+              </div>
+              <div class="slider">
+                <div class="slider-track" id="sliderTrack" role="slider" tabindex="0"
+                     aria-label="思考强度" aria-valuemin="0" aria-valuemax="4" aria-valuenow="3" aria-valuetext="medium">
+                  <div class="slider-rail"></div>
+                  <div class="slider-fill" id="sliderFill"></div>
+                  <span class="tick on" style="left:0%"></span>
+                  <span class="tick on" style="left:25%"></span>
+                  <span class="tick on" style="left:50%"></span>
+                  <span class="tick on" style="left:75%"></span>
+                  <span class="tick" style="left:100%"></span>
+                  <div class="thumb" id="sliderThumb"></div>
+                </div>
+                <div class="slider-labels" id="sliderLabels">
+                  <span>off</span><span>minimal</span><span>low</span><span class="on">medium</span><span>high</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="popover-foot">
+              <button class="mini-btn">设为新会话默认</button>
+              <button class="mini-btn plain">跟随 pi 默认</button>
+              <span class="new-default">新会话：跟随 pi 默认</span>
+            </div>
+          </div>
+
+          <textarea class="composer-input" rows="1" aria-label="输入消息">继续优化输入区。</textarea>
+          <div class="composer-foot">
+            <span class="hint">Enter 发送 · Shift+Enter 换行</span>
+            <div class="composer-actions">
+              <div class="ring-wrap">
+                <button class="ring-btn" aria-label="上下文占用 41%，82.4K / 200K">
+                  <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
+                    <circle class="ring-track" cx="11" cy="11" r="7.6" fill="none" stroke-width="2.6"/>
+                    <circle class="ring-fill" cx="11" cy="11" r="7.6" fill="none" stroke-width="2.6"
+                            stroke-linecap="round" stroke-dasharray="47.75" stroke-dashoffset="28.17"
+                            transform="rotate(-90 11 11)"/>
+                  </svg>
+                </button>
+                <div class="ring-tip" role="tooltip">
+                  <div class="big">上下文 <span class="pct">41%</span></div>
+                  <div class="sub">82.4K / 200K · 剩余 117.6K</div>
+                </div>
+              </div>
+              <button class="model-trigger" id="modelTrigger" aria-haspopup="dialog" aria-expanded="true">
+                <span class="name" id="triggerModel">anthropic/claude-sonnet-4</span>
+                <span class="sep">·</span>
+                <span>思考</span>
+                <span class="lvl" id="triggerLevel">medium</span>
+                <span class="chev">▾</span>
+              </button>
+              <button class="send-btn" aria-label="发送">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M8 13V3.5M4 7l4-4 4 4"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="below">
+    <div class="notes">
+      <h2>这个方案里定下的三件事</h2>
+      <ol>
+        <li><b>模型在上，思考在下。</b>触发按钮仍是输入框右下角一行；点开后是一个竖向面板，上半是平铺的模型列表（不分组，每行直接带 <code>provider/</code> 前缀），下半是思考强度滑杆。</li>
+        <li><b>思考强度用离散滑杆。</b>off / minimal / low / medium / high 五个吸附档位，左右拖动或点轨道都能切换；也支持键盘 ← →。每一档是 pi 的原始级别名，不做中文化映射。</li>
+        <li><b>上下文环常驻。</b>放在发送键左侧，20px 左右，悬停显示“已用 / 上限 / 百分比 / 剩余”。正常蓝色，超过 75% 转琥珀，超过 90% 转红。</li>
+      </ol>
+      <div class="tip">
+        用户气泡的复制按钮也顺手修了：绝对定位到气泡左侧、悬停才出现，不再占气泡右侧的宽度。上面的气泡可以悬停看一下。
+      </div>
+    </div>
+
+    <div class="phone-block">
+      <p class="phone-label">手机：同一套内容改成底部面板</p>
+      <div class="phone">
+        <div class="phone-top">m-pi</div>
+        <div class="phone-chat">
+          <div class="user-row">
+            <div class="bubble-wrap">
+              <div class="bubble">模型选择器在手机上也要好用。</div>
+            </div>
+          </div>
+          <div class="process-row"><span class="chev">›</span><span>执行过程</span><span class="sep">·</span><span>1 次工具调用</span></div>
+          <div class="assistant-text">手机上点模型按钮后，面板从底部升起，模型列表和思考滑杆上下排列。</div>
+        </div>
+
+        <div class="sheet" role="dialog" aria-label="模型与思考强度（手机）">
+          <div class="sheet-handle"></div>
+          <div class="search-row">
+            <label class="search-box">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/>
+              </svg>
+              <input type="text" placeholder="搜索供应商或模型…" aria-label="搜索模型">
+            </label>
+          </div>
+          <div class="model-list" role="listbox" aria-label="模型">
+            <button class="model-row current" role="option" aria-selected="true">
+              <span class="check">✓</span>
+              <span class="model-main"><span class="model-name"><span class="provider">anthropic/</span>claude-sonnet-4</span><span class="model-sub">Claude Sonnet 4</span></span>
+              <span class="model-meta">200K</span>
+            </button>
+            <button class="model-row" role="option" aria-selected="false">
+              <span class="check"></span>
+              <span class="model-main"><span class="model-name"><span class="provider">anthropic/</span>claude-opus-4</span><span class="model-sub">Claude Opus 4</span></span>
+              <span class="model-meta">200K</span>
+            </button>
+            <button class="model-row" role="option" aria-selected="false">
+              <span class="check"></span>
+              <span class="model-main"><span class="model-name"><span class="provider">openai/</span>gpt-5</span><span class="model-sub">GPT-5</span></span>
+              <span class="model-meta">400K</span>
+            </button>
+            <button class="model-row" role="option" aria-selected="false">
+              <span class="check"></span>
+              <span class="model-main"><span class="model-name"><span class="provider">openai/</span>gpt-5-mini</span><span class="model-sub">GPT-5 mini</span></span>
+              <span class="model-meta">400K</span>
+            </button>
+          </div>
+          <div class="thinking">
+            <div class="thinking-head">
+              <span class="label">思考强度</span>
+              <span class="value" id="mThinkingValue">medium</span>
+            </div>
+            <div class="slider">
+              <div class="slider-track" id="mSliderTrack" role="slider" tabindex="0"
+                   aria-label="思考强度" aria-valuemin="0" aria-valuemax="4" aria-valuenow="3" aria-valuetext="medium">
+                <div class="slider-rail"></div>
+                <div class="slider-fill" id="mSliderFill"></div>
+                <span class="tick on" style="left:0%"></span>
+                <span class="tick on" style="left:25%"></span>
+                <span class="tick on" style="left:50%"></span>
+                <span class="tick on" style="left:75%"></span>
+                <span class="tick" style="left:100%"></span>
+                <div class="thumb" id="mSliderThumb"></div>
+              </div>
+              <div class="slider-labels" id="mSliderLabels">
+                <span>off</span><span>minimal</span><span>low</span><span class="on">medium</span><span>high</span>
+              </div>
+            </div>
+          </div>
+          <div class="popover-foot">
+            <button class="mini-btn">设为新会话默认</button>
+            <button class="mini-btn plain">跟随 pi 默认</button>
+          </div>
+        </div>
+
+        <div class="phone-composer">
+          <div class="composer">
+            <textarea class="composer-input" rows="1" aria-label="输入消息">继续优化输入区。</textarea>
+            <div class="composer-foot">
+              <div class="composer-actions">
+                <div class="ring-wrap">
+                  <button class="ring-btn" aria-label="上下文占用 41%">
+                    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
+                      <circle class="ring-track" cx="11" cy="11" r="7.6" fill="none" stroke-width="2.6"/>
+                      <circle class="ring-fill" cx="11" cy="11" r="7.6" fill="none" stroke-width="2.6"
+                              stroke-linecap="round" stroke-dasharray="47.75" stroke-dashoffset="28.17"
+                              transform="rotate(-90 11 11)"/>
+                    </svg>
+                  </button>
+                </div>
+                <button class="model-trigger">
+                  <span class="name">anthropic/claude-sonnet-4</span>
+                  <span class="sep">·</span>
+                  <span>思考</span>
+                  <span class="lvl">medium</span>
+                  <span class="chev">▴</span>
+                </button>
+                <button class="send-btn" aria-label="发送">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8 13V3.5M4 7l4-4 4 4"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const levels = ['off', 'minimal', 'low', 'medium', 'high'];
+
+  function setupSlider(suffix, onChange) {
+    const track = document.getElementById(`${suffix}Track`);
+    const fill = document.getElementById(`${suffix}Fill`);
+    const thumb = document.getElementById(`${suffix}Thumb`);
+    const labels = document.getElementById(`${suffix}Labels`);
+    const value = document.getElementById(`${suffix}Value`);
+    const ticks = Array.from(track.querySelectorAll('.tick'));
+    let index = levels.indexOf('medium');
+    let dragging = false;
+
+    function render() {
+      const pct = (index / (levels.length - 1)) * 100;
+      fill.style.width = `${pct}%`;
+      thumb.style.left = `${pct}%`;
+      ticks.forEach((tick, i) => tick.classList.toggle('on', i <= index));
+      Array.from(labels.children).forEach((label, i) => label.classList.toggle('on', i === index));
+      track.setAttribute('aria-valuenow', String(index));
+      track.setAttribute('aria-valuetext', levels[index]);
+      if (value) value.textContent = levels[index];
+      onChange(levels[index]);
+    }
+
+    function setFromClientX(clientX) {
+      const rect = track.getBoundingClientRect();
+      const x = Math.min(Math.max(clientX - rect.left, 0), rect.width);
+      const next = Math.round((x / rect.width) * (levels.length - 1));
+      if (next !== index) {
+        index = next;
+        render();
+      }
+    }
+
+    track.addEventListener('pointerdown', (event) => {
+      dragging = true;
+      track.setPointerCapture(event.pointerId);
+      setFromClientX(event.clientX);
+      event.preventDefault();
+    });
+
+    track.addEventListener('pointermove', (event) => {
+      if (dragging) setFromClientX(event.clientX);
+    });
+
+    track.addEventListener('pointerup', (event) => {
+      dragging = false;
+      if (track.hasPointerCapture(event.pointerId)) track.releasePointerCapture(event.pointerId);
+    });
+
+    track.addEventListener('pointercancel', () => { dragging = false; });
+
+    track.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      index = Math.min(Math.max(index + (event.key === 'ArrowRight' ? 1 : -1), 0), levels.length - 1);
+      render();
+    });
+
+    render();
+    return { render, get value() { return levels[index]; } };
+  }
+
+  const triggerModel = document.getElementById('triggerModel');
+  const triggerLevel = document.getElementById('triggerLevel');
+  const slider = setupSlider('slider', (level) => {
+    if (triggerLevel) triggerLevel.textContent = level;
+  });
+  setupSlider('mSlider', () => {});
+
+  // 触发按钮开关面板；点面板外部或 Esc 关闭，和真实组件一致。
+  const popover = document.querySelector('.app .popover');
+  const modelTrigger = document.getElementById('modelTrigger');
+  function setPopover(open) {
+    popover.style.display = open ? 'block' : 'none';
+    modelTrigger.setAttribute('aria-expanded', String(open));
+  }
+  modelTrigger.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setPopover(popover.style.display === 'none');
+  });
+  document.addEventListener('click', (event) => {
+    if (!popover.contains(event.target) && !modelTrigger.contains(event.target)) setPopover(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') setPopover(false);
+  });
+
+  let currentModel = 'Claude Sonnet 4';
+  document.querySelectorAll('.app .model-row').forEach((row) => {
+    row.addEventListener('click', () => {
+      currentModel = row.dataset.model || currentModel;
+      triggerModel.textContent = currentModel;
+      document.querySelectorAll('.app .model-row').forEach((other) => {
+        const selected = other === row;
+        other.classList.toggle('current', selected);
+        other.setAttribute('aria-selected', String(selected));
+        other.querySelector('.check').textContent = selected ? '✓' : '';
+      });
+    });
+  });
+
+  // 演示上下文环的三种状态：正常 / 偏高 / 接近上限。
+  // 鼠标移到环形上会显示 tooltip，键盘 Tab 也能触达。
+  const ringWrap = document.querySelector('.app .ring-wrap');
+  const ringFill = ringWrap.querySelector('.ring-fill');
+  const ringTip = ringWrap.querySelector('.ring-tip');
+  const states = [
+    { offset: 28.17, tip: '<div class="big">上下文 <span class="pct">41%</span></div><div class="sub">82.4K / 200K · 剩余 117.6K</div>', label: '上下文占用 41%，82.4K / 200K' },
+    { offset: 11.94, tip: '<div class="big">上下文 <span class="pct">75%</span></div><div class="sub">150K / 200K · 剩余 50K</div>', label: '上下文占用 75%，150K / 200K' },
+    { offset: 4.78, tip: '<div class="big">上下文 <span class="pct">90%</span></div><div class="sub">180K / 200K · 剩余 20K</div>', label: '上下文占用 90%，180K / 200K' }
+  ];
+  let stateIndex = 0;
+  const ringBtn = ringWrap.querySelector('.ring-btn');
+  ringBtn.addEventListener('click', () => {
+    stateIndex = (stateIndex + 1) % states.length;
+    const state = states[stateIndex];
+    ringFill.style.strokeDashoffset = String(state.offset);
+    ringFill.style.stroke = stateIndex === 0 ? 'var(--focus)' : stateIndex === 1 ? 'var(--amber)' : 'var(--red)';
+    ringTip.innerHTML = state.tip;
+    ringBtn.setAttribute('aria-label', state.label);
+  });
+</script>
+</body>
+</html>

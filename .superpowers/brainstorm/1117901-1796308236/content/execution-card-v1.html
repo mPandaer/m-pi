@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>执行过程卡 · 高保真原型</title>
+<style>
+  :root {
+    --canvas: #1e1f22;
+    --sidebar: #2b2d30;
+    --border: #393b40;
+    --text: #bcbec4;
+    --surface: #25262a;
+    --raised: #303236;
+    --muted: #a6a8ad;
+    --strong: #dfe1e5;
+    --hover: #34363a;
+    --bubble: #2f3a54;
+    --bubble-border: #3d4a69;
+    --focus: #6c9ef8;
+    --action: #335fba;
+    --warn: #d9a13b;
+    --danger: #e06c60;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px 20px 60px;
+    background: #16171a;
+    color: var(--text);
+    font: 15px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  .page { max-width: 980px; margin: 0 auto; }
+  h2 { margin: 0 0 6px; font-size: 21px; color: var(--strong); }
+  .subtitle { margin: 0 0 22px; color: var(--muted); font-size: 13.5px; }
+  .frames { display: flex; gap: 28px; flex-wrap: wrap; justify-content: center; }
+  .frame-col { flex: 0 0 auto; }
+  .frame-label { margin: 0 0 8px; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  .frame-label b { color: var(--strong); letter-spacing: 0; text-transform: none; font-size: 13px; }
+
+  /* ---- 手机框 ---- */
+  .phone {
+    width: 390px; height: 760px;
+    display: flex; flex-direction: column;
+    background: var(--canvas);
+    border: 1px solid #404347;
+    border-radius: 26px;
+    overflow: hidden;
+    box-shadow: 0 18px 44px rgba(0,0,0,.5);
+  }
+  .phone.short { height: 640px; }
+
+  .status-bar {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 7px 18px 3px; font-size: 11px; color: var(--muted); flex: none;
+  }
+  .header {
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 12px 9px; border-bottom: 1px solid var(--border); flex: none;
+  }
+  .icon-btn {
+    width: 32px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--border); border-radius: 7px; color: var(--muted); background: transparent;
+    font-size: 15px; flex: none;
+  }
+  .header h1 {
+    margin: 0; font-size: 14px; font-weight: 600; color: var(--strong);
+    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .status-chip {
+    flex: none; font-size: 11px; color: var(--focus);
+    border: 1px solid rgba(108,158,248,.35); background: rgba(108,158,248,.12);
+    border-radius: 999px; padding: 1px 8px;
+  }
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 14px 6px; }
+  .scroll::-webkit-scrollbar { width: 0; }
+
+  /* ---- 消息 ---- */
+  .msg-user {
+    margin-left: auto; width: fit-content; max-width: 86%;
+    background: var(--bubble); border: 1px solid var(--bubble-border);
+    border-radius: 14px; padding: 8px 12px; font-size: 14px; color: var(--strong);
+  }
+  .msg-ai { margin-top: 12px; font-size: 14px; color: var(--text); line-height: 1.65; }
+  .msg-ai p { margin: 0 0 8px; }
+  .msg-ai code { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; background: #2b2d30; padding: 1px 5px; border-radius: 4px; color: #e1e4e8; }
+  .gap { height: 12px; }
+
+  /* ---- 现状：每轮一张 ---- */
+  .old-card {
+    display: flex; align-items: center; gap: 7px;
+    border: 1px solid var(--border); background: var(--surface);
+    border-radius: 9px; padding: 6px 10px; margin-bottom: 6px;
+    font-size: 12px; color: var(--muted);
+  }
+  .old-card .caret { color: var(--muted); font-size: 10px; }
+  .old-card b { color: var(--strong); font-weight: 600; font-size: 12px; }
+  .flood-note { margin-top: 10px; font-size: 11.5px; color: var(--danger); }
+
+  /* ---- 新卡片 ---- */
+  .proc {
+    border: 1px solid var(--border); background: var(--surface);
+    border-radius: 12px; overflow: hidden; margin: 12px 0;
+  }
+  .proc-head {
+    display: flex; align-items: center; gap: 9px;
+    padding: 10px 12px; cursor: pointer; user-select: none;
+    transition: background 140ms ease;
+  }
+  .proc-head:hover { background: var(--raised); }
+  .pulse {
+    width: 14px; height: 14px; flex: none; border-radius: 50%;
+    border: 2px solid rgba(108,158,248,.25); border-top-color: var(--focus);
+    animation: spin 900ms linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .proc-head .title { font-size: 13px; color: var(--strong); flex: none; font-weight: 500; }
+  .proc-head .activity {
+    font-size: 13px; color: var(--text); min-width: 0; flex: 1;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .proc-head .activity .mono { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; color: #cfd3d9; }
+  .proc-head .chev { flex: none; color: var(--muted); font-size: 11px; }
+
+  .proc-body { display: none; border-top: 1px solid var(--border); padding: 4px 0; }
+  .proc.open .proc-body { display: block; }
+  .proc.open .proc-head .chev { transform: rotate(90deg); }
+
+  .step { display: flex; gap: 9px; padding: 6px 12px; font-size: 12.5px; color: var(--text); }
+  .step .mark { flex: none; width: 12px; color: #6fbf8f; font-size: 11px; padding-top: 2px; }
+  .step.running .mark { color: var(--focus); }
+  .step.failed .mark { color: var(--danger); }
+  .step .what { min-width: 0; flex: 1; }
+  .step .what code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--canvas); padding: 1px 5px; border-radius: 4px; color: #d7dae0; }
+  .step .meta { flex: none; font-size: 11px; color: var(--muted); }
+  .step .out {
+    margin-top: 5px; background: var(--canvas); border-radius: 6px;
+    padding: 6px 8px; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px;
+    color: #9fa3aa; white-space: pre-wrap; word-break: break-all;
+  }
+  .diff-chip {
+    display: inline-flex; gap: 5px; align-items: center; margin-left: 6px;
+    font-size: 11px; border: 1px solid var(--border); border-radius: 5px; padding: 0 5px; color: var(--muted);
+  }
+  .diff-chip .add { color: #6fbf8f; }
+  .diff-chip .del { color: var(--danger); }
+
+  /* ---- 完成态 ---- */
+  .proc.done .pulse {
+    border: none; animation: none; width: 14px; height: 14px;
+    background: rgba(111,191,143,.15); color: #6fbf8f;
+    display: inline-flex; align-items: center; justify-content: center; font-size: 10px;
+  }
+  .proc.done .proc-head { padding: 7px 12px; }
+  .proc.done .proc-head .title { color: var(--muted); font-weight: 400; font-size: 12.5px; }
+  .proc.done { background: rgba(37,38,42,.6); }
+
+  /* ---- 输入区 ---- */
+  .composer {
+    flex: none; border-top: 1px solid var(--border); background: var(--canvas);
+    padding: 10px 12px 16px;
+  }
+  .composer-box { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+  .composer-input {
+    padding: 10px 12px 4px; font-size: 14px; color: var(--strong); min-height: 46px;
+  }
+  .composer-input .hint { color: #6a6d74; }
+  .composer-row {
+    display: flex; align-items: center; gap: 8px; padding: 4px 8px 8px;
+  }
+  .chip {
+    font-size: 11.5px; color: var(--muted); border-radius: 6px; padding: 2px 6px; white-space: nowrap;
+  }
+  .chip.model { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+  .ring { margin-left: auto; width: 18px; height: 18px; flex: none; }
+  .attach { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+  .send {
+    width: 34px; height: 34px; flex: none; border-radius: 9px; background: var(--action);
+    display: inline-flex; align-items: center; justify-content: center; color: #fff;
+  }
+  .enter-note { text-align: center; font-size: 11px; color: #6a6d74; padding-top: 6px; }
+
+  /* ---- 图注 ---- */
+  .notes { margin-top: 26px; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .note { border: 1px solid #2f3134; border-radius: 10px; padding: 12px 14px; background: #1c1d20; }
+  .note h3 { margin: 0 0 6px; font-size: 13px; color: var(--strong); }
+  .note p { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+  .note code { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; background: #26282b; padding: 1px 4px; border-radius: 3px; }
+  .toggle-hint { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); text-align: center; }
+
+  @media (max-width: 880px) {
+    body { padding: 18px 10px 40px; }
+    .phone { width: 100%; max-width: 390px; height: 700px; }
+    .frames { gap: 22px; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <h2>执行过程卡：现状 vs 新设计</h2>
+  <p class="subtitle">点卡片可以展开 / 收起。右侧那张会模拟运行中「此刻在干什么」的变化。</p>
+
+  <div class="frames">
+    <!-- ============ 现状 ============ -->
+    <div class="frame-col">
+      <p class="frame-label"><b>现状</b> · 每个 agent 轮次一张</p>
+      <div class="phone short">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header">
+          <span class="icon-btn">☰</span>
+          <h1>加一个导出按钮</h1>
+          <span class="status-chip">运行中</span>
+          <span class="icon-btn">⋯</span>
+        </div>
+        <div class="scroll">
+          <div class="msg-user">帮我在这页加一个导出按钮</div>
+          <div class="gap"></div>
+          <div class="old-card"><span class="caret">▸</span><b>执行过程</b><span>· 读取文件</span><span style="margin-left:auto">3 次工具调用</span></div>
+          <div class="old-card"><span class="caret">▸</span><b>执行过程</b><span>· 搜索 export</span><span style="margin-left:auto">2 次工具调用</span></div>
+          <div class="old-card"><span class="caret">▸</span><b>执行过程</b><span>· 修改 Composer.tsx</span><span style="margin-left:auto">5 次工具调用</span></div>
+          <div class="old-card"><span class="caret">▸</span><b>执行过程</b><span>· 运行 pnpm test</span><span style="margin-left:auto">1 次失败</span></div>
+          <div class="old-card"><span class="caret">▸</span><b>执行过程</b><span>· 修复测试</span><span style="margin-left:auto">4 次工具调用</span></div>
+          <div class="old-card"><span class="caret">▸</span><b>执行过程</b><span>· 再次运行 pnpm test</span><span style="margin-left:auto">2 次工具调用</span></div>
+          <div class="old-card"><span class="caret">▸</span><b>执行过程</b><span>· 收尾</span><span style="margin-left:auto">1 次工具调用</span></div>
+          <div class="msg-ai"><p>已经加好了，另外我顺手改了……</p></div>
+          <p class="flood-note">↑ 真正的回答被挤到下面，中间全是过程行。</p>
+        </div>
+        <div class="composer">
+          <div class="composer-box">
+            <div class="composer-input"><span class="hint">输入消息…（Enter 发送，Shift+Enter 换行）</span></div>
+            <div class="composer-row">
+              <span class="chip model">claude-sonnet-4.5</span>
+              <span class="ring"></span>
+              <span class="attach">📎</span>
+              <span class="send">↑</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 新设计 ============ -->
+    <div class="frame-col">
+      <p class="frame-label"><b>新设计</b> · 一次提问一张，只答「在干什么」</p>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header">
+          <span class="icon-btn">☰</span>
+          <h1>加一个导出按钮</h1>
+          <span class="status-chip">运行中</span>
+          <span class="icon-btn">⋯</span>
+        </div>
+        <div class="scroll">
+          <div class="msg-user">帮我在这页加一个导出按钮</div>
+
+          <div class="proc" id="proc">
+            <div class="proc-head" onclick="document.getElementById('proc').classList.toggle('open')">
+              <span class="pulse"></span>
+              <span class="title">执行中</span>
+              <span class="activity" id="activity">正在读取 <span class="mono">Composer.tsx</span></span>
+              <span class="chev">›</span>
+            </div>
+            <div class="proc-body">
+              <div class="step"><span class="mark">✓</span><span class="what">读取 <code>client/src/components/Composer.tsx</code></span><span class="meta">0.4s</span></div>
+              <div class="step"><span class="mark">✓</span><span class="what">在 <code>client/src</code> 搜索 <code>export</code></span><span class="meta">1.2s</span></div>
+              <div class="step"><span class="mark">✓</span><span class="what">修改 <code>Composer.tsx</code>
+                <span class="diff-chip"><span class="add">+18</span><span class="del">−3</span> 查看 diff</span></span></div>
+              <div class="step failed"><span class="mark">✕</span><span class="what">运行 <code>pnpm test</code>
+                <div class="out">1 failed · export 按钮没有 aria-label</div></span><span class="meta">12s</span></div>
+              <div class="step"><span class="mark">✓</span><span class="what">补上 <code>aria-label="导出会话"</code></span></div>
+              <div class="step running"><span class="mark">◐</span><span class="what">正在运行 <code>pnpm test</code>
+                <div class="out">running 38 tests…</div></span></div>
+            </div>
+          </div>
+
+          <div class="msg-ai"><p>已经加好了，另外我顺手改了……</p></div>
+
+          <div class="proc done">
+            <div class="proc-head" onclick="this.parentElement.classList.toggle('open')">
+              <span class="pulse">✓</span>
+              <span class="title">上一轮执行完成 · 查看过程</span>
+              <span class="chev" style="margin-left:auto">›</span>
+            </div>
+            <div class="proc-body">
+              <div class="step"><span class="mark">✓</span><span class="what">读取 <code>client/src/components/ToolCard.tsx</code></span></div>
+              <div class="step"><span class="mark">✓</span><span class="what">修改 <code>ToolCard.tsx</code></span></div>
+            </div>
+          </div>
+        </div>
+        <div class="composer">
+          <div class="composer-box">
+            <div class="composer-input"><span class="hint">输入消息…</span></div>
+            <div class="composer-row">
+              <span class="chip model">claude-sonnet-4.5</span>
+              <span class="ring"></span>
+              <span class="attach">📎</span>
+              <span class="send">↑</span>
+            </div>
+          </div>
+          <div class="enter-note">Enter 换行 · 点按钮发送</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <div class="note">
+      <h3>概括行写什么</h3>
+      <p>只写「动作 + 对象」：<code>正在运行 pnpm test</code>、<code>正在修改 Composer.tsx</code>、<code>正在读取 …</code>。不写「3 次工具调用」，不写步骤总数。</p>
+    </div>
+    <div class="note">
+      <h3>什么时候变</h3>
+      <p>运行中随工具切换更新同一行，高度不变，不会把正在读的内容顶走。完成后整张卡收成一条淡色细行，点开仍能回看。</p>
+    </div>
+    <div class="note">
+      <h3>详情里有什么</h3>
+      <p>展开才是逐步清单：命令、输出、diff 入口、失败原因。这些都留在卡里，不进对话流。</p>
+    </div>
+  </div>
+
+  <p class="toggle-hint">这张原型只演示执行过程卡。看完告诉我哪里不对。</p>
+</div>
+
+<script>
+  const steps = [
+    '正在读取 <span class="mono">Composer.tsx</span>',
+    '正在搜索 <span class="mono">export</span>',
+    '正在修改 <span class="mono">Composer.tsx</span>',
+    '正在运行 <span class="mono">pnpm test</span>',
+    '正在补 <span class="mono">aria-label</span>',
+  ];
+  let index = 0;
+  const target = document.getElementById('activity');
+  setInterval(() => {
+    index = (index + 1) % steps.length;
+    target.innerHTML = steps[index];
+  }, 2600);
+</script>
+</body>
+</html>

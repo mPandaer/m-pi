@@ -1,0 +1,146 @@
+<h2>图片发出去长什么样？</h2>
+<p class="subtitle">三种摆法：左边是输入框里还没发的时候，右边是发出去之后在对话里。点一个你顺眼的。</p>
+
+<style>
+  .imgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 1rem; }
+  .imgcard { background: #25262a; border: 1px solid #393b40; border-radius: 12px; overflow: hidden; cursor: pointer; transition: border-color .15s ease; }
+  .imgcard:hover { border-color: #6c9ef8; }
+  .imgcard.selected { border-color: #6c9ef8; box-shadow: 0 0 0 1px #6c9ef8 inset; }
+  .img-stage { background: #1e1f22; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .img-label { font-size: 9.5px; letter-spacing: .08em; text-transform: uppercase; color: #8b8d93; }
+  .img-feed { display: flex; flex-direction: column; gap: 6px; min-height: 74px; }
+  .img-line { font-size: 11px; color: #8b8d93; line-height: 1.45; }
+  .img-bubble-row { display: flex; justify-content: flex-end; }
+  .img-bubble { background: #2f3a54; border: 1px solid #3d4a69; color: #dfe1e5; font-size: 11px; padding: 5px 8px; border-radius: 10px; max-width: 88%; line-height: 1.45; }
+  .img-bubble.col { display: flex; flex-direction: column; gap: 5px; padding: 6px; }
+  .img-bubble.row { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 6px; }
+  .img-photo { border-radius: 6px; background: linear-gradient(135deg, #3d5a8a, #6c9ef8 55%, #2f3a54); position: relative; flex: none; display: flex; align-items: flex-end; justify-content: flex-start; }
+  .img-photo span { font-size: 8px; color: #e8eefb; background: rgba(20,22,26,.55); padding: 1px 4px; border-radius: 0 4px 0 4px; }
+  .img-box { border: 1px solid #393b40; background: #25262a; border-radius: 8px; }
+  .img-attach { display: flex; gap: 6px; padding: 8px 8px 0; }
+  .img-thumb { width: 80px; height: 80px; border-radius: 8px; overflow: hidden; position: relative; border: 1px solid #393b40; }
+  .img-thumb .img-photo { width: 100%; height: 100%; border-radius: 0; }
+  .img-x { position: absolute; top: -4px; right: -4px; width: 15px; height: 15px; border-radius: 50%; background: #303236; border: 1px solid #393b40; color: #dfe1e5; font-size: 9px; line-height: 13px; text-align: center; }
+  .img-thumb-sm { width: 56px; height: 56px; border-radius: 6px; overflow: hidden; position: relative; border: 1px solid #393b40; flex: none; }
+  .img-thumb-sm .img-photo { width: 100%; height: 100%; border-radius: 0; }
+  .img-file { font-size: 10px; color: #a6a8ad; align-self: center; }
+  .img-input { padding: 7px 10px 2px; font-size: 11px; color: #8b8d93; }
+  .img-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 7px; }
+  .img-hint { font-size: 10px; color: #8b8d93; }
+  .img-right { display: flex; align-items: center; gap: 7px; }
+  .img-ring { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #6c9ef8; border-right-color: #393b40; }
+  .img-model { font-size: 10.5px; color: #a6a8ad; }
+  .img-send { width: 20px; height: 20px; border-radius: 5px; background: #335fba; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 11px; }
+  .img-dockline { border-top: 1px solid #393b40; padding-top: 9px; }
+  .img-note { padding: 10px 14px 12px; border-top: 1px solid #393b40; }
+  .img-note h3 { font-size: 13px; color: #dfe1e5; margin: 0 0 3px; }
+  .img-note p { font-size: 11.5px; color: #a6a8ad; margin: 0; line-height: 1.5; }
+  .img-sep { height: 1px; background: #393b40; }
+</style>
+
+<div class="imgrid">
+  <div class="imgcard" data-choice="f1" onclick="toggleSelect(this)">
+    <div class="img-stage">
+      <div class="img-label">发出去之后</div>
+      <div class="img-feed">
+        <div class="img-line">看下这个报错</div>
+        <div class="img-bubble-row">
+          <div class="img-bubble col">
+            <div class="img-photo" style="width: 210px; height: 118px;"><span>截图 1920×1080</span></div>
+            <div>看下这个报错，是什么原因</div>
+          </div>
+        </div>
+      </div>
+      <div class="img-sep"></div>
+      <div class="img-label">输入框里</div>
+      <div class="img-box">
+        <div class="img-attach">
+          <div class="img-thumb"><div class="img-photo"><span>1920×1080</span></div><div class="img-x">×</div></div>
+        </div>
+        <div class="img-input">看下这个报错，是什么原因</div>
+        <div class="img-row">
+          <span class="img-hint">Enter 发送 · 可粘贴图片</span>
+          <span class="img-right"><span class="img-ring"></span><span class="img-model">claude-sonnet-4.5</span><span class="img-send">↑</span></span>
+        </div>
+      </div>
+    </div>
+    <div class="img-note">
+      <h3>F1 · 大缩略图（80px）</h3>
+      <p>输入框内文字上方一行方图；发出去后图在上、文字在下，图最宽 210px，点开看大图。</p>
+    </div>
+  </div>
+
+  <div class="imgcard" data-choice="f2" onclick="toggleSelect(this)">
+    <div class="img-stage">
+      <div class="img-label">发出去之后</div>
+      <div class="img-feed">
+        <div class="img-line">看下这个报错</div>
+        <div class="img-bubble-row">
+          <div class="img-bubble row">
+            <div class="img-thumb-sm" style="width: 96px; height: 96px;"><div class="img-photo"><span>1920×1080</span></div></div>
+            <div style="max-width: 130px;">看下这个报错，是什么原因</div>
+          </div>
+        </div>
+      </div>
+      <div class="img-sep"></div>
+      <div class="img-label">输入框里</div>
+      <div class="img-box">
+        <div class="img-input">看下这个报错，是什么原因</div>
+        <div class="img-attach" style="padding: 0 8px 4px;">
+          <div class="img-thumb-sm"><div class="img-photo"><span>1920</span></div><div class="img-x">×</div></div>
+          <div class="img-file">截图-2026-12-03<br>WEBP · 118 KB</div>
+        </div>
+        <div class="img-row">
+          <span class="img-hint">Enter 发送 · 可粘贴图片</span>
+          <span class="img-right"><span class="img-ring"></span><span class="img-model">claude-sonnet-4.5</span><span class="img-send">↑</span></span>
+        </div>
+      </div>
+    </div>
+    <div class="img-note">
+      <h3>F2 · 小缩略图 + 文件信息</h3>
+      <p>56px 小图配文件名和大小；气泡里图在文字左边。更省地方，图更小。</p>
+    </div>
+  </div>
+
+  <div class="imgcard" data-choice="f3" onclick="toggleSelect(this)">
+    <div class="img-stage">
+      <div class="img-label">发出去之后</div>
+      <div class="img-feed">
+        <div class="img-line">看下这个报错</div>
+        <div class="img-bubble-row">
+          <div class="img-bubble col">
+            <div>看下这个报错，是什么原因</div>
+            <div class="img-photo" style="width: 210px; height: 118px;"><span>截图 1920×1080</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="img-sep"></div>
+      <div class="img-label">输入框里</div>
+      <div class="img-dockline">
+        <div class="img-attach" style="padding: 0 0 8px;">
+          <div class="img-thumb"><div class="img-photo"><span>1920×1080</span></div><div class="img-x">×</div></div>
+        </div>
+        <div class="img-box">
+          <div class="img-input">看下这个报错，是什么原因</div>
+          <div class="img-row">
+            <span class="img-hint">Enter 发送 · 可粘贴图片</span>
+            <span class="img-right"><span class="img-ring"></span><span class="img-model">claude-sonnet-4.5</span><span class="img-send">↑</span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="img-note">
+      <h3>F3 · 缩略图在输入框外</h3>
+      <p>缩略图挂在输入框上沿之外，气泡里图在文字下方。输入框本身不变形。</p>
+    </div>
+  </div>
+</div>
+
+<div class="section" style="margin-top: 1.5rem;">
+  <div class="label">我打算这样定，你不同意就说</div>
+  <p class="subtitle" style="margin-bottom: 0;">
+    粘贴、拖进来、点回形针选文件三个入口；一条消息最多 4 张；只收 png / jpeg / webp / gif；
+    发送前在浏览器里把图压到长边 1536 的 WebP（约 100–200KB），模型和历史都用这张压缩图；
+    当前模型不支持图片时回形针置灰并说明原因。
+  </p>
+</div>

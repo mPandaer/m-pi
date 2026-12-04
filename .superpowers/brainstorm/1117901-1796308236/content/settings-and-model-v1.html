@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>设置页结构 + 模型选择器：原型</title>
+<style>
+  :root {
+    --canvas:#1e1f22; --sidebar:#2b2d30; --border:#393b40; --text:#bcbec4; --surface:#25262a;
+    --raised:#303236; --muted:#a6a8ad; --strong:#dfe1e5; --hover:#34363a; --selected:#2e436e;
+    --focus:#6c9ef8; --action:#335fba; --warn:#d9a13b; --danger:#e06c60;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; padding:26px 18px 70px; background:#16171a; color:var(--text);
+    font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-text-size-adjust:100%;
+  }
+  .page { max-width:1240px; margin:0 auto; }
+  h2 { margin:0 0 6px; font-size:21px; color:var(--strong); }
+  h2.part { margin-top:38px; }
+  .subtitle { margin:0 0 22px; font-size:13.5px; color:var(--muted); }
+  .row { display:flex; gap:20px; flex-wrap:wrap; align-items:flex-start; }
+  .col { flex:1 1 330px; min-width:290px; }
+  .head { display:flex; align-items:baseline; gap:8px; margin-bottom:9px; }
+  .badge { width:20px; height:20px; flex:none; border-radius:6px; background:#2e436e; color:#eaf0ff;
+           font-size:12px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; }
+  .head h3 { margin:0; font-size:14px; color:var(--strong); font-weight:600; }
+  .head span { font-size:12px; color:var(--muted); }
+
+  .phone {
+    width:100%; max-width:360px; height:620px; margin:0 auto; display:flex; flex-direction:column;
+    position:relative; background:var(--canvas); border:1px solid #404347; border-radius:26px;
+    overflow:hidden; box-shadow:0 18px 44px rgba(0,0,0,.5);
+  }
+  .status-bar { display:flex; justify-content:space-between; padding:7px 16px 3px; font-size:11px; color:var(--muted); flex:none; }
+  .header { display:flex; align-items:center; gap:9px; padding:7px 12px 9px; border-bottom:1px solid var(--border); flex:none; }
+  .header h1 { margin:0; font-size:14px; font-weight:600; color:var(--strong); flex:1; min-width:0;
+               overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .header .spacer { flex:1; }
+  .back { display:inline-flex; align-items:center; gap:4px; font-size:14px; color:var(--focus);
+          background:none; border:none; padding:4px 2px; font-family:inherit; cursor:pointer; }
+  .icon-btn { width:34px; height:32px; display:inline-flex; align-items:center; justify-content:center;
+              border:1px solid var(--border); border-radius:8px; color:var(--muted); font-size:15px;
+              background:transparent; flex:none; cursor:pointer; font-family:inherit; }
+  .body { flex:1; min-height:0; overflow-y:auto; }
+  .body::-webkit-scrollbar { width:0; }
+
+  /* 设置列表 */
+  .group-label { padding:16px 18px 6px; font-size:11.5px; color:var(--muted); }
+  .group { background:var(--surface); border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
+  .item {
+    display:flex; align-items:center; gap:10px; width:100%; text-align:left;
+    padding:14px 16px; font:inherit; font-size:15px; color:var(--strong);
+    background:none; border:none; cursor:pointer;
+  }
+  .item + .item { border-top:1px solid var(--border); }
+  .item:hover { background:var(--hover); }
+  .item .ico { flex:none; width:22px; text-align:center; color:var(--muted); }
+  .item .label { flex:1; min-width:0; }
+  .item .value { flex:none; font-size:12.5px; color:var(--muted); }
+  .item .chev { flex:none; color:#6a6d74; font-size:13px; }
+  .item.danger { color:var(--danger); }
+  .foot-note { padding:14px 18px 24px; font-size:11.5px; color:#6a6d74; line-height:1.7; }
+
+  /* 嵌入的 magpie */
+  .embed-head { display:flex; align-items:center; gap:8px; padding:9px 12px; border-bottom:1px solid var(--border); flex:none; }
+  .embed-head .t { font-size:13px; font-weight:600; color:var(--strong); }
+  .dot { width:8px; height:8px; border-radius:50%; background:var(--focus); flex:none; }
+  .embed-body { flex:1; min-height:0; background:var(--sidebar); padding:12px; overflow:auto; }
+  .embed-card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:10px; font-size:13px; }
+  .embed-card b { color:var(--strong); font-weight:600; }
+  .embed-card small { display:block; color:var(--muted); font-size:11.5px; margin-top:3px; }
+  .embed-tip { padding:9px 12px; background:var(--surface); border-bottom:1px solid var(--border);
+               font-size:11.5px; color:var(--muted); flex:none; }
+
+  /* 模型 sheet */
+  .backdrop { position:absolute; inset:0; background:rgba(0,0,0,.55); z-index:20; }
+  .sheet {
+    position:absolute; left:0; right:0; bottom:0; z-index:22; background:var(--surface);
+    border-top:1px solid var(--border); border-radius:16px 16px 0 0;
+    display:flex; flex-direction:column; max-height:88%;
+  }
+  .grabber { width:36px; height:4px; border-radius:999px; background:#55585e; margin:7px auto 3px; flex:none; }
+  .sheet-title { padding:6px 16px 8px; font-size:13px; font-weight:600; color:var(--strong); flex:none; }
+  .sheet-scroll { min-height:0; overflow-y:auto; }
+  .sheet-scroll::-webkit-scrollbar { width:0; }
+
+  .opt-row {
+    display:flex; align-items:center; gap:10px; width:100%; text-align:left;
+    padding:14px 16px; font:inherit; font-size:15px; color:var(--strong); background:none; border:none; cursor:pointer;
+  }
+  .opt-row + .opt-row { border-top:1px solid var(--border); }
+  .opt-row:hover { background:var(--hover); }
+  .opt-row .k { flex:none; color:var(--muted); font-size:14px; }
+  .opt-row .v { margin-left:auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+                font-size:13px; color:var(--text); }
+  .opt-row .chev { flex:none; color:#6a6d74; }
+
+  .sub-head { display:flex; align-items:center; gap:8px; padding:6px 10px 8px; border-bottom:1px solid var(--border); flex:none; }
+  .search {
+    flex:1; display:flex; align-items:center; gap:7px; background:var(--canvas); border:1px solid var(--border);
+    border-radius:9px; padding:7px 10px; font-size:13.5px; color:#6a6d74;
+  }
+  .m-item { display:flex; align-items:center; gap:9px; width:100%; text-align:left; padding:12px 16px;
+            font:inherit; background:none; border:none; cursor:pointer; color:var(--text); font-size:14px; }
+  .m-item:hover { background:var(--hover); }
+  .m-item .check { flex:none; width:14px; color:var(--focus); font-size:12px; }
+  .m-item .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--strong); }
+  .m-item .prov { flex:none; font-size:11px; color:var(--muted); }
+  .m-item.cur .name { color:var(--focus); }
+  .m-sec { padding:12px 16px 5px; font-size:11px; color:var(--muted); }
+
+  .seg { display:flex; gap:4px; padding:8px 12px 10px; flex:none; }
+  .seg button {
+    flex:1; font:inherit; font-size:13px; padding:8px 6px; cursor:pointer;
+    background:var(--canvas); color:var(--muted); border:1px solid var(--border); border-radius:8px;
+  }
+  .seg button[aria-pressed="true"] { background:#2e436e; color:#eaf0ff; border-color:#3f5c93; }
+
+  .chips { display:flex; gap:7px; padding:4px 16px 12px; flex-wrap:wrap; border-bottom:1px solid var(--border); }
+  .chip { font-size:12.5px; padding:6px 12px; border-radius:999px; border:1px solid var(--border);
+          color:var(--text); background:var(--canvas); cursor:pointer; }
+  .chip[aria-pressed="true"] { background:#2e436e; border-color:#3f5c93; color:#eaf0ff; }
+
+  .default-box { border-top:1px solid var(--border); padding:10px 16px 16px; font-size:12px; color:var(--muted); flex:none; }
+  .default-box .line { display:flex; align-items:center; gap:8px; margin-top:6px; }
+  .mini { font:inherit; font-size:12.5px; padding:6px 10px; border-radius:8px; border:1px solid var(--border);
+          background:var(--canvas); color:var(--strong); cursor:pointer; }
+
+  .caption { margin:10px 4px 0; font-size:12.5px; color:var(--muted); line-height:1.6; }
+  .caption b { color:var(--strong); font-weight:600; }
+  .hint { text-align:center; font-size:12.5px; color:var(--muted); margin-top:26px; }
+  @media (max-width:700px){ body{padding:18px 10px 40px} .phone{height:600px} }
+</style>
+</head>
+<body>
+<div class="page">
+  <h2>设置页结构</h2>
+  <p class="subtitle">现在设置页只有一项（直接就是 magpie 页面）。两种做法。</p>
+
+  <div class="row">
+    <!-- 设置 A -->
+    <div class="col">
+      <div class="head"><span class="badge">A</span><h3>分组列表 → 进入供应商页</h3><span>可扩展</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header"><button class="back">← 会话</button><h1 style="text-align:center">设置</h1><span style="width:44px"></span></div>
+        <div class="body">
+          <div class="group-label">模型</div>
+          <div class="group">
+            <button class="item"><span class="ico">◈</span><span class="label">模型与供应商</span><span class="value">magpie 在线</span><span class="chev">›</span></button>
+            <button class="item"><span class="ico">◔</span><span class="label">新会话默认模型</span><span class="value">claude-sonnet-4.5</span><span class="chev">›</span></button>
+          </div>
+          <div class="group-label">账号</div>
+          <div class="group">
+            <button class="item danger"><span class="ico">⎋</span><span class="label">退出登录</span></button>
+          </div>
+          <div class="group-label">关于</div>
+          <div class="group">
+            <button class="item"><span class="ico">ⓘ</span><span class="label">版本</span><span class="value">v1.2.0</span></button>
+          </div>
+          <p class="foot-note">单用户、单口令。“退出登录”现在两端都没有入口，这里补上。</p>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：以后加设置项（外观、行为）不用改结构；退出登录终于有入口。<br><b>代价</b>：进 magpie 多一层。</p>
+    </div>
+
+    <!-- 设置 B -->
+    <div class="col">
+      <div class="head"><span class="badge">B</span><h3>直接进供应商页</h3><span>现状</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header"><button class="back">← 会话</button><span class="spacer"></span><h1 style="flex:none;font-size:14px">设置</h1><span class="spacer"></span><span style="width:34px"></span></div>
+        <div class="embed-head">
+          <span class="t">模型与供应商</span>
+          <span class="dot"></span>
+          <span style="font-size:11px;color:var(--muted)">magpie 0.9.2</span>
+          <span style="margin-left:auto;display:flex;gap:10px;color:var(--muted);font-size:14px">⟳ ⤢</span>
+        </div>
+        <div class="embed-tip">从别的电脑登录订阅时，授权后浏览器会停在打不开的 localhost 地址，这是正常的——复制那条完整地址，粘回 magpie 的「Callback URL」框。</div>
+        <div class="embed-body">
+          <div class="embed-card"><b>Anthropic</b><small>anthropic · api key 已配置</small></div>
+          <div class="embed-card"><b>OpenRouter</b><small>openrouter · 12 个模型</small></div>
+          <div class="embed-card"><b>本地 Ollama</b><small>localhost:11434 · 3 个模型</small></div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：少一层，和现在的行为一致。<br><b>代价</b>：没有地方放“退出登录”“版本”这类项，将来加就要改结构。</p>
+    </div>
+  </div>
+
+  <h2 class="part">模型选择器</h2>
+  <p class="subtitle">三种排法。都能点：A 点「模型」看二级替换与返回，B 切分段，C 直接滚。</p>
+
+  <div class="row">
+    <!-- 模型 A -->
+    <div class="col">
+      <div class="head"><span class="badge">A</span><h3>两级替换 + 返回</h3><span>一次只露一层</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header"><button class="icon-btn">☰</button><h1>加一个导出按钮</h1><button class="icon-btn">⋯</button></div>
+        <div class="body" style="opacity:.35">
+          <div style="padding:14px">
+            <div style="margin-left:auto;width:fit-content;max-width:86%;background:#2f3a54;border:1px solid #3d4a69;border-radius:14px;padding:8px 12px;font-size:14px;color:var(--strong)">帮我加个导出按钮</div>
+          </div>
+        </div>
+        <div class="backdrop"></div>
+        <div class="sheet" style="max-height:78%">
+          <div class="grabber"></div>
+          <div id="a-main">
+            <div class="sheet-title">模型与思考强度</div>
+            <div class="sheet-scroll">
+              <button class="opt-row" onclick="showPanel('a-model')"><span class="k">模型</span><span class="v">claude-sonnet-4.5</span><span class="chev">›</span></button>
+              <button class="opt-row" onclick="showPanel('a-think')"><span class="k">思考强度</span><span class="v">high</span><span class="chev">›</span></button>
+            </div>
+          </div>
+          <div id="a-model" style="display:none">
+            <div class="sub-head"><button class="back" onclick="showPanel('a-main')">‹ 模型</button></div>
+            <div class="sub-head" style="border-bottom:none;padding-bottom:2px"><div class="search">⌕ 搜索模型</div></div>
+            <div class="sheet-scroll">
+              <div class="m-sec">Anthropic</div>
+              <button class="m-item cur"><span class="check">✓</span><span class="name">claude-sonnet-4.5</span><span class="prov">anthropic</span></button>
+              <button class="m-item"><span class="check"></span><span class="name">claude-opus-4.1</span><span class="prov">anthropic</span></button>
+              <div class="m-sec">OpenRouter</div>
+              <button class="m-item"><span class="check"></span><span class="name">gpt-5.1-codex</span><span class="prov">openrouter</span></button>
+              <button class="m-item"><span class="check"></span><span class="name">gemini-3-pro</span><span class="prov">openrouter</span></button>
+            </div>
+          </div>
+          <div id="a-think" style="display:none">
+            <div class="sub-head"><button class="back" onclick="showPanel('a-main')">‹ 思考强度</button></div>
+            <div class="sheet-scroll">
+              <button class="m-item"><span class="check"></span><span class="name">off</span></button>
+              <button class="m-item"><span class="check"></span><span class="name">low</span></button>
+              <button class="m-item"><span class="check"></span><span class="name">medium</span></button>
+              <button class="m-item cur"><span class="check">✓</span><span class="name">high</span></button>
+            </div>
+          </div>
+          <div class="default-box">新会话默认：claude-sonnet-4.5 · high
+            <div class="line"><button class="mini">设为默认</button><button class="mini">跟随 pi</button></div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：一层只有一个任务，屏幕小也不挤；返回路径明确。<br><b>代价</b>：换模型 + 调思考强度要来回走两趟。</p>
+    </div>
+
+    <!-- 模型 B -->
+    <div class="col">
+      <div class="head"><span class="badge">B</span><h3>分段切换</h3><span>顶部两个标签</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header"><button class="icon-btn">☰</button><h1>加一个导出按钮</h1><button class="icon-btn">⋯</button></div>
+        <div class="body" style="opacity:.35">
+          <div style="padding:14px">
+            <div style="margin-left:auto;width:fit-content;max-width:86%;background:#2f3a54;border:1px solid #3d4a69;border-radius:14px;padding:8px 12px;font-size:14px;color:var(--strong)">帮我加个导出按钮</div>
+          </div>
+        </div>
+        <div class="backdrop"></div>
+        <div class="sheet" style="max-height:82%">
+          <div class="grabber"></div>
+          <div class="seg">
+            <button aria-pressed="true" onclick="segPick(this,'b-model','b-think')">模型</button>
+            <button aria-pressed="false" onclick="segPick(this,'b-think','b-model')">思考强度</button>
+          </div>
+          <div id="b-model">
+            <div class="sub-head" style="border-bottom:none;padding-top:0"><div class="search">⌕ 搜索模型</div></div>
+            <div class="sheet-scroll">
+              <div class="m-sec">Anthropic</div>
+              <button class="m-item cur"><span class="check">✓</span><span class="name">claude-sonnet-4.5</span><span class="prov">anthropic</span></button>
+              <button class="m-item"><span class="check"></span><span class="name">claude-opus-4.1</span><span class="prov">anthropic</span></button>
+              <div class="m-sec">OpenRouter</div>
+              <button class="m-item"><span class="check"></span><span class="name">gpt-5.1-codex</span><span class="prov">openrouter</span></button>
+              <button class="m-item"><span class="check"></span><span class="name">gemini-3-pro</span><span class="prov">openrouter</span></button>
+            </div>
+          </div>
+          <div id="b-think" style="display:none">
+            <div class="sheet-scroll">
+              <div class="m-sec">当前模型支持 off / low / medium / high</div>
+              <button class="m-item"><span class="check"></span><span class="name">off</span></button>
+              <button class="m-item"><span class="check"></span><span class="name">low</span></button>
+              <button class="m-item"><span class="check"></span><span class="name">medium</span></button>
+              <button class="m-item cur"><span class="check">✓</span><span class="name">high</span></button>
+            </div>
+          </div>
+          <div class="default-box">新会话默认：claude-sonnet-4.5 · high
+            <div class="line"><button class="mini">设为默认</button><button class="mini">跟随 pi</button></div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：模型和思考强度各一键就到位，切换成本最低。<br><b>代价</b>：顶部分段永久占一行；两个列表同高，思考强度只有 4 项时下面会空一块。</p>
+    </div>
+
+    <!-- 模型 C -->
+    <div class="col">
+      <div class="head"><span class="badge">C</span><h3>单页滚动</h3><span>思考强度做成 chips</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header"><button class="icon-btn">☰</button><h1>加一个导出按钮</h1><button class="icon-btn">⋯</button></div>
+        <div class="body" style="opacity:.35">
+          <div style="padding:14px">
+            <div style="margin-left:auto;width:fit-content;max-width:86%;background:#2f3a54;border:1px solid #3d4a69;border-radius:14px;padding:8px 12px;font-size:14px;color:var(--strong)">帮我加个导出按钮</div>
+          </div>
+        </div>
+        <div class="backdrop"></div>
+        <div class="sheet" style="max-height:82%">
+          <div class="grabber"></div>
+          <div class="sheet-title">模型与思考强度</div>
+          <div class="chips">
+            <button class="chip">off</button><button class="chip">low</button>
+            <button class="chip">medium</button><button class="chip" aria-pressed="true">high</button>
+          </div>
+          <div class="sub-head" style="border-bottom:none;padding-top:10px"><div class="search">⌕ 搜索模型</div></div>
+          <div class="sheet-scroll">
+            <div class="m-sec">Anthropic</div>
+            <button class="m-item cur"><span class="check">✓</span><span class="name">claude-sonnet-4.5</span><span class="prov">anthropic</span></button>
+            <button class="m-item"><span class="check"></span><span class="name">claude-opus-4.1</span><span class="prov">anthropic</span></button>
+            <div class="m-sec">OpenRouter</div>
+            <button class="m-item"><span class="check"></span><span class="name">gpt-5.1-codex</span><span class="prov">openrouter</span></button>
+            <button class="m-item"><span class="check"></span><span class="name">gemini-3-pro</span><span class="prov">openrouter</span></button>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>好处</b>：一屏同时看到模型和思考强度；思考强度只有几个值，chips 比列表省地方。<br><b>代价</b>：chips 行挤压下方列表；模型多时两件事混在一屏，注意力分散。</p>
+    </div>
+  </div>
+
+  <p class="hint">设置页选 A/B，模型选择器选 A/B/C。也可以混搭。</p>
+</div>
+
+<script>
+  function showPanel(id) {
+    for (const panel of ['a-main', 'a-model', 'a-think']) {
+      document.getElementById(panel).style.display = panel === id ? '' : 'none';
+    }
+  }
+  function segPick(button, showId, hideId) {
+    for (const b of button.parentElement.querySelectorAll('button')) {
+      b.setAttribute('aria-pressed', String(b === button));
+    }
+    document.getElementById(showId).style.display = '';
+    document.getElementById(hideId).style.display = 'none';
+  }
+  for (const chip of document.querySelectorAll('.chip')) {
+    chip.addEventListener('click', () => {
+      for (const other of chip.parentElement.querySelectorAll('.chip')) {
+        other.setAttribute('aria-pressed', String(other === chip));
+      }
+    });
+  }
+</script>
+</body>
+</html>

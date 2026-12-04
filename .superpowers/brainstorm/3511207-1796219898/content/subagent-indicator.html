@@ -1,0 +1,215 @@
+<style>
+  .sa-wrap { --canvas:#1e1f22; --sidebar:#2b2d30; --border:#393b40; --text:#bcbec4; --surface:#25262a;
+    --raised:#303236; --muted:#a6a8ad; --strong:#dfe1e5; --bubble:#2f3a54; --bubble-border:#3d4a69;
+    --focus:#6c9ef8; --action:#335fba; }
+
+  .sa-mock { background: var(--canvas); border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+    color: var(--text); font-size: 14px; line-height: 1.55; font-family: ui-sans-serif, system-ui, "Segoe UI", sans-serif; }
+  .sa-head { display:flex; align-items:center; gap:8px; padding:8px 14px; background: var(--sidebar);
+    border-bottom:1px solid var(--border); font-size:12px; color: var(--muted); }
+  .sa-head b { color: var(--strong); font-weight:600; font-size:12.5px; }
+  .sa-dot-section { width:5px; height:5px; border-radius:50%; background:#3d6b45; margin-left:auto; }
+  .sa-head .sa-meta { margin-left:8px; }
+
+  .sa-feed { padding: 14px 16px 6px; display:flex; flex-direction:column; gap:12px; }
+  .sa-user { margin-left:auto; max-width:78%; background: var(--bubble); border:1px solid var(--bubble-border);
+    border-radius:12px; padding:8px 12px; color:#e6e9f4; font-size:13.5px; }
+  .sa-assistant { max-width:88%; font-size:13.5px; }
+  .sa-process { display:flex; align-items:center; gap:8px; border:1px solid var(--border); background: var(--surface);
+    border-radius:8px; padding:5px 12px; font-size:12px; color: var(--muted); width:fit-content; }
+  .sa-process .sa-chev { color: var(--muted); font-size:9px; }
+  .sa-process strong { color: var(--strong); font-weight:600; }
+
+  /* ↓ 新增的这条提示所在的位置：输入区上方的边界内 */
+  .sa-footer { border-top:1px solid var(--border); background: var(--canvas); padding: 10px 16px 12px; }
+  .sa-col { max-width: 640px; margin: 0 auto; }
+
+  .sa-bar { display:flex; align-items:center; gap:8px; padding: 2px 2px 8px; font-size:12px; color: var(--muted); min-width:0; }
+  .sa-bar .sa-pulse { width:6px; height:6px; border-radius:50%; background: var(--focus); flex:none;
+    box-shadow: 0 0 0 0 rgba(108,158,248,.55); animation: sa-pulse 2s ease-out infinite; }
+  @keyframes sa-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(108,158,248,.45); }
+    70% { box-shadow: 0 0 0 6px rgba(108,158,248,0); }
+    100% { box-shadow: 0 0 0 0 rgba(108,158,248,0); }
+  }
+  .sa-bar b { color: var(--strong); font-weight:500; }
+  .sa-names { color: var(--strong); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .sa-names .sep { color:#6b6d73; padding: 0 5px; }
+  .sa-more { color: var(--muted); }
+
+  .sa-composer { border:1px solid var(--border); background: var(--surface); border-radius:8px; }
+  .sa-input { padding: 9px 12px; font-size:13.5px; color:#6f7176; }
+  .sa-composer-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding: 0 8px 8px; }
+  .sa-hint { font-size:11.5px; color: var(--muted); }
+  .sa-tools { display:flex; align-items:center; gap:8px; }
+  .sa-ring { width:14px; height:14px; border-radius:50%; border:2px solid var(--focus); border-right-color:#3a3c41;
+    border-bottom-color:#3a3c41; opacity:.9; }
+  .sa-model { font-size:11.5px; color:#8b8d93; }
+  .sa-send { width:26px; height:26px; border-radius:6px; background:#3a3c41; color:#aeb0b6; display:grid;
+    place-items:center; font-size:13px; }
+
+  .sa-chip-row { display:flex; align-items:center; gap:6px; min-width:0; }
+  .sa-chip { border:1px solid var(--border); background: var(--raised); border-radius:999px; padding:1px 9px;
+    font-size:11.5px; color: var(--strong); white-space:nowrap; }
+  .sa-chip.sa-count { border-color:#3b4a6b; background:#2b3448; color:#c3d0ea; }
+
+  .sa-collapse-btn { display:flex; align-items:center; gap:7px; background:none; border:0; padding:2px 2px 8px;
+    color: var(--muted); font-size:12px; cursor:pointer; font-family:inherit; }
+  .sa-collapse-btn:hover { color: var(--strong); }
+  .sa-tri { font-size:9px; display:inline-block; transition: transform .16s ease; }
+  .sa-expanded .sa-tri { transform: rotate(90deg); }
+  .sa-list { display:none; padding: 0 0 8px 14px; }
+  .sa-expanded .sa-list { display:block; }
+  .sa-list-row { display:flex; align-items:center; gap:7px; font-size:12px; color: var(--text); padding:2px 0; }
+  .sa-list-row .sa-pulse { width:5px; height:5px; }
+
+  .sa-mobile { width: 330px; }
+  .sa-mobile .sa-feed { padding: 12px; }
+  .sa-mobile .sa-footer { padding: 8px 12px 10px; }
+  .sa-mobile .sa-hint { display:none; }
+
+  .sa-case { margin-top: 6px; }
+  .sa-case .label { color: var(--muted); font-size:11px; text-transform:none; letter-spacing:0; }
+  .sa-note { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+  .sa-side { display:flex; gap:18px; align-items:flex-start; flex-wrap:wrap; }
+</style>
+
+<div class="sa-wrap">
+  <h2>子代理运行提示：三种形态</h2>
+  <p class="subtitle">位置固定在输入区上方（对话框上面）。0 个子代理时整条隐藏；下面是真实配色和尺寸（IDEA Dark 主题）。</p>
+
+  <div class="section">
+    <div class="label">A · 单行 + 名字</div>
+    <div class="sa-mock">
+      <div class="sa-head"><b>m-pi 设计评审</b><span class="sa-meta">· 子代理运行提示在输入框正上方</span><span class="sa-dot-section"></span></div>
+      <div class="sa-feed">
+        <div class="sa-user">把这个功能的验收梳理一下，顺便看看有没有遗漏的边界。</div>
+        <div class="sa-assistant">我先并行让两个子代理分头看验收清单和边界条件。</div>
+        <div class="sa-process"><span class="sa-chev">▶</span><strong>执行过程</strong>· 2 次工具调用</div>
+      </div>
+      <div class="sa-footer">
+        <div class="sa-col">
+          <div class="sa-bar">
+            <span class="sa-pulse"></span><b>2 个子代理运行中</b>
+            <span class="sa-names"><span class="sep">·</span>explorer<span class="sep">·</span>reviewer</span>
+          </div>
+          <div class="sa-composer">
+            <div class="sa-input">输入消息…</div>
+            <div class="sa-composer-row">
+              <span class="sa-hint">Enter 发送 · Shift+Enter 换行</span>
+              <div class="sa-tools"><span class="sa-ring"></span><span class="sa-model">claude-sonnet-4.5</span><span class="sa-send">↑</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="sa-case">
+      <div class="label">名字多时（第 4 个开始折叠成 +N）</div>
+      <div class="sa-bar" style="padding:6px 2px 0">
+        <span class="sa-pulse"></span><b>4 个子代理运行中</b>
+        <span class="sa-names"><span class="sep">·</span>explorer<span class="sep">·</span>reviewer<span class="sep">·</span>builder<span class="sa-more"> · +1</span></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="label">B · 名字做成 chips</div>
+    <div class="sa-mock">
+      <div class="sa-head"><b>m-pi 设计评审</b><span class="sa-dot-section"></span></div>
+      <div class="sa-feed">
+        <div class="sa-user">把这个功能的验收梳理一下，顺便看看有没有遗漏的边界。</div>
+        <div class="sa-assistant">我先并行让两个子代理分头看验收清单和边界条件。</div>
+        <div class="sa-process"><span class="sa-chev">▶</span><strong>执行过程</strong>· 2 次工具调用</div>
+      </div>
+      <div class="sa-footer">
+        <div class="sa-col">
+          <div class="sa-bar">
+            <span class="sa-chip sa-count">● 2 个运行中</span>
+            <div class="sa-chip-row"><span class="sa-chip">explorer</span><span class="sa-chip">reviewer</span></div>
+          </div>
+          <div class="sa-composer">
+            <div class="sa-input">输入消息…</div>
+            <div class="sa-composer-row">
+              <span class="sa-hint">Enter 发送 · Shift+Enter 换行</span>
+              <div class="sa-tools"><span class="sa-ring"></span><span class="sa-model">claude-sonnet-4.5</span><span class="sa-send">↑</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="label">C · 可折叠（默认只显示数量，点开才是名字）</div>
+    <div class="sa-mock">
+      <div class="sa-head"><b>m-pi 设计评审</b><span class="sa-dot-section"></span></div>
+      <div class="sa-feed">
+        <div class="sa-user">把这个功能的验收梳理一下，顺便看看有没有遗漏的边界。</div>
+        <div class="sa-assistant">我先并行让两个子代理分头看验收清单和边界条件。</div>
+        <div class="sa-process"><span class="sa-chev">▶</span><strong>执行过程</strong>· 2 次工具调用</div>
+      </div>
+      <div class="sa-footer">
+        <div class="sa-col">
+          <div id="sa-c" class="sa-mock-collapse">
+            <button class="sa-collapse-btn" onclick="document.getElementById('sa-c').classList.toggle('sa-expanded')">
+              <span class="sa-tri">▶</span><span class="sa-pulse"></span><b style="color:var(--strong);font-weight:500">2 个子代理运行中</b>
+            </button>
+            <div class="sa-list">
+              <div class="sa-list-row"><span class="sa-pulse"></span>explorer<span style="color:var(--muted)">· 验收清单</span></div>
+              <div class="sa-list-row"><span class="sa-pulse"></span>reviewer<span style="color:var(--muted)">· 边界条件</span></div>
+            </div>
+          </div>
+          <div class="sa-composer">
+            <div class="sa-input">输入消息…</div>
+            <div class="sa-composer-row">
+              <span class="sa-hint">Enter 发送 · Shift+Enter 换行</span>
+              <div class="sa-tools"><span class="sa-ring"></span><span class="sa-model">claude-sonnet-4.5</span><span class="sa-send">↑</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="sa-note">（点这一行可以看展开后的样子）</div>
+  </div>
+
+  <div class="section">
+    <div class="label">手机上 A 的样子（窄屏，名字过长时省略）</div>
+    <div class="sa-mock sa-mobile">
+      <div class="sa-head"><b>m-pi 设计评审</b><span class="sa-dot-section"></span></div>
+      <div class="sa-feed">
+        <div class="sa-user">把这个功能的验收梳理一下。</div>
+        <div class="sa-process"><span class="sa-chev">▶</span><strong>执行过程</strong>· 2 次工具调用</div>
+      </div>
+      <div class="sa-footer">
+        <div class="sa-bar">
+          <span class="sa-pulse"></span><b>2 个子代理运行中</b>
+          <span class="sa-names"><span class="sep">·</span>explorer<span class="sep">·</span>revie…</span>
+        </div>
+        <div class="sa-composer">
+          <div class="sa-input">输入消息…</div>
+          <div class="sa-composer-row">
+            <div class="sa-tools" style="margin-left:auto"><span class="sa-ring"></span><span class="sa-model">sonnet-4.5</span><span class="sa-send">↑</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section" style="margin-top:22px">
+    <div class="label">选一个</div>
+    <div class="options">
+      <div class="option" data-choice="a" onclick="toggleSelect(this)">
+        <div class="letter">A</div>
+        <div class="content"><h3>单行 + 名字</h3><p>一条细行：数量 + 名字，多时 +N；手机省略号。</p></div>
+      </div>
+      <div class="option" data-choice="b" onclick="toggleSelect(this)">
+        <div class="letter">B</div>
+        <div class="content"><h3>chips</h3><p>每个名字一个圆角块，眼睛更容易扫到。</p></div>
+      </div>
+      <div class="option" data-choice="c" onclick="toggleSelect(this)">
+        <div class="letter">C</div>
+        <div class="content"><h3>可折叠</h3><p>默认只有数量，点开才列名字。</p></div>
+      </div>
+    </div>
+  </div>
+</div>

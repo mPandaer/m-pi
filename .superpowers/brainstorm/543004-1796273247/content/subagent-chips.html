@@ -1,0 +1,144 @@
+<h2>子代理 chips 怎么摆？</h2>
+<p class="subtitle">问题：chips 现在紧贴着输入区上沿那条横线，看不出层次。四种摆法，点一个你更喜欢的。</p>
+
+<style>
+  .mpgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }
+  .mpcard { background: #25262a; border: 1px solid #393b40; border-radius: 12px; overflow: hidden; cursor: pointer; transition: border-color .15s ease; }
+  .mpcard:hover { border-color: #6c9ef8; }
+  .mpcard.selected { border-color: #6c9ef8; box-shadow: 0 0 0 1px #6c9ef8 inset; }
+  .mp-stage { background: #1e1f22; padding: 0; }
+  .mp-feed { padding: 12px 14px 10px; display: flex; flex-direction: column; gap: 7px; min-height: 92px; }
+  .mp-line { font-size: 11px; color: #bcbec4; line-height: 1.45; }
+  .mp-line.dim { color: #8b8d93; }
+  .mp-bubble-row { display: flex; justify-content: flex-end; }
+  .mp-bubble { background: #2f3a54; border: 1px solid #3d4a69; color: #dfe1e5; font-size: 11px; padding: 5px 8px; border-radius: 10px; max-width: 80%; line-height: 1.4; }
+  .mp-dock { background: #1e1f22; padding: 0 12px 12px; }
+  .mp-dock.line-above { border-top: 1px solid #393b40; }
+  .mp-chips { display: flex; align-items: center; gap: 6px; overflow: hidden; }
+  .mp-chip { flex: none; white-space: nowrap; border: 1px solid #393b40; background: #303236; border-radius: 999px; padding: 1px 8px; font-size: 10.5px; line-height: 17px; color: #bcbec4; }
+  .mp-chip.count { color: #dfe1e5; display: inline-flex; align-items: center; gap: 5px; }
+  .mp-dot { width: 5px; height: 5px; border-radius: 50%; background: #6c9ef8; }
+  .mp-box { border: 1px solid #393b40; background: #25262a; border-radius: 8px; }
+  .mp-input { padding: 9px 10px 2px; font-size: 11px; color: #8b8d93; }
+  .mp-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 7px; }
+  .mp-hint { font-size: 10px; color: #8b8d93; }
+  .mp-right { display: flex; align-items: center; gap: 7px; }
+  .mp-ring { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #6c9ef8; border-right-color: #393b40; }
+  .mp-model { font-size: 10.5px; color: #a6a8ad; }
+  .mp-send { width: 20px; height: 20px; border-radius: 5px; background: #335fba; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 11px; }
+  .mp-inline-chips { display: flex; align-items: center; gap: 6px; padding: 8px 8px 0; }
+  .mp-note { padding: 10px 14px 12px; border-top: 1px solid #393b40; }
+  .mp-note h3 { font-size: 13px; color: #dfe1e5; margin: 0 0 3px; }
+  .mp-note p { font-size: 11.5px; color: #a6a8ad; margin: 0; line-height: 1.5; }
+  .mp-tagline { position: relative; }
+  .mp-arrow { position: absolute; right: 8px; top: -1px; font-size: 9.5px; color: #e06c60; }
+</style>
+
+<div class="mpgrid">
+  <div class="mpcard" data-choice="a" onclick="toggleSelect(this)">
+    <div class="mp-stage">
+      <div class="mp-feed">
+        <div class="mp-line dim">正在执行 npm test…</div>
+        <div class="mp-bubble-row"><div class="mp-bubble">顺手把 patches 的合并逻辑也测一下</div></div>
+      </div>
+      <div class="mp-dock line-above mp-tagline">
+        <span class="mp-arrow">↑ 就是这条线</span>
+        <div class="mp-chips" style="padding: 0 0 8px;">
+          <span class="mp-chip count"><span class="mp-dot"></span>2 个运行中</span>
+          <span class="mp-chip">reviewer</span>
+          <span class="mp-chip">tester</span>
+        </div>
+        <div class="mp-box">
+          <div class="mp-input">输入消息…</div>
+          <div class="mp-row">
+            <span class="mp-hint">Enter 发送</span>
+            <span class="mp-right"><span class="mp-ring"></span><span class="mp-model">claude-sonnet-4.5</span><span class="mp-send">↑</span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="mp-note">
+      <h3>A · 现在这样</h3>
+      <p>chips 直接贴着横线，看起来像被线压住。</p>
+    </div>
+  </div>
+
+  <div class="mpcard" data-choice="b" onclick="toggleSelect(this)">
+    <div class="mp-stage">
+      <div class="mp-feed">
+        <div class="mp-line dim">正在执行 npm test…</div>
+        <div class="mp-bubble-row"><div class="mp-bubble">顺手把 patches 的合并逻辑也测一下</div></div>
+      </div>
+      <div class="mp-dock line-above">
+        <div class="mp-chips" style="padding: 11px 0 10px;">
+          <span class="mp-chip count"><span class="mp-dot"></span>2 个运行中</span>
+          <span class="mp-chip">reviewer</span>
+          <span class="mp-chip">tester</span>
+        </div>
+        <div class="mp-box">
+          <div class="mp-input">输入消息…</div>
+          <div class="mp-row">
+            <span class="mp-hint">Enter 发送</span>
+            <span class="mp-right"><span class="mp-ring"></span><span class="mp-model">claude-sonnet-4.5</span><span class="mp-send">↑</span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="mp-note">
+      <h3>B · 线还在，给 chips 留白</h3>
+      <p>chips 上方 11px、下方 10px，和输入框分开。改动最小。</p>
+    </div>
+  </div>
+
+  <div class="mpcard" data-choice="c" onclick="toggleSelect(this)">
+    <div class="mp-stage">
+      <div class="mp-feed">
+        <div class="mp-line dim">正在执行 npm test…</div>
+        <div class="mp-bubble-row"><div class="mp-bubble">顺手把 patches 的合并逻辑也测一下</div></div>
+      </div>
+      <div class="mp-dock">
+        <div class="mp-box">
+          <div class="mp-inline-chips">
+            <span class="mp-chip count"><span class="mp-dot"></span>2 个运行中</span>
+            <span class="mp-chip">reviewer</span>
+            <span class="mp-chip">tester</span>
+          </div>
+          <div class="mp-input">输入消息…</div>
+          <div class="mp-row">
+            <span class="mp-hint">Enter 发送</span>
+            <span class="mp-right"><span class="mp-ring"></span><span class="mp-model">claude-sonnet-4.5</span><span class="mp-send">↑</span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="mp-note">
+      <h3>C · 并进输入框卡片</h3>
+      <p>去掉那条线，chips 成为输入框内部的第一行。整块像一个面板。</p>
+    </div>
+  </div>
+
+  <div class="mpcard" data-choice="d" onclick="toggleSelect(this)">
+    <div class="mp-stage">
+      <div class="mp-feed">
+        <div class="mp-line dim">正在执行 npm test…</div>
+        <div class="mp-bubble-row"><div class="mp-bubble">顺手把 patches 的合并逻辑也测一下</div></div>
+      </div>
+      <div class="mp-dock line-above">
+        <div class="mp-chips" style="padding: 10px 0 9px;">
+          <span class="mp-chip count"><span class="mp-dot"></span>2 个运行中 · reviewer、tester ▾</span>
+        </div>
+        <div class="mp-box">
+          <div class="mp-input">输入消息…</div>
+          <div class="mp-row">
+            <span class="mp-hint">Enter 发送</span>
+            <span class="mp-right"><span class="mp-ring"></span><span class="mp-model">claude-sonnet-4.5</span><span class="mp-send">↑</span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="mp-note">
+      <h3>D · 收成一枚胶囊</h3>
+      <p>永远一个 chip，点开才展开名单。最安静，但要多一次点击。</p>
+    </div>
+  </div>
+</div>

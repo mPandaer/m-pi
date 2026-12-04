@@ -1,0 +1,212 @@
+<style>
+  .mp * { box-sizing: border-box; }
+  .mp { font-family: ui-sans-serif, system-ui, "Noto Sans SC", sans-serif; color: #e5e5e5; font-size: 11px; line-height: 1.4; }
+  .mp .scr { display: flex; height: 300px; background: #0a0a0a; border: 1px solid #262626; border-radius: 10px; overflow: hidden; }
+  .mp .sb { width: 96px; background: #0a0a0a; border-right: 1px solid #1f1f1f; padding: 8px 6px; flex: none; }
+  .mp .sb .ttl { font-size: 9px; color: #737373; letter-spacing: .04em; text-transform: uppercase; margin-bottom: 6px; }
+  .mp .sess { color: #a3a3a3; padding: 3px 5px; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mp .sess.on { background: #1f1f1f; color: #f5f5f5; }
+  .mp .pane { flex: 1; display: flex; flex-direction: column; min-width: 0; background: #0a0a0a; }
+  .mp .bar { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-bottom: 1px solid #1f1f1f; color: #a3a3a3; }
+  .mp .bar b { color: #f5f5f5; font-weight: 600; font-size: 11px; }
+  .mp .tabs { display: flex; gap: 2px; border-bottom: 1px solid #1f1f1f; padding: 0 10px; }
+  .mp .tab { padding: 7px 8px; color: #737373; border-bottom: 2px solid transparent; }
+  .mp .tab.on { color: #f5f5f5; border-bottom-color: #d4d4d4; }
+  .mp .body { flex: 1; overflow: hidden; display: flex; min-height: 0; }
+  .mp .rail { width: 92px; flex: none; border-right: 1px solid #1f1f1f; padding: 8px 6px; }
+  .mp .rail .it { padding: 5px 7px; border-radius: 5px; color: #a3a3a3; margin-bottom: 2px; }
+  .mp .rail .it.on { background: #1f1f1f; color: #f5f5f5; }
+  .mp .content { flex: 1; padding: 10px; overflow: hidden; min-width: 0; }
+  .mp .h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .mp .h span { color: #737373; }
+  .mp .btn { border: 1px solid #404040; border-radius: 6px; padding: 3px 7px; color: #e5e5e5; background: #171717; white-space: nowrap; }
+  .mp .btn.pri { background: #e5e5e5; color: #0a0a0a; border-color: #e5e5e5; font-weight: 600; }
+  .mp .card { border: 1px solid #262626; border-radius: 7px; padding: 7px 8px; margin-bottom: 6px; background: #0d0d0d; }
+  .mp .card .top { display: flex; align-items: center; gap: 6px; }
+  .mp .dot { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; flex: none; }
+  .mp .nm { color: #f5f5f5; font-weight: 600; }
+  .mp .sub { color: #737373; font-family: ui-monospace, monospace; font-size: 10px; }
+  .mp .tag { border: 1px solid #333; border-radius: 4px; padding: 0 4px; color: #a3a3a3; font-size: 9px; }
+  .mp .ghost { border: 1px dashed #333; border-radius: 7px; padding: 8px; text-align: center; color: #737373; }
+  .mp .dim { position: relative; }
+  .mp .dim::after { content: ""; position: absolute; inset: 0; background: rgba(0,0,0,.55); }
+  .mp .modalwrap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 2; padding: 10px; }
+  .mp .modal { width: 100%; max-width: 300px; height: 240px; background: #0f0f0f; border: 1px solid #333; border-radius: 9px; box-shadow: 0 12px 30px rgba(0,0,0,.6); display: flex; flex-direction: column; overflow: hidden; }
+  .mp .field { margin-bottom: 7px; }
+  .mp .field label { display: block; color: #a3a3a3; margin-bottom: 3px; }
+  .mp .inp { height: 20px; border: 1px solid #333; border-radius: 5px; background: #0a0a0a; color: #737373; padding: 0 6px; display: flex; align-items: center; font-family: ui-monospace, monospace; font-size: 10px; overflow: hidden; white-space: nowrap; }
+  .mp .segs { display: flex; border: 1px solid #333; border-radius: 5px; overflow: hidden; font-size: 10px; }
+  .mp .segs span { padding: 2px 6px; color: #737373; border-right: 1px solid #262626; }
+  .mp .segs span.on { background: #e5e5e5; color: #0a0a0a; font-weight: 600; }
+  .mp .segs span:last-child { border-right: 0; }
+  .mp .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .mp .chip { border: 1px solid #333; border-radius: 999px; padding: 1px 7px; color: #a3a3a3; font-size: 10px; }
+  .mp .chip.on { border-color: #525252; background: #1f1f1f; color: #f5f5f5; }
+  .mp .fold { color: #737373; margin-top: 4px; }
+  .cap { color: #86868b; font-size: .78rem; margin-top: .55rem; }
+  .cap b { color: inherit; }
+  .wide-mock { max-width: 760px; margin: 0 auto; }
+</style>
+
+<h2>设置页 + “供应商” Tab：三种外壳</h2>
+<p class="subtitle">都沿用 m-pi 现在的深色风格（neutral-950 底、11–13px 小字、圆角 6–8px）。点一下选一个，或直接告诉我你想要的别的样子。</p>
+
+<div class="cards" data-multiselect="false" style="grid-template-columns: 1fr; gap: 1.25rem;">
+
+  <!-- A -->
+  <div class="card" data-choice="shell-a" onclick="toggleSelect(this)" style="cursor:pointer">
+    <div class="card-image" style="padding: .75rem; background:#0000;">
+      <div class="mp">
+        <div class="scr">
+          <div class="sb">
+            <div class="ttl">项目</div>
+            <div class="sess on">m-pi</div>
+            <div class="sess" style="padding-left:14px">设置页</div>
+            <div class="sess">m-doc</div>
+            <div class="sess" style="padding-left:14px">供应商配置</div>
+          </div>
+          <div class="pane">
+            <div class="bar"><b>设置</b><span style="margin-left:auto">Esc 返回会话</span></div>
+            <div class="body">
+              <div class="rail">
+                <div class="it">通用</div>
+                <div class="it on">供应商</div>
+                <div class="it">模型</div>
+                <div class="it">会话</div>
+                <div class="it">通知</div>
+                <div class="it">安全</div>
+              </div>
+              <div class="content">
+                <div class="h"><b style="color:#f5f5f5;font-size:12px">供应商</b><span class="btn pri">＋ 添加</span></div>
+                <div class="card"><div class="top"><i class="dot"></i><span class="nm">CLIProxyAPI</span><span class="tag">OpenAI 兼容</span><span style="margin-left:auto" class="sub">4 个模型</span></div><div class="sub">http://127.0.0.1:8317/v1</div></div>
+                <div class="card"><div class="top"><i class="dot" style="background:#525252"></i><span class="nm">My Relay</span><span class="tag">Anthropic</span><span style="margin-left:auto" class="sub">未连通</span></div><div class="sub">https://relay.example.com</div></div>
+                <div class="ghost">目前只支持自定义供应商</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>A · 整页设置，左侧竖 Tab</h3>
+      <p>设置接管聊天区，会话侧栏留着。Tab 竖排在左，能一直加（通用 / 供应商 / 模型 / 会话 / 通知…）。供应商行多时纵向滚动最自然。</p>
+      <p class="cap"><b>代价：</b>进设置要离开当前会话视图（会话仍在后台跑）；侧栏 + Tab 两层导航，窄屏（手机）要塞。</p>
+    </div>
+  </div>
+
+  <!-- B -->
+  <div class="card" data-choice="shell-b" onclick="toggleSelect(this)" style="cursor:pointer">
+    <div class="card-image" style="padding: .75rem; background:#0000;">
+      <div class="mp">
+        <div class="scr">
+          <div class="sb">
+            <div class="ttl">项目</div>
+            <div class="sess">m-pi</div>
+            <div class="sess on">设置页</div>
+            <div class="sess">m-doc</div>
+          </div>
+          <div class="pane">
+            <div class="bar"><b>设置</b><span style="margin-left:auto">Esc 返回会话</span></div>
+            <div class="tabs"><div class="tab">通用</div><div class="tab on">供应商</div><div class="tab">模型</div><div class="tab">通知</div><div class="tab">安全</div></div>
+            <div class="content" style="padding:12px">
+              <div style="max-width:320px;margin:0 auto">
+                <div class="h"><span>自定义供应商 · 2 个</span><span class="btn pri">＋ 添加供应商</span></div>
+                <div class="card"><div class="top"><i class="dot"></i><span class="nm">CLIProxyAPI</span><span class="tag">OpenAI 兼容</span><span style="margin-left:auto" class="sub">4 个模型</span></div><div class="sub">http://127.0.0.1:8317/v1</div></div>
+                <div class="card"><div class="top"><i class="dot" style="background:#525252"></i><span class="nm">My Relay</span><span class="tag">Anthropic</span><span style="margin-left:auto" class="sub">未连通</span></div><div class="sub">https://relay.example.com</div></div>
+                <div class="ghost">添加后即可在会话里选它的模型</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>B · 整页设置，顶部横 Tab</h3>
+      <p>和 A 一样换成整页，但 Tab 横排在顶，内容居中限宽（约 720px）。像 GitHub / Vercel 的设置页，表单读起来更稳，宽屏不会拉太长。</p>
+      <p class="cap"><b>代价：</b>横 Tab 加到 7 个以上会挤，窄屏要横向滚动或收进“更多”；同样离开会话视图。</p>
+    </div>
+  </div>
+
+  <!-- C -->
+  <div class="card" data-choice="shell-c" onclick="toggleSelect(this)" style="cursor:pointer">
+    <div class="card-image" style="padding: .75rem; background:#0000;">
+      <div class="mp">
+        <div class="scr dim">
+          <div class="sb">
+            <div class="ttl">项目</div>
+            <div class="sess">m-pi</div>
+            <div class="sess on">设置页</div>
+            <div class="sess">m-doc</div>
+          </div>
+          <div class="pane">
+            <div class="bar"><b>新会话 · m-pi</b><span style="margin-left:auto">运行中</span></div>
+            <div class="content"><div class="sub">（对话内容照旧在背后）</div></div>
+          </div>
+          <div class="modalwrap">
+            <div class="modal">
+              <div class="bar"><b>设置</b><span style="margin-left:auto">✕</span></div>
+              <div class="tabs"><div class="tab on">供应商</div><div class="tab">模型</div><div class="tab">通用</div></div>
+              <div class="content" style="padding:9px">
+                <div class="h"><span>自定义供应商</span><span class="btn pri">＋ 添加</span></div>
+                <div class="card"><div class="top"><i class="dot"></i><span class="nm">CLIProxyAPI</span><span style="margin-left:auto" class="sub">4 个模型</span></div><div class="sub">127.0.0.1:8317</div></div>
+                <div class="card"><div class="top"><i class="dot" style="background:#525252"></i><span class="nm">My Relay</span><span style="margin-left:auto" class="sub">未连通</span></div><div class="sub">relay.example.com</div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>C · 浮层对话框，顶部 Tab</h3>
+      <p>不离开会话：点标题栏齿轮，居中弹出 640–720px 的对话框，Escl 关闭。会话还在背后跑，跑完的通知和未读照常。改动少时最省事。</p>
+      <p class="cap"><b>代价：</b>高保真表单（获取模型列表、逐个测试）塞进 720px 的高框里会滚动很长；手机上是全屏，又变回 B 的样子。</p>
+    </div>
+  </div>
+
+</div>
+
+<div class="section wide-mock" style="margin-top:1.5rem">
+  <div class="label">三个方案共用的“供应商” Tab 内部</div>
+  <p class="subtitle" style="margin-bottom:.75rem">外壳只决定 Tab 在哪；真正决定好不好用的是这里。下面按 magpie 的“添加自定义供应商”流程画，去掉预设列表，只留自定义。</p>
+
+  <div class="mp">
+    <div style="border:1px solid #262626;border-radius:10px;background:#0a0a0a;padding:14px;display:grid;grid-template-columns:1fr 1fr;gap:16px">
+      <div>
+        <div style="color:#f5f5f5;font-weight:600;margin-bottom:8px">列表</div>
+        <div class="card">
+          <div class="top"><i class="dot"></i><span class="nm">CLIProxyAPI</span><span class="tag">OpenAI 兼容</span><span style="margin-left:auto" class="sub">已启用</span></div>
+          <div class="sub">http://127.0.0.1:8317/v1 · 4 个模型</div>
+          <div style="display:flex;gap:6px;margin-top:6px"><span class="btn">编辑</span><span class="btn">测试连接</span><span class="btn" style="margin-left:auto;color:#f87171;border-color:#3f1f1f">删除</span></div>
+        </div>
+        <div class="card">
+          <div class="top"><i class="dot" style="background:#525252"></i><span class="nm">My Relay</span><span class="tag">Anthropic</span><span style="margin-left:auto" class="sub">未连通</span></div>
+          <div class="sub">https://relay.example.com · 0 个模型</div>
+        </div>
+        <div class="ghost" style="margin-top:8px">＋ 添加自定义供应商</div>
+        <div class="cap" style="margin-top:6px">不内置常用供应商（阿里云 Token Plan 等），以后再加预设。</div>
+      </div>
+
+      <div>
+        <div style="color:#f5f5f5;font-weight:600;margin-bottom:8px">新增 / 编辑表单</div>
+        <div class="field"><label>名称</label><div class="inp">My Relay</div></div>
+        <div class="field"><label>接口协议</label><div class="segs"><span class="on">OpenAI Chat</span><span>Responses</span><span>Anthropic</span><span>Gemini</span></div></div>
+        <div class="field"><label>Base URL</label><div class="inp">https://relay.example.com/v1</div></div>
+        <div class="field"><label>API Key</label><div class="inp">sk-••••••••••••••••</div></div>
+        <div class="field">
+          <label style="display:flex;justify-content:space-between">模型 <span style="color:#737373">获取 → 勾选，或手填 id</span></label>
+          <div class="chips">
+            <span class="chip on">claude-sonnet-5</span><span class="chip on">gpt-6</span><span class="chip">qwen3-max</span><span class="chip">deepseek-v4</span><span class="chip">＋ 手动添加</span>
+          </div>
+        </div>
+        <div class="fold">▸ 高级：请求头 · 额外参数 · 超时 / 代理 · 自签证书 · 上下文与最大输出</div>
+        <div style="display:flex;gap:6px;margin-top:10px"><span class="btn">测试连接</span><span style="margin-left:auto" class="btn">取消</span><span class="btn pri">保存</span></div>
+      </div>
+    </div>
+  </div>
+  <p class="cap">保存后立即写进 <code>~/.pi/agent/models.json</code>，会话里 <code>/model</code> 直接能看到，不用重启 pi。</p>
+</div>
+
+<div class="section" style="margin-top:1.5rem">
+  <div class="label">我推荐 A</div>
+  <p class="subtitle">设置以后一定会长（模型、通知、安全…），竖 Tab 撑得住；“供应商”里有列表 + 表单 + 模型勾选，需要整页宽度。C 的弹窗最后也会被撑成全屏，等于绕一圈回到 A。<br>但有两件事想先跟你确认：<b>设置入口放哪</b>（侧栏底部齿轮 / 标题栏 / 都要），以及 <b>配置是直接写 pi 的 models.json</b>，还是先在 m-pi 里存一份再由你决定何时生效 —— 这会影响表单里“保存”按钮的语义。</p>
+</div>

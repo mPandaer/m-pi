@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>magpie 页（ⓘ 收提示）+ 扩展弹窗改成底部 sheet</title>
+<style>
+  :root {
+    --canvas:#1e1f22; --sidebar:#2b2d30; --border:#393b40; --text:#bcbec4; --surface:#25262a;
+    --raised:#303236; --muted:#a6a8ad; --strong:#dfe1e5; --hover:#34363a; --selected:#2e436e;
+    --focus:#6c9ef8; --action:#335fba; --warn:#d9a13b; --danger:#e06c60;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; padding:26px 18px 70px; background:#16171a; color:var(--text);
+    font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-text-size-adjust:100%;
+  }
+  .page { max-width:1240px; margin:0 auto; }
+  h2 { margin:0 0 6px; font-size:21px; color:var(--strong); }
+  .subtitle { margin:0 0 22px; font-size:13.5px; color:var(--muted); }
+  .row { display:flex; gap:20px; flex-wrap:wrap; align-items:flex-start; }
+  .col { flex:1 1 340px; min-width:300px; }
+  .head { display:flex; align-items:baseline; gap:8px; margin-bottom:9px; }
+  .badge { width:20px; height:20px; flex:none; border-radius:6px; background:#2e436e; color:#eaf0ff;
+           font-size:12px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; }
+  .head h3 { margin:0; font-size:14px; color:var(--strong); font-weight:600; }
+  .head span { font-size:12px; color:var(--muted); }
+
+  .phone {
+    width:100%; max-width:360px; height:640px; margin:0 auto; display:flex; flex-direction:column;
+    position:relative; background:var(--canvas); border:1px solid #404347; border-radius:26px;
+    overflow:hidden; box-shadow:0 18px 44px rgba(0,0,0,.5);
+  }
+  .status-bar { display:flex; justify-content:space-between; padding:7px 16px 3px; font-size:11px; color:var(--muted); flex:none; }
+  .header { display:flex; align-items:center; gap:8px; padding:7px 10px 9px; border-bottom:1px solid var(--border); flex:none; }
+  .header h1 { margin:0; font-size:14px; font-weight:600; color:var(--strong); flex:1; min-width:0; text-align:center;
+               overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .back { display:inline-flex; align-items:center; gap:3px; font-size:14px; color:var(--focus);
+          background:none; border:none; padding:6px 4px; font-family:inherit; cursor:pointer; flex:none; }
+  .info { width:34px; height:32px; display:inline-flex; align-items:center; justify-content:center; flex:none;
+          border:1px solid var(--border); border-radius:8px; color:var(--muted); background:none;
+          font-family:inherit; font-size:15px; cursor:pointer; }
+  .info:hover { background:var(--hover); color:var(--strong); }
+  .body { flex:1; min-height:0; background:var(--sidebar); padding:12px; overflow:auto; }
+  .body::-webkit-scrollbar { width:0; }
+  .embed-card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:10px; font-size:13px; }
+  .embed-card b { color:var(--strong); font-weight:600; }
+  .embed-card small { display:block; color:var(--muted); font-size:11.5px; margin-top:3px; }
+  .online { display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--muted); margin-left:6px; }
+  .dot { width:7px; height:7px; border-radius:50%; background:var(--focus); }
+
+  /* 底部 sheet */
+  .backdrop { position:absolute; inset:0; background:rgba(0,0,0,.55); z-index:20; }
+  .sheet {
+    position:absolute; left:0; right:0; bottom:0; z-index:22; background:var(--surface);
+    border-top:1px solid var(--border); border-radius:16px 16px 0 0; display:flex; flex-direction:column;
+    max-height:86%;
+  }
+  .grabber { width:36px; height:4px; border-radius:999px; background:#55585e; margin:7px auto 3px; flex:none; }
+  .sheet-title { padding:8px 16px 6px; font-size:15px; font-weight:600; color:var(--strong); flex:none; }
+  .sheet-sub { padding:0 16px 10px; font-size:12.5px; color:var(--muted); flex:none; }
+  .sheet-scroll { min-height:0; overflow-y:auto; padding-bottom:6px; }
+  .note-item { display:flex; gap:9px; padding:9px 16px; font-size:13px; color:var(--text); line-height:1.6; }
+  .note-item .b { flex:none; color:var(--focus); }
+  .code-line { display:block; font-family:ui-monospace,Menlo,monospace; font-size:11.5px;
+               background:var(--canvas); border-radius:6px; padding:7px 9px; margin-top:5px; color:#cfd3d9;
+               white-space:pre-wrap; word-break:break-all; }
+  .sheet-actions { display:flex; gap:8px; padding:10px 12px 16px; flex:none; border-top:1px solid var(--border); }
+  .btn { flex:1; font:inherit; font-size:15px; padding:12px; border-radius:10px; cursor:pointer;
+         background:var(--canvas); color:var(--strong); border:1px solid var(--border); }
+  .btn.primary { background:var(--action); border-color:var(--action); color:#fff; font-weight:600; }
+  .btn.danger { background:var(--danger); border-color:var(--danger); color:#fff; font-weight:600; }
+  .btn.ghost { color:var(--muted); }
+  .opt-btn { display:flex; width:100%; text-align:left; font:inherit; font-size:15px; color:var(--strong);
+             background:none; border:none; padding:14px 16px; cursor:pointer; border-top:1px solid var(--border); }
+  .opt-btn:hover { background:var(--hover); }
+  .field { margin:4px 12px 0; border:1px solid var(--border); background:var(--canvas); border-radius:10px;
+           padding:11px 12px; font-size:14px; color:var(--strong); }
+  .field.area { min-height:120px; font-family:ui-monospace,Menlo,monospace; font-size:12.5px; line-height:1.7; }
+  .keyboard { flex:none; height:150px; background:#101113; border-top:1px solid var(--border);
+              display:flex; align-items:center; justify-content:center; color:#4a4d53; font-size:11px; }
+  .caption { margin:10px 4px 0; font-size:12.5px; color:var(--muted); line-height:1.6; }
+  .caption b { color:var(--strong); font-weight:600; }
+  .hint { text-align:center; font-size:12.5px; color:var(--muted); margin-top:26px; }
+  .hide { display:none !important; }
+  @media (max-width:700px){ body{padding:18px 10px 40px} .phone{height:600px} }
+</style>
+</head>
+<body>
+<div class="page">
+  <h2>magpie 页只留返回 + ⓘ；扩展弹窗改底部 sheet</h2>
+  <p class="subtitle">三个都能点：点 ⓘ 看提示怎么收的；点扩展弹窗的按钮看状态。</p>
+
+  <div class="row">
+    <!-- 1. magpie 页 -->
+    <div class="col">
+      <div class="head"><span class="badge">1</span><h3>模型与供应商（嵌入页）</h3><span>提示全收进 ⓘ</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header">
+          <button class="back">← 设置</button>
+          <h1>模型与供应商</h1>
+          <button class="info" onclick="toggle('s-info', true)">ⓘ</button>
+        </div>
+        <div class="body">
+          <div class="embed-card"><b>Anthropic</b><span class="online"><span class="dot"></span>在线</span><small>anthropic · api key 已配置</small></div>
+          <div class="embed-card"><b>OpenRouter</b><small>openrouter · 12 个模型</small></div>
+          <div class="embed-card"><b>本地 Ollama</b><small>localhost:11434 · 3 个模型</small></div>
+          <div class="embed-card" style="border-style:dashed;color:var(--muted);font-size:12.5px">＋ 添加供应商</div>
+        </div>
+
+        <div id="s-info" class="hide">
+          <div class="backdrop" onclick="toggle('s-info', false)"></div>
+          <div class="sheet" style="max-height:70%">
+            <div class="grabber"></div>
+            <div class="sheet-title">关于这个页面</div>
+            <div class="sheet-scroll">
+              <div class="note-item"><span class="b">·</span><span>从别的电脑登录订阅时，授权后浏览器会停在打不开的 localhost 地址。复制那条完整地址，粘回 magpie 的「Callback URL」框。</span></div>
+              <div class="note-item"><span class="b">·</span><span>新模型会在新会话或重连后出现在模型选择器里。运行中的 pi 不会重新读取 models.json。</span></div>
+              <div class="note-item"><span class="b">·</span><span>原有 2 个供应商仍在 models.json 里（pi 继续可用）；要修改它们，在 magpie 里重建。</span></div>
+            </div>
+            <div class="sheet-actions"><button class="btn" onclick="toggle('s-info', false)">知道了</button></div>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>顶部只有返回和 ⓘ。</b>页面本身不再出现任何说明段落；被收走的内容按上下文显示——正常在线时只有三条，未配置时只剩“怎么配置”。</p>
+    </div>
+
+    <!-- 2. 扩展 confirm / select -->
+    <div class="col">
+      <div class="head"><span class="badge">2</span><h3>扩展弹窗：确认 / 选择</h3><span>底部 sheet</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header"><button class="back">←</button><h1>加一个导出按钮</h1><span style="width:34px"></span></div>
+        <div class="body" style="background:var(--canvas);opacity:.4">
+          <div style="padding:14px">
+            <div style="margin-left:auto;width:fit-content;max-width:86%;background:#2f3a54;border:1px solid #3d4a69;border-radius:14px;padding:8px 12px;font-size:14px;color:var(--strong)">把测试跑一遍再提交</div>
+          </div>
+        </div>
+
+        <div class="backdrop"></div>
+        <div class="sheet" style="max-height:74%">
+          <div class="grabber"></div>
+          <div class="sheet-title">需要确认</div>
+          <div class="sheet-sub">即将执行 <code style="font-family:ui-monospace,Menlo,monospace;font-size:12px;background:var(--canvas);padding:1px 5px;border-radius:4px">rm -rf dist/client</code>，该目录会被删除后重建。</div>
+          <div class="sheet-scroll" style="padding:0 12px">
+            <button class="opt-btn" style="border:1px solid var(--border);border-radius:10px;margin-bottom:8px">仅运行测试</button>
+            <button class="opt-btn" style="border:1px solid var(--border);border-radius:10px">运行测试并重建</button>
+          </div>
+          <div class="sheet-actions">
+            <button class="btn" onclick="this.textContent='已取消'">取消</button>
+            <button class="btn primary" onclick="this.textContent='已确认'">确认</button>
+          </div>
+        </div>
+      </div>
+      <p class="caption"><b>按钮固定在最底部</b>，选项在中间滚动；取消在左、主操作在右。触摸区都是 48px 高。</p>
+    </div>
+
+    <!-- 3. 扩展 editor（带键盘） -->
+    <div class="col">
+      <div class="head"><span class="badge">3</span><h3>扩展弹窗：编辑（键盘弹出）</h3><span>sheet 跟着上移</span></div>
+      <div class="phone">
+        <div class="status-bar"><span>9:41</span><span>▮▮▮</span></div>
+        <div class="header"><button class="back">←</button><h1>加一个导出按钮</h1><span style="width:34px"></span></div>
+        <div class="body" style="background:var(--canvas);opacity:.4"></div>
+        <div class="backdrop" style="bottom:150px"></div>
+        <div class="sheet" style="max-height:64%;bottom:150px">
+          <div class="grabber"></div>
+          <div class="sheet-title">请编辑</div>
+          <div class="sheet-sub">提交后会作为工具参数使用。</div>
+          <div class="sheet-scroll" style="padding:0 0 6px">
+            <div class="field area">{
+  "title": "导出会话",
+  "format": "html",
+  "filename": "m-pi-<id>.html"
+}</div>
+          </div>
+          <div class="sheet-actions">
+            <button class="btn">取消</button>
+            <button class="btn primary">提交</button>
+          </div>
+        </div>
+        <div class="keyboard">软键盘（sheet 停在其上方，不做全屏遮罩）</div>
+      </div>
+      <p class="caption"><b>键盘弹出时</b>sheet 底部贴着键盘上沿、内容区自动收紧，提交按钮永远可见；不随页面滚动、不盖住输入框。</p>
+    </div>
+  </div>
+
+  <p class="hint">这三处如果没问题，设计文档就定稿了；有要改的直接说。</p>
+</div>
+
+<script>
+  function toggle(id, show) {
+    document.getElementById(id).classList.toggle('hide', !show);
+  }
+</script>
+</body>
+</html>
