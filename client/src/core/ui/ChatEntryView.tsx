@@ -111,7 +111,8 @@ function UserBubble({ sessionId, entry, onPromote, onWithdraw, onOpenImage, copy
         <div
           data-testid="user-copy"
           className={copyAlwaysVisible
-            ? "absolute right-1 top-1 whitespace-nowrap"
+            // 气泡内的 44px 点击区垂直居中：贴顶（top-1）会让图标低于文字，还溢出气泡底边。
+            ? "absolute right-1 top-1/2 -translate-y-1/2 whitespace-nowrap"
             : "absolute top-1/2 -translate-y-1/2 whitespace-nowrap opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100"}
           {...(copyAlwaysVisible ? {} : { style: { right: "calc(100% + 6px)" } })}
         >

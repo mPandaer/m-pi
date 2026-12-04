@@ -167,6 +167,10 @@ it("用户与助手复制按钮在气泡内常显，不依赖 hover", () => {
   expect(userSlot.className).not.toContain("opacity-0");
   expect(userSlot.className).not.toContain("group-hover");
   expect(userSlot).not.toHaveStyle({ right: "calc(100% + 6px)" });
+  // 气泡内常显的复制按钮垂直居中：44px 点击区贴顶会让图标低于文字、还溢出气泡底边。
+  expect(userSlot.classList.contains("top-1/2")).toBe(true);
+  expect(userSlot.classList.contains("-translate-y-1/2")).toBe(true);
+  expect(userSlot.classList.contains("top-1")).toBe(false);
 
   const assistantArticle = screen.getByText("回复").closest("article")!;
   const assistantCopy = screen.getByRole("button", { name: "复制回复" });
