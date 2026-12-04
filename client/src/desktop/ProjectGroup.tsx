@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { isUnread, type Project, type SessionSummary } from "@shared/types.js";
 import { DisclosureIcon } from "../core/ui/DisclosureIcon.js";
-import { ICON_PROPS, Plus } from "../core/ui/icons.js";
+import { ICON_PROPS, Plus, Settings, Trash2 } from "../core/ui/icons.js";
 import { SessionRow } from "./SessionRow.js";
 
 export interface ProjectGroupProps {
@@ -126,23 +126,25 @@ export function ProjectGroup({
           <button
             type="button"
             role="menuitem"
-            className="block w-full px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
             onClick={() => {
               setMenu(null);
               onSettings?.(project);
             }}
           >
+            <Settings {...ICON_PROPS} data-icon="project-settings" />
             项目设置
           </button>
           <button
             type="button"
             role="menuitem"
-            className="block w-full px-3 py-1.5 text-left text-red-400 hover:bg-[var(--mpi-hover)]"
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-[var(--mpi-hover)]"
             onClick={() => {
               setMenu(null);
               onRemove?.(project);
             }}
           >
+            <Trash2 {...ICON_PROPS} data-icon="remove" />
             移除项目
           </button>
         </div>

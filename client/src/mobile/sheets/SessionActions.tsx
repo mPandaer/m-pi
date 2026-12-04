@@ -2,6 +2,7 @@ import type { SessionSummary } from "@shared/types.js";
 import { useAppStore } from "../../core/store/app.js";
 import { useSessionStore } from "../../core/store/session.js";
 import { ActionSheet, type ActionSheetItem } from "../ActionSheet.js";
+import { Download, ICON_PROPS, Pencil, Power, Trash2 } from "../../core/ui/icons.js";
 
 export interface SessionActionsProps {
   /** 打开动作表的会话；`null` 表示关闭。 */
@@ -24,6 +25,7 @@ export function SessionActions({ session, onClose }: SessionActionsProps) {
   const items: ActionSheetItem[] = [
     {
       label: "重命名",
+      icon: <Pencil {...ICON_PROPS} data-icon="rename" />,
       onSelect: () => {
         onClose();
         const title = window.prompt("新的会话名称", session.title);
@@ -33,6 +35,7 @@ export function SessionActions({ session, onClose }: SessionActionsProps) {
     },
     {
       label: "关闭进程",
+      icon: <Power {...ICON_PROPS} data-icon="close-session" />,
       onSelect: () => {
         onClose();
         if (!window.confirm(`确定结束会话“${session.title}”的 pi 进程？对话内容已保存在磁盘上。`)) return;
@@ -41,6 +44,7 @@ export function SessionActions({ session, onClose }: SessionActionsProps) {
     },
     {
       label: "导出会话",
+      icon: <Download {...ICON_PROPS} data-icon="export" />,
       onSelect: () => {
         onClose();
         window.open(
@@ -52,6 +56,7 @@ export function SessionActions({ session, onClose }: SessionActionsProps) {
     },
     {
       label: "从列表移除",
+      icon: <Trash2 {...ICON_PROPS} data-icon="remove" />,
       danger: true,
       onSelect: () => {
         onClose();

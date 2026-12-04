@@ -95,6 +95,10 @@ it("会话行显示标题与状态行，行尾 ⋯ 打开动作表", () => {
   expect(screen.getByRole("dialog", { name: "加一个导出按钮" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "从列表移除" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "从列表移除" })).toHaveClass("text-[var(--mpi-danger)]");
+  // 条目带矢量图标：图标本身对读屏隐藏，按钮的可访问名仍是文字。
+  expect(screen.getByRole("button", { name: "重命名" }).querySelector('svg[data-icon="rename"]')).not.toBeNull();
+  expect(screen.getByRole("button", { name: "从列表移除" }).querySelector('svg[data-icon="remove"]'))
+    .toHaveAttribute("aria-hidden", "true");
 });
 
 it("项目行折叠按钮与会话行 ⋯ 的触控区都不低于 44px", () => {

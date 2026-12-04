@@ -43,10 +43,15 @@
 | 复制按钮（复制/成功/失败） | `Copy` / `Check` / `X`，保留 `data-icon` 与 `text-emerald-400`/`text-red-300` |
 | 桌面：添加项目、新建会话、会话操作、目录、发送/停止/附件、刷新/重载 | `Plus` / `MoreHorizontal` / `ChevronRight` / `ArrowUp`·`Square`·`Paperclip` / `RotateCw`·`RefreshCw` |
 
+**动作表与命令面板（同日追加）**
+
+- `ActionSheetItem` 增加可选 `icon`，条目变成「图标 + 文字」两栏；会话动作表用 `Pencil` / `Power` / `Download` / `Trash2`，项目动作表用 `Plus` / `Settings` / `Trash2`。
+- 命令面板每条命令前加图标：应用命令按 `action` 取（`Plus` 新建、`History` 恢复、`Pencil` 重命名、`Cpu` 模型、`Brain` 思考级别、`Minimize2` 压缩、`BarChart3` 统计、`Download` 导出、`Copy` 复制、`RotateCw` 重载、`HelpCircle` 帮助），其余按来源取（`Puzzle` 扩展、`FileText` 模板、`Sparkles` 技能、`Terminal` 兜底）。映射集中在 `client/src/core/ui/command-icons.tsx`，手机与桌面两个面板共用。
+- 桌面会话菜单与项目菜单同样加图标，和手机的底部动作表保持一致。
+
 ## 非目标
 
 - 不改按钮文案、触控区尺寸与布局。
-- 不给动作表、命令面板加图标（这次只替换已有图标）。
 - 不引入图标主题或双色/多粗细风格。
 
 ## 验收

@@ -96,6 +96,23 @@ it("命令面板按应用/扩展/模板/技能分组，并隐藏 TUI 独有命�
   expect(screen.queryByText("/settings")).not.toBeInTheDocument();
 });
 
+it("命令行带矢量图标：应用命令按动作，其余按来源", () => {
+  render(
+    <CommandPalette
+      commands={[
+        command({ name: "/new", source: "app", action: "new" }),
+        command({ name: "/deploy", source: "extension" }),
+      ]}
+      onPick={() => {}}
+      onClose={() => {}}
+    />,
+  );
+
+  const rows = screen.getAllByRole("option");
+  expect(rows[0]!.querySelector('svg[data-icon="command-new"]')).not.toBeNull();
+  expect(rows[1]!.querySelector('svg[data-icon="command-extension"]')).not.toBeNull();
+});
+
 it("命令面板展示描述、来源标签与参数提示，最近使用置顶", () => {
   localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(["/name"]));
   render(

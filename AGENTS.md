@@ -24,7 +24,7 @@ m-pi 是一个跑在 Linux 服务器上的**单用户 Web 控制台**：以本�
 
 **手机壳顶部留白已修（2026-12-04）。** 真机浏览器会报一个并不存在的 `visualViewport.offsetTop`（把地址栏也算进可视视口偏移），壳无条件跟随后在会话头上方露出页面底色；浏览器标签页里再吃一份顶部安全区，就是第二条留白。现在只有“可视视口被压小超过 80px”（软键盘）才让壳下移并收缩，其余情况贴页面顶部、高度补回可视视口底边并用布局视口封顶；页面底色改为画布色，顶部安全区只在 standalone / fullscreen / minimal-ui 生效。软键盘行为不变。详见[顶部留白修复设计](docs/superpowers/specs/2026-12-04-m-pi-mobile-shell-top-gap-design.md)。
 
-**界面图标统一用 lucide-react（2026-12-04）。** 界面里不再出现图标字形字符（`☰ ⋯ ↑ ■ ⚙ ⓘ` 之类）：所有图标从 `client/src/core/ui/icons.tsx` 的词汇表取，统一 `ICON_PROPS`（16px、1.7 描边、`aria-hidden`、`focusable="false"`）与稳定的 `data-icon` 名；纯图标按钮保留 `aria-label`，带文字的按钮保留文字与 44px 触控区。范围覆盖手机壳、共用叶子和桌面的全部既有图标，旧的手写 SVG（复制、回形针、齿轮等）一并换掉。详见[界面图标设计](docs/superpowers/specs/2026-12-04-m-pi-icon-set-design.md)。
+**界面图标统一用 lucide-react（2026-12-04）。** 界面里不再出现图标字形字符（`☰ ⋯ ↑ ■ ⚙ ⓘ` 之类）：所有图标从 `client/src/core/ui/icons.tsx` 的词汇表取，统一 `ICON_PROPS`（16px、1.7 描边、`aria-hidden`、`focusable="false"`）与稳定的 `data-icon` 名；纯图标按钮保留 `aria-label`，带文字的按钮保留文字与 44px 触控区。范围覆盖手机壳、共用叶子和桌面的全部既有图标，旧的手写 SVG（复制、回形针、齿轮等）一并换掉；底部动作表与命令面板的条目也带图标（命令图标按 `action`/来源映射，集中在 `core/ui/command-icons.tsx`）。详见[界面图标设计](docs/superpowers/specs/2026-12-04-m-pi-icon-set-design.md)。
 
 **模型与供应商由 magpie 管理（可选）。** m-pi 在设置页嵌入 magpie 的界面，对 pi 的模型配置只读。未配置或停掉 magpie 时，设置页给出说明，会话仍可用。
 

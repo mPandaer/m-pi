@@ -4,7 +4,7 @@ import type { StopStatus } from "../core/store/session.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import type { ModelAnchor } from "./ModelPicker.js";
 import { SESSION_STATUS_LABEL } from "../core/session-status.js";
-import { ICON_PROPS, MoreHorizontal } from "../core/ui/icons.js";
+import { Download, ICON_PROPS, MoreHorizontal, Pencil, Power, Trash2 } from "../core/ui/icons.js";
 
 export interface SessionHeaderProps {
   title: string;
@@ -139,33 +139,37 @@ export function SessionHeader({
           <button
             type="button"
             role="menuitem"
-            className="block w-full px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
             onClick={() => choose(() => setPending("rename"))}
           >
+            <Pencil {...ICON_PROPS} data-icon="rename" />
             重命名
           </button>
           <button
             type="button"
             role="menuitem"
-            className="block w-full px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
             onClick={() => choose(() => setPending("close"))}
           >
+            <Power {...ICON_PROPS} data-icon="close-session" />
             关闭进程
           </button>
           <button
             type="button"
             role="menuitem"
-            className="block w-full px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--mpi-hover)]"
             onClick={() => choose(() => onExport?.())}
           >
+            <Download {...ICON_PROPS} data-icon="export" />
             导出
           </button>
           <button
             type="button"
             role="menuitem"
-            className="block w-full px-3 py-1.5 text-left text-red-400 hover:bg-[var(--mpi-hover)]"
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-[var(--mpi-hover)]"
             onClick={() => choose(() => setPending("remove"))}
           >
+            <Trash2 {...ICON_PROPS} data-icon="remove" />
             从列表移除
           </button>
         </div>

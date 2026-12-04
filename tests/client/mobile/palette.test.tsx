@@ -114,6 +114,16 @@ it("面板按来源分组，点选过的命令进入最近使用", () => {
   expect(groups[0]?.textContent).toContain("/deploy");
 });
 
+it("命令条目前有矢量图标，应用命令按动作取图标", () => {
+  const input = setup();
+
+  fireEvent.change(input, { target: { value: "/" } });
+  const newRow = screen.getByRole("option", { name: /\/new/ });
+  const deployRow = screen.getByRole("option", { name: /\/deploy/ });
+  expect(newRow.querySelector('svg[data-icon="command-new"]')).not.toBeNull();
+  expect(deployRow.querySelector('svg[data-icon="command-extension"]')).not.toBeNull();
+});
+
 it("没有匹配命令时给出空结果，不渲染任何选项", () => {
   const input = setup();
 

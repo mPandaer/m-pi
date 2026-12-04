@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 
 export interface ActionSheetItem {
   label: string;
+  /** 条目前的矢量图标，例如 <Pencil {...ICON_PROPS} />。 */
+  icon?: ReactNode;
   /** 第二行说明，例如项目路径。 */
   description?: string;
   /** 破坏性操作：红色文字。 */
@@ -109,14 +111,21 @@ export function ActionSheet({ open, title, items, initialFocus = "first", childr
               key={item.label}
               type="button"
               onClick={item.onSelect}
-              className={`flex min-h-12 w-full flex-col items-start justify-center border-t border-[var(--mpi-border)] px-4 py-3 text-left text-[15px] active:bg-[var(--mpi-hover)] ${
+              className={`flex min-h-12 w-full items-center gap-3 border-t border-[var(--mpi-border)] px-4 py-3 text-left text-[15px] active:bg-[var(--mpi-hover)] ${
                 item.danger === true ? "text-[var(--mpi-danger)]" : "text-[var(--mpi-strong)]"
               }`}
             >
-              <span>{item.label}</span>
-              {item.description === undefined ? null : (
-                <span className="mt-0.5 text-xs text-[var(--mpi-muted)]">{item.description}</span>
+              {item.icon === undefined ? null : (
+                <span aria-hidden="true" className="flex w-5 shrink-0 justify-center opacity-80">
+                  {item.icon}
+                </span>
               )}
+              <span className="min-w-0 flex-1">
+                <span className="block">{item.label}</span>
+                {item.description === undefined ? null : (
+                  <span className="mt-0.5 block text-xs text-[var(--mpi-muted)]">{item.description}</span>
+                )}
+              </span>
             </button>
           ))}
         </div>

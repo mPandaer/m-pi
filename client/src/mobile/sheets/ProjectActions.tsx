@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { Project } from "@shared/types.js";
 import { useAppStore } from "../../core/store/app.js";
 import { ActionSheet } from "../ActionSheet.js";
+import { ICON_PROPS, Plus, Settings, Trash2 } from "../../core/ui/icons.js";
 import { ProjectDirectoryPicker } from "./ProjectDirectoryPicker.js";
 
 interface ProjectActionsProps {
@@ -60,9 +61,9 @@ export function ProjectActions({ project, onClose, onCreateSessionIn }: ProjectA
   if (mode === "menu" && project !== null) {
     return (
       <ActionSheet open title={project.name} onClose={onClose} items={[
-        { label: "新建会话", onSelect: () => onCreateSessionIn(project.path) },
-        { label: "项目设置", onSelect: () => setMode("edit") },
-        { label: "移除项目", danger: true, onSelect: () => setMode("remove") },
+        { label: "新建会话", icon: <Plus {...ICON_PROPS} data-icon="new-session" />, onSelect: () => onCreateSessionIn(project.path) },
+        { label: "项目设置", icon: <Settings {...ICON_PROPS} data-icon="project-settings" />, onSelect: () => setMode("edit") },
+        { label: "移除项目", icon: <Trash2 {...ICON_PROPS} data-icon="remove" />, danger: true, onSelect: () => setMode("remove") },
       ]} />
     );
   }

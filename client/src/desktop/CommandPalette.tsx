@@ -6,6 +6,7 @@ import {
   readRecentCommands,
   recordRecentCommand,
 } from "../core/commands.js";
+import { commandIcon } from "../core/ui/command-icons.js";
 
 export interface CommandPaletteProps {
   /** 命令来源；通常为快照里合并后的应用 + pi 命令。 */
@@ -121,6 +122,9 @@ export function CommandPalette({ commands, onPick, onClose, query, keyScope }: C
                     disabled ? "cursor-not-allowed opacity-50" : "hover:bg-neutral-800/70",
                   ].join(" ")}
                 >
+                  <span aria-hidden="true" className="flex shrink-0 items-center self-center text-neutral-500">
+                    {commandIcon(command)}
+                  </span>
                   <span className="shrink-0 font-medium">{command.name}</span>
                   {command.argumentHint === undefined ? null : (
                     <span className="shrink-0 text-xs text-neutral-500">{command.argumentHint}</span>

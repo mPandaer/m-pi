@@ -6,6 +6,7 @@ import {
   readRecentCommands,
   recordRecentCommand,
 } from "../core/commands.js";
+import { commandIcon } from "../core/ui/command-icons.js";
 
 export interface MobileCommandPaletteProps {
   /** 命令来源；会话快照里合并后的应用 + pi 命令。 */
@@ -81,29 +82,34 @@ export function MobileCommandPalette({ commands, query, onPick, onClose }: Mobil
                   aria-disabled={disabled || undefined}
                   data-command={command.name}
                   onClick={() => pick(command)}
-                  className={`flex min-h-11 w-full flex-col items-start justify-center px-3 py-1.5 text-left text-[15px] active:bg-[var(--mpi-hover)] ${
+                  className={`flex min-h-11 w-full items-center gap-2 px-3 py-1.5 text-left text-[15px] active:bg-[var(--mpi-hover)] ${
                     disabled ? "cursor-not-allowed opacity-50" : "text-[var(--mpi-strong)]"
                   }`}
                 >
-                  <span className="flex w-full items-baseline gap-2">
-                    <span className="shrink-0 font-medium">{command.name}</span>
-                    {command.argumentHint === undefined ? null : (
-                      <span className="shrink-0 text-xs text-[var(--mpi-muted)]">{command.argumentHint}</span>
-                    )}
-                    {command.sourceTag === undefined ? null : (
-                      <span className="shrink-0 rounded border border-[var(--mpi-border)] px-1 text-[10px] text-[var(--mpi-muted)]">
-                        {command.sourceTag}
+                  <span aria-hidden="true" className="flex w-4 shrink-0 justify-center text-[var(--mpi-muted)]">
+                    {commandIcon(command)}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex w-full items-baseline gap-2">
+                      <span className="shrink-0 font-medium">{command.name}</span>
+                      {command.argumentHint === undefined ? null : (
+                        <span className="shrink-0 text-xs text-[var(--mpi-muted)]">{command.argumentHint}</span>
+                      )}
+                      {command.sourceTag === undefined ? null : (
+                        <span className="shrink-0 rounded border border-[var(--mpi-border)] px-1 text-[10px] text-[var(--mpi-muted)]">
+                          {command.sourceTag}
+                        </span>
+                      )}
+                    </span>
+                    {command.description === undefined ? null : (
+                      <span className="mt-0.5 block w-full truncate text-xs text-[var(--mpi-muted)]">
+                        {command.description}
                       </span>
                     )}
+                    {command.disabledReason === undefined ? null : (
+                      <span className="mt-0.5 block text-xs text-amber-400">{command.disabledReason}</span>
+                    )}
                   </span>
-                  {command.description === undefined ? null : (
-                    <span className="mt-0.5 w-full truncate text-xs text-[var(--mpi-muted)]">
-                      {command.description}
-                    </span>
-                  )}
-                  {command.disabledReason === undefined ? null : (
-                    <span className="mt-0.5 text-xs text-amber-400">{command.disabledReason}</span>
-                  )}
                 </button>
               );
             })}
